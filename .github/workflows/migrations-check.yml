@@ -9,8 +9,53 @@ on:
       - master
 
 jobs:
+  # Applying all ~1800 migrations from an empty database takes ~9 minutes, and
+  # 99% of commits on master touch no migration at all, so the overwhelming
+  # majority of runs re-derive a schema identical to the previous one.
+  #
+  # models.py is included deliberately: a model changed without a matching
+  # migration is exactly what this workflow exists to catch.
+  #
+  # Only pull_request is gated. push, merge_group and workflow_dispatch always
+  # run the full check, so nothing is permanently skipped -- in particular a
+  # RunPython migration that imports application code can still be broken by a
+  # code-only change, and master will catch that.
+  changed:
+    name: detect migration changes
+    runs-on: ubuntu-24.04
+    outputs:
+      migrations: ${{ steps.detect.outputs.migrations }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: detect
+        id: detect
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "migrations=true" >> "$GITHUB_OUTPUT"
+            echo "Not a pull request; running the full check."
+            exit 0
+          fi
+          base="origin/${{ github.base_ref }}"
+          git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" || true
+          changed=$(git diff --name-only "$(git merge-base "$base" HEAD)" HEAD)
+          echo "$changed" | grep -E '(/migrations/[^/]+\.py$|/models\.py$)' > /tmp/hits || true
+          if [[ -s /tmp/hits ]]; then
+            echo "migrations=true" >> "$GITHUB_OUTPUT"
+            echo "Migration or model files changed:"
+            sed 's/^/  /' /tmp/hits
+          else
+            echo "migrations=false" >> "$GITHUB_OUTPUT"
+            echo "No migration or model files changed; skipping the migration check."
+          fi
+
   check_migrations:
     name: check migrations
+    needs: changed
+    if: needs.changed.outputs.migrations == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -115,6 +160,7 @@ jobs:
     name: Migrations checks successful
     if: always()
     needs:
+      - changed
       - check_migrations
     runs-on: ubuntu-24.04
     steps:
@@ -123,3 +169,7 @@ jobs:
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35
         with:
           jobs: ${{ toJSON(needs) }}
+          # check_migrations is skipped on pull requests that touch no migration
+          # or model file. allowed-skips keeps this required check green in that
+          # case, while a genuine failure still fails it.
+          allowed-skips: check_migrations
