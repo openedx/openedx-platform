@@ -36,6 +36,8 @@ SUPERSEDED_PATHS = (
     "/api/contentstore/v0/tabs/{course_id}/settings",
     "/api/contentstore/v1/course_rerun/{course_id}",  # → /api/authoring/v2/courses/{course_key}/rerun_defaults/
     "/api/contentstore/v1/course_settings/{course_id}",  # → /api/authoring/v2/courses/{course_key}/settings/
+    # → /api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/
+    "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for
