@@ -9,6 +9,7 @@ from cms.djangoapps.contentstore.rest_api.v2.views.course_settings import Course
 from cms.djangoapps.contentstore.rest_api.v2.views.help_urls import HelpUrlsView
 from cms.djangoapps.contentstore.rest_api.v2.views.rerun_defaults import CourseRerunDefaultsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.textbooks import CourseTextbooksViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.video_archives import CourseVideoArchiveView
 from cms.djangoapps.contentstore.rest_api.v2.views.video_settings import CourseVideoSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.video_usages import CourseVideoUsageViewSet
 
@@ -51,15 +52,21 @@ urlpatterns = [
         CourseVideoUsageViewSet.as_view({"get": "retrieve"}),
         name="course_video_usage_detail",
     ),
-    # Every other address under this collection holds nothing: a course key
-    # the route above refuses (malformed, or in the deprecated slash-separated
-    # form), the usage collection without a video id, an empty video id, or a
-    # path below a usage. They answer with the API error body rather than the
-    # site's HTML error page. They match addresses under this collection and
-    # nothing else, so a resource added under courses/ is never shadowed, and
-    # only slash-terminated ones, so the redirect to the slash-terminated form
-    # still happens first. A path converter cannot match an empty segment,
-    # hence the pattern for the addresses below a usage.
+    path(
+        "courses/<course_key:course_key>/video_archives/",
+        CourseVideoArchiveView.as_view(),
+        name="course_video_archive_list",
+    ),
+    # Every other address under these two collections holds nothing: a course
+    # key the routes above refuse (malformed, or in the deprecated
+    # slash-separated form), the usage collection without a video id, an empty
+    # video id, or a path below a usage or below the archives. They answer with
+    # the API error body rather than the site's HTML error page. They match
+    # addresses under these two collections and nothing else, so a resource
+    # added under courses/ is never shadowed, and only slash-terminated ones, so
+    # the redirect to the slash-terminated form still happens first. A path
+    # converter cannot match an empty segment, hence the patterns for the
+    # addresses below each collection.
     path(
         "courses/<path:course_key>/video_usages/",
         UnknownRouteView.as_view(),
@@ -69,5 +76,15 @@ urlpatterns = [
         r"^courses/(?P<course_key>.+)/video_usages/(?P<subpath>.*)/$",
         UnknownRouteView.as_view(),
         name="course_video_usage_detail_unmatched",
+    ),
+    path(
+        "courses/<path:course_key>/video_archives/",
+        UnknownRouteView.as_view(),
+        name="course_video_archive_list_unmatched",
+    ),
+    re_path(
+        r"^courses/(?P<course_key>.+)/video_archives/(?P<subpath>.*)/$",
+        UnknownRouteView.as_view(),
+        name="course_video_archive_detail_unmatched",
     ),
 ]
