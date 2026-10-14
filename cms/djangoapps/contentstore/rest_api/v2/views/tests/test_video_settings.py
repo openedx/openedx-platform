@@ -464,13 +464,14 @@ class CourseVideoSettingsSchemaTest(CourseTestCase):
                 "$ref": "#/components/schemas/ErrorResponse"
             }, code
 
-    def test_the_legacy_videos_operation_is_marked_deprecated_and_its_siblings_are_not(self):
+    def test_the_legacy_videos_operation_and_its_siblings_are_marked_deprecated(self):
         operation = self.schema["paths"][LEGACY_VIDEOS_PATH]["get"]
         assert operation["operationId"] == "v1_videos_retrieve"
         assert operation["deprecated"] is True
         for path, view in self._legacy_sibling_paths():
             for operation in self.schema["paths"][path].values():
-                assert "deprecated" not in operation, (path, view)
+                if isinstance(operation, dict):
+                    assert operation["deprecated"] is True, (path, view)
 
     def _legacy_sibling_paths(self):
         """Return the legacy usage and download paths published beside the legacy videos path."""
