@@ -3,6 +3,7 @@
 from django.urls import path
 
 from cms.djangoapps.contentstore.rest_api.v2.views.certificates import CourseCertificateSettingsViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.containers import CourseContainerViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.course_outline import CourseOutlineViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.course_settings import CourseSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.help_urls import HelpUrlsView
@@ -55,5 +56,10 @@ urlpatterns = [
         "courses/<course_key:course_key>/videos_archive/",
         CourseVideoArchiveView.as_view(),
         name="course_videos_archive",
+    ),
+    path(
+        "containers/<usage_key:usage_key>/",
+        CourseContainerViewSet.as_view({"get": "retrieve"}),
+        name="container_detail",
     ),
 ]
