@@ -101,6 +101,7 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/contentstore/v1/course_settings/{course_id}",
             "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
             "/api/contentstore/v1/videos/{course_id}/download",
+            "/api/contentstore/v1/container_handler/{usage_key_string}",
         }
         assert len(SUPERSEDED_PATHS) == len(set(SUPERSEDED_PATHS))
 
@@ -111,6 +112,7 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/authoring/v2/courses/{course_key}/certificate_settings/",
             "/api/authoring/v2/courses/{course_key}/textbooks/",
             "/api/authoring/v2/courses/{course_key}/video_settings/",
+            "/api/authoring/v2/containers/{usage_key}/",
         ):
             result = self._run({"paths": {conforming: {"get": {"operationId": "x"}}}})
             assert result["paths"][conforming]["get"] == {"operationId": "x"}
@@ -200,6 +202,14 @@ class CmsMarkSupersededPathsTest(TestCase):
         result = self._run({"paths": {legacy: {"get": {}}, conforming: {"get": {}}}})
         assert result["paths"][legacy] == {"get": {"deprecated": True}}
         assert result["paths"][conforming] == {"get": {}}
+    def test_the_container_read_is_marked_and_its_children_routes_are_not(self):
+        handler = "/api/contentstore/v1/container_handler/{usage_key_string}"
+        children = "/api/contentstore/v1/container/{usage_key_string}/children"
+        redirect = "/api/contentstore/v1/container/vertical/{usage_key_string}/children"
+        result = self._run({"paths": {handler: {"get": {}}, children: {"get": {}}, redirect: {"get": {}}}})
+        assert result["paths"][handler]["get"] == {"deprecated": True}
+        assert result["paths"][children]["get"] == {}
+        assert result["paths"][redirect]["get"] == {}
 
     def test_an_unrelated_contentstore_path_is_left_unmarked(self):
         other = "/api/contentstore/v0/heartbeat"
