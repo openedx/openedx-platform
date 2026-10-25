@@ -20,6 +20,8 @@ SUPERSEDED_PATHS = (
     "/api/contentstore/v1/certificates/{course_id}",  # → /api/authoring/v2/courses/{course_key}/certificate_settings/
     "/api/contentstore/v1/textbooks/{course_id}",  # → /api/authoring/v2/courses/{course_key}/textbooks/
     "/api/contentstore/v1/videos/{course_id}",  # → /api/authoring/v2/courses/{course_key}/video_settings/
+    # → /api/authoring/v1/courses/{course_key}/advanced_settings/
+    "/api/contentstore/v0/advanced_settings/{course_id}",
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for
