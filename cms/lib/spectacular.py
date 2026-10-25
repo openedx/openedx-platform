@@ -35,6 +35,7 @@ SUPERSEDED_PATHS = (
     # → PATCH /api/course_apps/v1/apps/{course_id} (the course apps API)
     "/api/contentstore/v0/tabs/{course_id}/settings",
     "/api/contentstore/v1/course_rerun/{course_id}",  # → /api/authoring/v2/courses/{course_key}/rerun_defaults/
+    "/api/contentstore/v1/course_settings/{course_id}",  # → /api/authoring/v2/courses/{course_key}/settings/
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for
