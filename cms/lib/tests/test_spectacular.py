@@ -49,6 +49,10 @@ class CmsApiFilterTest(TestCase):
         assert self._admitted("/api/contentstore/v0/youtube_transcripts/course-v1:a+b+c/check")
         assert self._admitted("/api/contentstore/v4/home/courses/")
 
+    def test_the_container_children_mounts_are_admitted(self):
+        assert self._admitted("/api/authoring/v2/containers/block-v1:a+b+c+type@vertical+block@d/children/")
+        assert self._admitted("/api/contentstore/v1/container/block-v1:a+b+c+type@vertical+block@d/children")
+
     def test_the_hand_listed_discussions_path_is_still_admitted(self):
         assert self._admitted("/api/courses/course-v1:a+b+c/bulk_enable_disable_discussions")
 
@@ -102,6 +106,7 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
             "/api/contentstore/v1/videos/{course_id}/download",
             "/api/contentstore/v1/container_handler/{usage_key_string}",
+            "/api/contentstore/v1/container/{usage_key_string}/children",
         }
         assert len(SUPERSEDED_PATHS) == len(set(SUPERSEDED_PATHS))
 
@@ -113,13 +118,14 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/authoring/v2/courses/{course_key}/textbooks/",
             "/api/authoring/v2/courses/{course_key}/video_settings/",
             "/api/authoring/v2/containers/{usage_key}/",
+            "/api/authoring/v2/containers/{usage_key}/children/",
         ):
             result = self._run({"paths": {conforming: {"get": {"operationId": "x"}}}})
             assert result["paths"][conforming]["get"] == {"operationId": "x"}
 
     def test_the_course_index_read_is_marked_and_its_sibling_container_route_is_not(self):
         index = "/api/contentstore/v1/course_index/{course_id}"
-        container = "/api/contentstore/v1/container/{usage_key_string}/children"
+        container = "/api/contentstore/v1/container/vertical/{usage_key_string}/children"
         result = self._run({"paths": {index: {"get": {}}, container: {"get": {}}}})
         assert result["paths"][index]["get"] == {"deprecated": True}
         assert result["paths"][container]["get"] == {}
@@ -202,14 +208,31 @@ class CmsMarkSupersededPathsTest(TestCase):
         result = self._run({"paths": {legacy: {"get": {}}, conforming: {"get": {}}}})
         assert result["paths"][legacy] == {"get": {"deprecated": True}}
         assert result["paths"][conforming] == {"get": {}}
-    def test_the_container_read_is_marked_and_its_children_routes_are_not(self):
+
+    def test_the_container_and_children_reads_are_marked_and_the_redirect_is_not(self):
         handler = "/api/contentstore/v1/container_handler/{usage_key_string}"
         children = "/api/contentstore/v1/container/{usage_key_string}/children"
         redirect = "/api/contentstore/v1/container/vertical/{usage_key_string}/children"
         result = self._run({"paths": {handler: {"get": {}}, children: {"get": {}}, redirect: {"get": {}}}})
         assert result["paths"][handler]["get"] == {"deprecated": True}
-        assert result["paths"][children]["get"] == {}
+        assert result["paths"][children]["get"] == {"deprecated": True}
         assert result["paths"][redirect]["get"] == {}
+
+    def test_the_children_read_is_marked_by_its_exact_path_and_its_replacement_is_not(self):
+        legacy = "/api/contentstore/v1/container/{usage_key_string}/children"
+        replacement = "/api/authoring/v2/containers/{usage_key}/children/"
+        lookalikes = (
+            legacy + "/",
+            "/api/contentstore/v1/container/{usage_key_string}/children_summary",
+            "/api/contentstore/v2/container/{usage_key_string}/children",
+            "/api/authoring/v2/containers/{usage_key}/",
+            "/api/contentstore/v1/container/{usage_key_string}/childre",
+        )
+        result = self._run({"paths": {path: {"get": {}} for path in (legacy, replacement, *lookalikes)}})
+        assert result["paths"][legacy]["get"] == {"deprecated": True}
+        assert result["paths"][replacement]["get"] == {}
+        for path in lookalikes:
+            assert result["paths"][path]["get"] == {}, path
 
     def test_an_unrelated_contentstore_path_is_left_unmarked(self):
         other = "/api/contentstore/v0/heartbeat"

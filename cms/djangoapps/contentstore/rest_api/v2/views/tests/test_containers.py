@@ -1505,9 +1505,9 @@ class ContainerSchemaTest(SharedModuleStoreTestCase):
         assert_matches_one_read_shape(page, FULL_SHAPE)
         assert set(page["xblock_info"]) < UNIT_XBLOCK_INFO_KEYS
 
-    def test_the_v1_read_is_deprecated_and_the_children_read_is_not(self):
+    def test_the_v1_read_and_the_v1_children_read_are_deprecated(self):
         paths = _published_schema()["paths"]
         operation = paths[self.V1]["get"]
         assert operation["deprecated"] is True
         assert operation["operationId"] == "v1_container_handler_retrieve"
-        assert "deprecated" not in paths[self.V1_CHILDREN]["get"]
+        assert paths[self.V1_CHILDREN]["get"]["deprecated"] is True
