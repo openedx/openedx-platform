@@ -54,9 +54,11 @@ from opaque_keys.edx.keys import CourseKey, UsageKey
 from openedx_authz.authz import (
     COURSES_ENROLL_LEARNERS,
     COURSES_MANAGE_COURSE_TEAM,
+    COURSES_MANAGE_LEARNER_EXTENSIONS,
     COURSES_UNENROLL_LEARNERS,
     COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
+    COURSES_VIEW_LEARNER_EXTENSIONS,
 )
 from pytz import UTC
 from rest_framework import status
@@ -500,7 +502,8 @@ class ChangeDueDateView(APIView):
     Grants a due date extension to a student for a particular unit.
     this version works with a new payload that is JSON and more up to date.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.GIVE_STUDENT_EXTENSION
     serializer_class = BlockDueDateSerializerV2
 
@@ -538,7 +541,8 @@ class ChangeDueDateView(APIView):
 
 class GradedSubsectionsView(APIView):
     """View to retrieve graded subsections with due dates"""
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
 
     def get(self, request, course_id):
@@ -639,7 +643,8 @@ class UnitExtensionsView(ListAPIView):
         * 403: Forbidden - User lacks instructor permissions
         * 404: Not Found - Course does not exist
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
     serializer_class = UnitExtensionSerializer
     filter_backends = []
