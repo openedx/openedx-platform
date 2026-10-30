@@ -259,7 +259,7 @@ class CourseAccessTest(TestCase):
 @ddt.ddt
 class CourseTeamAccessTest(TestCase):
     """
-    ``has_course_team_access`` follows the rule of ``CourseTeamPermission``.
+    ``has_course_team_access`` follows the pre-AuthZ rule of the course team endpoints.
     """
 
     @ddt.data(*USER_TYPES)

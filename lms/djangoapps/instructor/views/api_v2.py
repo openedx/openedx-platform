@@ -55,6 +55,7 @@ from openedx_authz.authz import (
     COURSES_ENROLL_LEARNERS,
     COURSES_MANAGE_COURSE_TEAM,
     COURSES_UNENROLL_LEARNERS,
+    COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
 )
 from pytz import UTC
@@ -3254,6 +3255,22 @@ class BetaTesterModifyView(DeveloperErrorViewMixin, APIView):
         return Response(response_serializer.data)
 
 
+def _can_manage_course_roles(user, course_key):
+    """
+    Return whether the user can grant or revoke course (non-forum) roles, such as ``staff`` or ``instructor``.
+
+    With ``authz.enable_course_authoring`` enabled for the course, ``courses.manage_course_team`` covers
+    every role, as in the openedx-authz role-assignment API. With it disabled, the course roles keep
+    requiring instructor access, while Discussion Admins can only change the forum roles.
+    """
+    return user_has_instructor_permission(
+        user,
+        COURSES_MANAGE_COURSE_TEAM.identifier,
+        course_key,
+        authz_legacy.has_instructor_access,
+    )
+
+
 class CourseTeamRolesView(DeveloperErrorViewMixin, APIView):
     """
     List the available course team roles for a specific course.
@@ -3292,7 +3309,10 @@ class CourseTeamRolesView(DeveloperErrorViewMixin, APIView):
         * 401: User is not authenticated
         * 403: User lacks course team management permissions (requires instructor or discussion Administrator role)
     """
-    permission_classes = (IsAuthenticated, permissions.CourseTeamPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COURSE_TEAM.identifier,),
+    }
 
     def get(self, request, course_id):
         """Return the list of available course team roles for this course."""
@@ -3307,7 +3327,7 @@ class CourseTeamRolesView(DeveloperErrorViewMixin, APIView):
         if not ccx_enabled:
             roles.discard('ccx_coach')
 
-        if editable and not has_access(request.user, 'instructor', course):
+        if editable and not _can_manage_course_roles(request.user, course_key):
             roles = set(FORUM_ROLES)
 
         role_order = {role: i for i, role in enumerate(INSTRUCTOR_DASHBOARD_ROLE_SORT_ORDER)}
@@ -3430,7 +3450,11 @@ class CourseTeamView(DeveloperErrorViewMixin, APIView):
         * 403: User lacks course team management permissions (requires instructor or discussion Administrator role)
         * 404: Course not found
     """
-    permission_classes = (IsAuthenticated, permissions.CourseTeamPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COURSE_TEAM.identifier,),
+        "POST": (COURSES_MANAGE_COURSE_TEAM.identifier,),
+    }
 
     def get(self, request, course_id):
         """
@@ -3515,7 +3539,7 @@ class CourseTeamView(DeveloperErrorViewMixin, APIView):
         rolename = serializer.validated_data['role']
         action = serializer.validated_data['action']
 
-        if not is_forum_role(rolename) and not has_access(request.user, 'instructor', course):
+        if not is_forum_role(rolename) and not _can_manage_course_roles(request.user, course_key):
             return Response(
                 {'error': _('You do not have permissions to change this role.')},
                 status=status.HTTP_403_FORBIDDEN,
@@ -3604,7 +3628,10 @@ class CourseTeamMemberView(DeveloperErrorViewMixin, APIView):
         * 404: Course or user not found
         * 409: Cannot remove own instructor access
     """
-    permission_classes = (IsAuthenticated, permissions.CourseTeamPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "DELETE": (COURSES_MANAGE_COURSE_TEAM.identifier,),
+    }
 
     def delete(self, request, course_id, email_or_username):
         """Revoke one or more course roles from a user."""
@@ -3617,7 +3644,7 @@ class CourseTeamMemberView(DeveloperErrorViewMixin, APIView):
 
         roles = revoke_serializer.validated_data['roles']
 
-        if not has_access(request.user, 'instructor', course):
+        if not _can_manage_course_roles(request.user, course_key):
             non_forum_roles = [r for r in roles if not is_forum_role(r)]
             if non_forum_roles:
                 return Response(
