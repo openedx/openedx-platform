@@ -4,7 +4,7 @@ import re
 
 from drf_spectacular.openapi import AutoSchema
 
-from lms.lib.spectacular import SupersededUserOperations
+from openedx.core.djangoapps.user_api.schema import SupersededUserOperations
 
 # Legacy operations superseded by a conforming address. A route whose regex
 # makes its final character optional is listed in the truncated spelling as
