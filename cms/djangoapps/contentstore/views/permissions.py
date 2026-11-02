@@ -90,13 +90,17 @@ class HasStudioReadAccess(BasePermission):
     """
     Allow callers with Studio read access to the course in the path.
 
-    Reads the parsed ``course_key`` URL argument.
+    Reads the parsed ``course_key`` URL argument. A key that names only a
+    version has no course run behind it and the role lookup raises for one,
+    so it is answered as a missing course.
     """
 
     def has_permission(self, request, view):
         course_key = view.kwargs.get("course_key")
         if course_key is None:
             return False
+        if course_key.org is None:
+            raise NotFound(COURSE_NOT_FOUND_MESSAGE)
         return has_studio_read_access(request.user, course_key)
 
 
@@ -290,22 +294,3 @@ class CanManagePagesAndResources(BasePermission):
             course_key,
             LegacyAuthoringPermission.WRITE,
         )
-
-
-class HasFullCourseKey(BasePermission):
-    """
-    Answer 404 for a course key in the path that carries only a content version.
-
-    Reads the parsed ``course_key`` URL argument. A key such as
-    ``course-v1:version@<id>`` parses, but names no organization, course or
-    run: no course can be found by it, and Studio's role checks raise an error
-    on it instead of refusing it. The request is answered as an address that
-    holds nothing, as for a malformed key. List this class after the
-    authentication check and before any class that checks roles on the course.
-    """
-
-    def has_permission(self, request, view):
-        course_key = view.kwargs.get("course_key")
-        if course_key is not None and course_key.org is None:
-            raise NotFound()
-        return True
