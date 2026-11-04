@@ -53,11 +53,14 @@ from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from openedx_authz.authz import (
     COURSES_ENROLL_LEARNERS,
+    COURSES_MANAGE_BULK_LEARNER_GRADING,
     COURSES_MANAGE_COURSE_TEAM,
     COURSES_MANAGE_LEARNER_EXTENSIONS,
+    COURSES_MANAGE_LEARNER_GRADING,
     COURSES_UNENROLL_LEARNERS,
     COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
+    COURSES_VIEW_GRADING_SETTINGS,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
 )
@@ -96,7 +99,6 @@ from lms.djangoapps.certificates.models import (
 )
 from lms.djangoapps.course_home_api.toggles import course_home_mfe_progress_tab_is_active
 from lms.djangoapps.courseware.access import has_access
-from lms.djangoapps.courseware.courses import get_course_with_access
 from lms.djangoapps.courseware.masquerade import get_masquerade_role, setup_masquerade
 from lms.djangoapps.courseware.models import StudentModule
 from lms.djangoapps.courseware.tabs import get_course_tab_list
@@ -2682,7 +2684,10 @@ class ProblemView(DeveloperErrorViewMixin, APIView):
     }
     ```
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_MANAGE_LEARNER_GRADING.identifier,),
+    }
     permission_name = permissions.VIEW_DASHBOARD
 
     @extend_schema(
@@ -2915,7 +2920,10 @@ class GradingConfigView(DeveloperErrorViewMixin, APIView):
     ``text/html`` so the MFE can render it directly inside a ``<pre>`` block
     without additional parsing.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_VIEW_GRADING_SETTINGS.identifier,),
+    }
     permission_name = permissions.VIEW_DASHBOARD
 
     @extend_schema(
@@ -3784,6 +3792,25 @@ def _build_async_response(instructor_task, course_id, problem_location, learner_
     return Response(serializer.data, status=status.HTTP_202_ACCEPTED)
 
 
+def _require_grading_permission(user, course_key, all_learners, legacy_check=None):
+    """
+    Raise ``PermissionDenied`` unless the user can run a grading action on one learner or on all of them.
+
+    ``courses.manage_learner_grading`` covers a single learner and ``courses.manage_bulk_learner_grading``
+    covers all learners. With ``authz.enable_course_authoring`` disabled for the course, ``legacy_check``
+    decides if given; otherwise the default legacy check of the permission applies: ``OVERRIDE_GRADES``
+    for a single learner, and instructor access for all learners.
+    """
+    if all_learners:
+        permission = COURSES_MANAGE_BULK_LEARNER_GRADING.identifier
+        message = 'This user does not have permission to run grading operations on all learners.'
+    else:
+        permission = COURSES_MANAGE_LEARNER_GRADING.identifier
+        message = 'This user does not have permission to run grading operations on a learner.'
+    if not user_has_instructor_permission(user, permission, course_key, legacy_check):
+        raise PermissionDenied(message)
+
+
 @method_decorator(transaction.non_atomic_requests, name='dispatch')
 class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
     """
@@ -3792,7 +3819,10 @@ class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
     **POST** with `learner` query param: resets a single learner's attempts (synchronous).
     **POST** without `learner`: queues a background task to reset all learners (asynchronous).
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "POST": (COURSES_MANAGE_LEARNER_GRADING.identifier, COURSES_MANAGE_BULK_LEARNER_GRADING.identifier),
+    }
     permission_name = permissions.GIVE_STUDENT_EXTENSION
 
     @extend_schema(
@@ -3823,6 +3853,12 @@ class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
         course_key, usage_key = parsed
 
         learner_identifier = _get_learner_identifier(request)
+        _require_grading_permission(
+            request.user,
+            course_key,
+            all_learners=not learner_identifier,
+            legacy_check=authz_legacy.bridgekeeper_check(self.permission_name) if learner_identifier else None,
+        )
 
         if learner_identifier:
             student, error_response = _resolve_learner(learner_identifier)
@@ -3858,13 +3894,6 @@ class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
             return Response(serializer.data, status=status.HTTP_200_OK)
 
         else:
-            course = get_course_with_access(request.user, 'staff', course_key, depth=None)
-            if not has_access(request.user, 'instructor', course):
-                return Response(
-                    {'error': 'Instructor access required for bulk operations'},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
             try:
                 instructor_task = task_api.submit_reset_problem_attempts_for_all_students(
                     request, usage_key
@@ -3891,7 +3920,10 @@ class DeleteStateView(DeveloperErrorViewMixin, APIView):
     The `learner` query parameter is required. This operation is destructive
     and cannot be undone.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "DELETE": (COURSES_MANAGE_LEARNER_GRADING.identifier,),
+    }
     permission_name = permissions.GIVE_STUDENT_EXTENSION
 
     @extend_schema(
@@ -3971,7 +4003,10 @@ class RescoreView(DeveloperErrorViewMixin, APIView):
     Optionally accepts `only_if_higher=true` (query param or request body) to only
     update if the new score is higher.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "POST": (COURSES_MANAGE_LEARNER_GRADING.identifier, COURSES_MANAGE_BULK_LEARNER_GRADING.identifier),
+    }
     permission_name = permissions.OVERRIDE_GRADES
 
     @extend_schema(
@@ -4010,6 +4045,7 @@ class RescoreView(DeveloperErrorViewMixin, APIView):
 
         only_if_higher = _get_only_if_higher(request)
         learner_identifier = _get_learner_identifier(request)
+        _require_grading_permission(request.user, course_key, all_learners=not learner_identifier)
 
         if learner_identifier:
             student, error_response = _resolve_learner(learner_identifier)
@@ -4041,13 +4077,6 @@ class RescoreView(DeveloperErrorViewMixin, APIView):
             )
 
         else:
-            course = get_course_with_access(request.user, 'staff', course_key)
-            if not has_access(request.user, 'instructor', course):
-                return Response(
-                    {'error': 'Instructor access required for bulk operations'},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
             try:
                 instructor_task = task_api.submit_rescore_problem_for_all_students(
                     request, usage_key, only_if_higher,
@@ -4078,7 +4107,10 @@ class ScoreOverrideView(DeveloperErrorViewMixin, APIView):
 
     The `learner` query parameter is required. Accepts a JSON body with `score` field.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "PUT": (COURSES_MANAGE_LEARNER_GRADING.identifier,),
+    }
     permission_name = permissions.OVERRIDE_GRADES
 
     @extend_schema(
@@ -4127,17 +4159,11 @@ class ScoreOverrideView(DeveloperErrorViewMixin, APIView):
         score = body_serializer.validated_data['score']
 
         try:
-            block = modulestore().get_item(usage_key)
+            modulestore().get_item(usage_key)
         except ItemNotFoundError:
             return Response(
                 {'error': 'Problem not found'},
                 status=status.HTTP_404_NOT_FOUND,
-            )
-
-        if not has_access(request.user, 'staff', block):
-            return Response(
-                {'error': 'You do not have permission to override scores for this problem'},
-                status=status.HTTP_403_FORBIDDEN,
             )
 
         try:
