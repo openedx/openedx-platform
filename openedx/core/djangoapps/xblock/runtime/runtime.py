@@ -362,6 +362,13 @@ class XBlockRuntime(RuntimeShim, Runtime):
                     "Cannot access studio permissions service when there is no user bound to the XBlock."
                 )
             return StudioPermissionsService(self.user)
+        elif service_name == 'files':
+            from openedx.core.lib.xblock_services.files import FileService
+            if self.user is None:
+                raise RuntimeError(
+                    "Cannot access files service when there is no user bound to the XBlock."
+                )
+            return FileService(user=self.user, block=block, lookup_asset_url=self._lookup_asset_url)
 
         # Otherwise, fall back to the base implementation which loads services
         # defined in the constructor:
