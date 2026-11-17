@@ -1,6 +1,7 @@
 """
 Tests for content XBlock Services
 """
+
 from unittest.mock import patch
 
 import ddt
@@ -69,11 +70,7 @@ class StudioPermissionsServiceTestCase(ModuleStoreTestCase, TransactionTestCase)
     def _create_authz_privileged_course_user(self, course_key) -> User:
         """Helper method to add a user to a role for the course."""
         user = UserFactory.create()
-        assign_role_to_user_in_scope(
-            user.username,
-            COURSE_STAFF.external_key,
-            str(course_key)
-        )
+        assign_role_to_user_in_scope(user.username, COURSE_STAFF.external_key, str(course_key))
         AuthzEnforcer.get_enforcer().load_policy()
         return user
 
@@ -177,7 +174,8 @@ class StudioPermissionsServiceTestCase(ModuleStoreTestCase, TransactionTestCase)
         "manage_updates",
     )
     def test_course_permission_allowed_without_authz(
-        self, label: COMMON_PERM_KEY,
+        self,
+        label: COMMON_PERM_KEY,
     ) -> None:
         course = CourseFactory.create(org=self.org.short_name)
         user = self._create_privileged_org_user()
@@ -193,7 +191,8 @@ class StudioPermissionsServiceTestCase(ModuleStoreTestCase, TransactionTestCase)
         "manage_updates",
     )
     def test_course_permission_not_allowed_without_authz(
-        self, label: COMMON_PERM_KEY,
+        self,
+        label: COMMON_PERM_KEY,
     ) -> None:
         course = CourseFactory.create(org=self.org.short_name)
         user = UserFactory.create()
