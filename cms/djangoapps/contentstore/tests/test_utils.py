@@ -1,16 +1,22 @@
-""" Tests for utils. """
+"""Tests for utils."""
+
 import collections
+import json
 from datetime import datetime, timedelta
+from io import BytesIO
 from unittest import mock
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import ddt
-from django.test import TestCase
+import pytest
+from django.core.files.uploadedfile import InMemoryUploadedFile
+from django.test import TestCase, TransactionTestCase
 from django.test.utils import override_settings
-from opaque_keys.edx.keys import CourseKey
+from opaque_keys.edx.keys import CourseKey, UsageKey
 from opaque_keys.edx.locator import CourseLocator, LibraryLocator
 from openedx_events.testing import OpenEdxEventsTestMixin
+from organizations.models import Organization
 from path import Path as path
 from pytz import UTC
 from rest_framework import status
@@ -18,16 +24,18 @@ from user_tasks.models import UserTaskArtifact, UserTaskStatus
 
 from cms.djangoapps.contentstore import utils
 from cms.djangoapps.contentstore.tasks import ALL_ALLOWED_XBLOCKS, validate_course_olx
-from cms.djangoapps.contentstore.tests.utils import TEST_DATA_DIR, CourseTestCase
+from cms.djangoapps.contentstore.tests.utils import TEST_DATA_DIR, AjaxEnabledTestClient, CourseTestCase
 from cms.djangoapps.contentstore.utils import send_course_update_notification
+from openedx.core.lib.files.services import FileService
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.tests.factories import GlobalStaffFactory, InstructorFactory, UserFactory
+from openedx.core.djangoapps.content_libraries.api import ContentLibraryMetadata, create_library, create_library_block
 from openedx.core.djangoapps.notifications.models import Notification
 from openedx.core.djangoapps.site_configuration.tests.test_util import with_site_configuration_context
 from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
-from xmodule.modulestore.tests.django_utils import (  # pylint: disable=wrong-import-order
-    TEST_DATA_SPLIT_MODULESTORE,
+from xmodule.modulestore.tests.django_utils import (
+    TEST_DATA_SPLIT_MODULESTORE,  # pylint: disable=wrong-import-order
     ModuleStoreTestCase,
     SharedModuleStoreTestCase,
 )
@@ -982,3 +990,79 @@ class CourseUpdateNotificationTests(OpenEdxEventsTestMixin, ModuleStoreTestCase)
         assert Notification.objects.all().count() == 1
         notification = Notification.objects.first()
         assert notification.content == "<p><strong>abcd</strong></p>"
+
+
+@override_settings(
+    OPENEDX_LEARNING={"MEDIA": {"BACKEND": "django.core.files.storage.InMemoryStorage", "OPTIONS": {}}},
+    STORAGES={"default": {"BACKEND": "django.core.files.storage.InMemoryStorage", "OPTIONS": {}}}
+)
+class FileServiceTestCase(ModuleStoreTestCase, TransactionTestCase):
+    """
+    Test the files service.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.user = UserFactory(is_staff=True, password=self.user_password)
+        self.client = AjaxEnabledTestClient()
+        self.client.login(username=self.user.username, password=self.user_password)
+        self.org = Organization.objects.create(name="Organization A", short_name="orgA")
+
+    def _make_file(self):
+        return InMemoryUploadedFile(
+            file=BytesIO(b"b00p"),
+            field_name="file",
+            content_type="application/pdf",
+            size=4,
+            charset=None,
+            name="file.txt",
+        )
+
+    def _create_library(self) -> ContentLibraryMetadata:
+        return create_library(
+            org=self.org,
+            slug="lib",
+            title="Library Org",
+            description="This is a library from Org",
+        )
+
+    def _create_course_block(self, course: CourseLocator) -> UsageKey:
+        """Create a block in a course"""
+        response = self.client.ajax_post("/xblock/", {
+            "parent_locator": str(course.location),
+            "category": "html",
+            "type": "html",
+        })
+        assert response.status_code == status.HTTP_200_OK
+        return UsageKey.from_string(json.loads(response.content.decode("utf-8"))["locator"])
+
+    def test_uploads_file_to_library(self):
+        library = self._create_library()
+        service = FileService(user=self.user)
+        file = self._make_file()
+        block = create_library_block(library.key, "html", "test")
+        result = service.add_asset_to_block(block.usage_key, file)
+        assert result == "/static/file.txt"
+
+    def test_uploads_file_to_course(self):
+        course = CourseFactory.create(org=self.org.short_name)
+        service = FileService(user=self.user)
+        file = self._make_file()
+        block = self._create_course_block(course)
+        result = service.add_asset_to_context(block, file)
+        assert result == "/static/file.txt"
+
+    def test_upload_to_context_fails_for_library(self):
+        library = self._create_library()
+        service = FileService(user=self.user)
+        file = self._make_file()
+        with pytest.raises(NotImplementedError):
+            service.add_asset_to_context(library.key, file)
+
+    def test_upload_to_block_fails_for_course(self):
+        course = CourseFactory.create(org=self.org.short_name)
+        service = FileService(user=self.user)
+        file = self._make_file()
+        block = self._create_course_block(course)
+        with pytest.raises(NotImplementedError):
+            service.add_asset_to_block(block, file)
