@@ -9,7 +9,6 @@ import io
 import json
 import logging
 import mimetypes
-import requests
 import zipfile
 
 from contextlib import closing
@@ -55,6 +54,7 @@ from openedx.core.djangoapps.video_pipeline.config.waffle import (
     ENABLE_DEVSTACK_VIDEO_UPLOADS,
 )
 from openedx.core.djangoapps.waffle_utils import CourseWaffleFlag
+from openedx.core.lib.url_utils import UnsafeURLError, safe_get, validate_safe_url
 from xmodule.modulestore.django import modulestore  # lint-amnesty, pylint: disable=wrong-import-order
 
 from .models import VideoUploadConfig
@@ -249,6 +249,28 @@ def get_course_video_download_urls(course_key_string):
     }
 
 
+# requests follows up to 30 redirects on its own; a signed-URL or CDN chain is
+# one or two hops, so the download gives up well before that.
+VIDEO_DOWNLOAD_MAX_REDIRECTS = 5
+
+
+def _video_download_url_policy():
+    """
+    Keyword arguments for ``validate_safe_url`` / ``safe_get`` on video download URLs.
+
+    By default only HTTPS URLs on public addresses are fetched.
+    ``VIDEO_DOWNLOAD_URL_ALLOW_HTTP`` also allows plain-HTTP URLs and
+    ``VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS`` also allows private addresses,
+    for deployments whose video storage is on their own network (devstack
+    sets both). Loopback, link-local and cloud metadata addresses are refused
+    either way.
+    """
+    return {
+        'require_https': not settings.VIDEO_DOWNLOAD_URL_ALLOW_HTTP,
+        'allow_private_ips': settings.VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS,
+    }
+
+
 class _ZipStreamBuffer(io.RawIOBase):
     """
     File-like sink for ``zipfile.ZipFile`` output that lets the writer drain
@@ -286,7 +308,16 @@ def _stream_video_zip(files):
     buf = _ZipStreamBuffer()
     with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_STORED) as zf:
         for file in files:
-            response = requests.get(file['url'], stream=True, allow_redirects=True)
+            # Each redirect hop is checked against the same policy before it
+            # is fetched; a bad hop raises mid-stream and truncates the zip,
+            # as a bad upstream status already does.
+            response = safe_get(
+                file['url'],
+                stream=True,
+                timeout=(10, 60),
+                max_redirects=VIDEO_DOWNLOAD_MAX_REDIRECTS,
+                **_video_download_url_policy(),
+            )
             response.raise_for_status()
             try:
                 # If the caller's name lacks an extension, derive one from
@@ -323,19 +354,26 @@ def create_video_zip(course_key_string, files):
     videos as a single zip archive.
 
     Validates that each file URL belongs to the course (SSRF protection via
-    ``get_course_video_download_urls``). The zip is then streamed directly
-    to the response without buffering anything to disk. Per-request
-    wall-clock is bounded by the WSGI server's request timeout and per-user
-    frequency by the ``VideoDownloadThrottle`` on the view; no explicit
-    batch-size limit is enforced here.
+    ``get_course_video_download_urls``) and that it points at an address the
+    server may fetch (``validate_safe_url``): course staff can put any URL
+    into VAL through course import, so the allowlist alone is not enough. The
+    zip is then streamed directly to the response without buffering anything
+    to disk. Per-request wall-clock is bounded by the WSGI server's request
+    timeout and per-user frequency by the ``VideoDownloadThrottle`` on the
+    view; no explicit batch-size limit is enforced here.
     """
     # Only allow fetching URLs that belong to this course's videos. Anything
     # else (internal services, cloud metadata endpoints, arbitrary hosts) is a
     # potential SSRF target and is rejected before any request is made.
     allowed_urls = get_course_video_download_urls(course_key_string)
+    policy = _video_download_url_policy()
     for file in files:
         if file['url'] not in allowed_urls:
             raise ValidationError(f"Invalid video download url: {file['url']}")
+        try:
+            validate_safe_url(file['url'], **policy)
+        except UnsafeURLError as error:
+            raise ValidationError(f"Invalid video download url: {file['url']}") from error
 
     response = StreamingHttpResponse(
         _stream_video_zip(files),

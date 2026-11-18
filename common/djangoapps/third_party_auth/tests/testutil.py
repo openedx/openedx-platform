@@ -40,7 +40,7 @@ def mock_saml_metadata_dns(*addresses):
     """
     addresses = addresses or ('93.184.215.14',)
     return mock.patch(
-        'common.djangoapps.third_party_auth.utils.getaddrinfo',
+        'openedx.core.lib.url_utils.getaddrinfo',
         return_value=[
             (socket.AF_INET6 if ':' in address else socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '',
              (address, 443))
