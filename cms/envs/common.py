@@ -642,6 +642,41 @@ EXTENDED_VIDEO_TRANSCRIPT_LANGUAGES = []
 # https://www.django-rest-framework.org/api-guide/throttling/#setting-the-throttling-policy
 VIDEO_DOWNLOAD_RATE_LIMIT = '12/hour'
 
+# .. toggle_name: VIDEO_DOWNLOAD_URL_ALLOW_HTTP
+# .. toggle_default: False
+# .. toggle_description: When False (the default), the Studio video-download
+#   endpoint only fetches video URLs that use HTTPS. Set to True in deployments
+#   whose video storage serves plain HTTP, such as a local development
+#   environment. Over plain HTTP the server cannot verify who it is talking to,
+#   so a DNS record that changes between validation and connection is not
+#   detected, and such a record can point the fetch at an internal address,
+#   including the link-local cloud metadata service. Before enabling this, block
+#   outbound traffic to link-local addresses (169.254.0.0/16, fe80::/10) at the
+#   network level, or require IMDSv2 (or the equivalent on your cloud), which a
+#   plain GET cannot satisfy. See VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS for the
+#   address checks.
+# .. toggle_implementation: DjangoSetting
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-11-19
+VIDEO_DOWNLOAD_URL_ALLOW_HTTP = False
+
+# .. toggle_name: VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS
+# .. toggle_default: False
+# .. toggle_description: When False (the default), the Studio video-download
+#   endpoint refuses video URLs on private IP address ranges (RFC 1918: 10.x,
+#   172.16.x, 192.168.x) as a defense against SSRF attacks: course staff can
+#   put any URL into a course's video records through course import. Set to
+#   True only in deployments whose video storage is on the same private network
+#   as the Open edX server. Loopback (127.x), link-local (169.254.x) and cloud
+#   metadata addresses remain blocked regardless of this toggle. Hostnames,
+#   including those reached through redirects, are resolved and checked the
+#   same way. Operators are also encouraged to enforce network-level egress
+#   filtering as a complementary control.
+# .. toggle_implementation: DjangoSetting
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-11-19
+VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS = False
+
 ############################# SETTINGS FOR VIDEO UPLOAD PIPELINE #############################
 
 VIDEO_UPLOAD_PIPELINE['CONCURRENT_UPLOAD_LIMIT'] = 4  # noqa: F405

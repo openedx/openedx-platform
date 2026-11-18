@@ -299,7 +299,7 @@ class TestValidateSAMLMetadataURL(TestCase):
     @ddt.data(
         ('http://idp.example.com/metadata', 'must use HTTPS'),
         ('ftp://idp.example.com/metadata', 'must use HTTPS'),
-        ('https://', 'no hostname'),
+        ('https://', 'No host'),
     )
     @ddt.unpack
     def test_invalid_scheme_or_missing_hostname(self, url, expected_fragment):
@@ -373,8 +373,10 @@ class TestValidateSAMLMetadataURL(TestCase):
     @ddt.data('10.0.0.5', '192.168.1.1', 'fc00::1')
     def test_hostname_resolving_to_private_address(self, address):
         with mock_saml_metadata_dns(address):
-            with pytest.raises(SAMLMetadataURLError, match='private IP address'):
+            with pytest.raises(SAMLMetadataURLError, match='private IP address') as excinfo:
                 validate_saml_metadata_url('https://idp.example.com/metadata')
+            assert excinfo.value.reason == 'private'
+            assert 'Set SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True' in str(excinfo.value)
             with override_settings(SAML_METADATA_URL_ALLOW_PRIVATE_IPS=True):
                 validate_saml_metadata_url('https://idp.example.com/metadata')  # should not raise
 
@@ -385,7 +387,7 @@ class TestValidateSAMLMetadataURL(TestCase):
 
     def test_unresolvable_hostname_blocked(self):
         with mock.patch(
-            'common.djangoapps.third_party_auth.utils.getaddrinfo',
+            'openedx.core.lib.url_utils.getaddrinfo',
             side_effect=socket.gaierror('Name or service not known'),
         ):
             with pytest.raises(SAMLMetadataURLError, match='could not be resolved'):
@@ -404,7 +406,7 @@ def _metadata_response(status_code=200, location=None):
 
 
 @skip_unless_lms
-@mock.patch('common.djangoapps.third_party_auth.utils.requests.get')
+@mock.patch('openedx.core.lib.url_utils.requests.get')
 class TestFetchSAMLMetadataResponse(TestCase):
     """Tests for fetch_saml_metadata_response."""
 
@@ -457,7 +459,7 @@ class TestFetchSAMLMetadataResponse(TestCase):
         def fake_getaddrinfo(host, port, **kwargs):
             return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (addresses[host], port))]
 
-        with mock.patch('common.djangoapps.third_party_auth.utils.getaddrinfo', side_effect=fake_getaddrinfo):
+        with mock.patch('openedx.core.lib.url_utils.getaddrinfo', side_effect=fake_getaddrinfo):
             with pytest.raises(SAMLMetadataURLError, match='forbidden'):
                 fetch_saml_metadata_response('https://idp.example.com/metadata')
         assert mock_get.call_count == 1
