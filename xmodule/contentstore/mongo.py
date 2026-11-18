@@ -113,7 +113,8 @@ class MongoContentStore(ContentStore):
         if connections:
             self.close_connections()
 
-    def save(self, content):
+    def save(self, content, *, skip_unchanged=False):
+        # We ignore skip_unchanged, because this store doesn't keep old versions.
         content_id, content_son = self.asset_db_key(content.location)
 
         # The way to version files in gridFS is to not use the file id as the _id but just as the filename.
