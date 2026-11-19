@@ -2132,7 +2132,6 @@ USE_EXTRACTED_POLL_QUESTION_BLOCK = True
 # .. toggle_target_removal_date: 2026-04-10
 USE_EXTRACTED_LTI_BLOCK = True
 
-
 ############################## Marketing Site ##############################
 
 EDXMKTG_LOGGED_IN_COOKIE_NAME = 'edxloggedin'
