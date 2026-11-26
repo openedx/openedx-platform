@@ -58,6 +58,7 @@ from openedx_authz.authz import (
     COURSES_UNENROLL_LEARNERS,
     COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
+    COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
 )
 from pytz import UTC
@@ -2583,7 +2584,7 @@ class LearnerView(DeveloperErrorViewMixin, APIView):
     ```
     """
     permission_classes = (IsAuthenticated, InstructorAuthzPermission)
-    authz_permissions = (COURSES_VIEW_LEARNER_EXTENSIONS.identifier,)
+    authz_permissions = (COURSES_VIEW_LEARNER_COURSE_STATUS.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
 
     @extend_schema(
