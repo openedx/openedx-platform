@@ -449,9 +449,16 @@ class XBlockI18nService:
         language_name = get_language()  # Returns language name e.g. `de` or `de-de`.
         locale = to_locale(language_name)  # Use the `de` or `de_DE` format for the locale directory.
 
-        if get_javascript_i18n_file_path(xblock_module_name, locale).exists():
-            relative_file_path = get_javascript_i18n_file_name(xblock_module_name, locale)
-            return staticfiles_storage.url(relative_file_path)
+        # Compiled catalogs are named after the openedx-translations directories, which often have no region
+        # (e.g. `ko` but no `ko_KR`). Fall back to the base language, as `gettext.translation` does for the
+        # Python translations in `__init__`, so region-coded languages don't silently lose JS translations.
+        base_locale = locale.split('_')[0]
+        candidate_locales = [locale] if base_locale == locale else [locale, base_locale]
+
+        for candidate_locale in candidate_locales:
+            if get_javascript_i18n_file_path(xblock_module_name, candidate_locale).exists():
+                relative_file_path = get_javascript_i18n_file_name(xblock_module_name, candidate_locale)
+                return staticfiles_storage.url(relative_file_path)
         return None
 
     def __getattr__(self, name):
