@@ -15,6 +15,7 @@ from xblock.utils.studio_editable import NestedXBlockSpec, StudioContainerWithNe
 from xblock.validation import ValidationMessage
 
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
+from common.djangoapps.student.roles import CourseStaffRole
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.content_libraries.tests import ContentLibrariesRestApiTest
@@ -371,6 +372,30 @@ class ContainerChildrenViewAuthzTest(CourseAuthoringAuthzTestMixin, BaseXBlockCo
         self.add_user_to_role_in_course(self.unauthorized_user, COURSE_EDITOR.external_key, self.course.id)
 
         assert self.client.get(url).status_code == status.HTTP_200_OK
+
+    def test_user_without_role_gets_403_when_authz_disabled(self):
+        """
+        With AuthZ disabled, a user without legacy read access receives a 403.
+        """
+        self.set_authz_enabled(False)
+
+        self.client.login(username=self.unauthorized_user.username, password=self.password)
+        response = self.client.get(self.get_reverse_url(self.vertical.location))
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_legacy_course_staff_can_view_children_when_authz_disabled(self):
+        """
+        With AuthZ disabled, legacy course staff can list the container's children.
+        """
+        self.set_authz_enabled(False)
+        course_staff = UserFactory(password=self.password)
+        CourseStaffRole(self.course.id).add_users(course_staff)
+
+        self.client.login(username=course_staff.username, password=self.password)
+        response = self.client.get(self.get_reverse_url(self.vertical.location))
+
+        assert response.status_code == status.HTTP_200_OK
 
 
 class ContainerVerticalViewTest(BaseXBlockContainer):
