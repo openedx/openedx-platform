@@ -80,9 +80,26 @@ last task at the end:
 * Per-course sums: tags 2,761 s (52%), document building 2,271 s (43%),
   ``get_course`` 65 s, other 234 s (including the time to send the documents).
 
+The full index with option A prototyped (window of 20 unconfirmed tasks, a
+course is marked done only after its task succeeded):
+
+* 5,273 s (88 min) for 1,688 courses and 599,897 documents, which is 2.5 times
+  faster than the real run (13,002 s) and 187 s faster than the run without
+  confirmation. That gap is within the noise of a single run, so confirming
+  each task costs nothing measurable.
+* The window filled up to its limit of 20 (``max_in_flight=20``) and no task
+  failed. All 1,688 courses were marked done. The total time spent waiting was
+  61 s (52 s while the window was full, 9 s for the final drain), which is
+  about 36 ms for each of the 1,456 tasks.
+* Per-course sums: tags 2,715 s (52%), document building 2,248 s (43%), other
+  201 s (4%), ``get_course`` 58 s, waiting 52 s. The cost is about 8.8 ms per
+  document.
+
 Building documents in parallel would only attack the 41% of the real run that is
 not waiting. Waiting is the largest single cost (59%), and after it is removed,
-building (tags 52%, documents 43%) is what is left.
+building (tags 52%, documents 43%) is what is left. Meilisearch kept up with
+the builder in every run without waiting, so the window size is not a tuning
+problem on this instance.
 
 The problem with simply not waiting
 ===================================
@@ -178,7 +195,7 @@ Comparison of options A and B
 ========================== ======================== =============================
 \                          A: window                B: persisted status
 ========================== ======================== =============================
-Speedup                    about 4.9x               about 4.9x
+Speedup (measured for A)   about 2.5x               expected equal to A
 Migration                  no                       yes
 Code touched               ``rebuild_index()``      model, migration,
                                                     ``rebuild_index()``, resume
@@ -195,8 +212,9 @@ Implement option A first. ``rebuild_index()`` keeps at most N unconfirmed
 Meilisearch tasks. It waits for the oldest one when the window is full, checks
 that it succeeded, and only then creates the ``IncrementalIndexCompleted`` row.
 At the end it waits for the remaining tasks. The default for N is to be chosen
-with the maintainers (a value in the tens is expected to be enough, since the
-whole run is limited by building), and it should be configurable.
+with the maintainers, and it should be configurable. On the instance measured,
+a window of 20 was enough: the total wait was 61 s out of 5,273 s. Smaller
+values were not measured.
 
 Option B is a possible follow-up if failed tasks or crashes turn out to be
 common in practice. It does not conflict with option A.
@@ -204,10 +222,9 @@ common in practice. It does not conflict with option A.
 Consequences
 ************
 
-* On the instance measured, the waiting (about 2.1 h of 3.6 h) disappears. The
-  full-size run without per-course waits took 91 min instead of 217 min (2.4
-  times faster). A run with a bounded window (option A) has not been measured
-  yet, and is expected to land close to that figure.
+* On the instance measured, the waiting (about 2.1 h of 3.6 h) disappears. A
+  full run with a window of 20 took 88 min instead of 217 min (2.5 times
+  faster), with every course confirmed before it is marked done.
 * A failed task is reported up to N courses after the course that caused it.
   The error message must name the course.
 * After a crash, up to N courses are indexed again.
@@ -216,7 +233,9 @@ Consequences
 * Measurements have caveats. The writes upserted into an already populated
   index, which is also how the incremental path behaves. The first 200 courses
   average 453 documents per course against 355 overall. The failure paths were
-  not exercised: no task failed in any run.
+  not exercised: no task failed in any run, so the behaviour on a failed task
+  and on resume after a crash is covered by unit tests of the prototype only,
+  not by a run on the instance.
 * After this change, tag lookups and document building become the main cost, so
   tag batching and parallel building become worth doing.
 * Library collection and container indexing in ``rebuild_index()`` can use the
