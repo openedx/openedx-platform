@@ -476,15 +476,6 @@ module.exports = Merge.merge({
                     ]
                 },
                 {
-                    test: /xmodule\/js\/src\/tabs\/tabs-aggregator.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
                     test: /xmodule\/js\/src\/vertical\/edit.js/,
                     use: [
                         {
