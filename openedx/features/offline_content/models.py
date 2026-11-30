@@ -17,7 +17,8 @@ class OfflineCourse(models.Model):
     """
     A course's entry in the manifest, which its archive rows reference. ``version`` is an opaque string that moves
     whenever an archive of the course changes or goes away, so the mobile applications can tell from one value
-    whether to look again.
+    whether to look again. A course has its row from the first generation pass that finds it on, since passes lock
+    this row to run one at a time; the version moves only when an archive changes.
 
     .. no_pii:
     """
