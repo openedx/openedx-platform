@@ -1246,7 +1246,7 @@ SHOW_HEADER_LANGUAGE_SELECTOR = False
 
 # At edX it's safe to assume that English transcripts are always available
 # This is not the case for all installations.
-# The default value here and in xmodule/tests/test_video.py should be consistent.
+# The default value here and in xblocks-core src/xblock_video/tests/test_video.py should be consistent.
 FALLBACK_TO_ENGLISH_TRANSCRIPTS = True
 
 # .. toggle_name: SHOW_FOOTER_LANGUAGE_SELECTOR
