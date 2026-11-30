@@ -51,11 +51,12 @@ from cms.lib.xblock.upstream_sync_block import sync_from_upstream_block
 from cms.lib.xblock.upstream_sync_container import sync_from_upstream_container
 from common.djangoapps.static_replace import replace_static_urls
 from common.djangoapps.student.auth import has_studio_read_access, has_studio_write_access
-from common.djangoapps.student.roles import enable_authz_course_authoring
 from common.djangoapps.util.date_utils import get_default_time_display
 from common.djangoapps.util.json_request import JsonResponse, expect_json
 from common.djangoapps.util.proctoring import show_review_rules
 from openedx.core import toggles as core_toggles
+from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
+from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.djangoapps.bookmarks import api as bookmarks_api
 from openedx.core.djangoapps.content_libraries.api import ContainerMetadata, LibraryXBlockMetadata
 from openedx.core.djangoapps.content_tagging.api import get_object_tag_counts
@@ -263,8 +264,9 @@ def _check_duplicate_source_view_access(user: User, source_usage_key: UsageKey) 
     """
     Check that the user can view the course (or v1 library) a block is duplicated from.
 
-    Uses the authz ``courses.view_course`` permission when authz is enabled for the source course, and the
-    legacy ``has_studio_read_access`` check otherwise (including v1 libraries, which authz does not cover).
+    For courses, checks the authz ``courses.view_course`` permission when authz is enabled for the source course,
+    and legacy Studio read access otherwise. v1 libraries are not covered by authz, so they always use the legacy
+    check, even when the authz flag is enabled globally.
 
     Args:
         user (User): The user requesting the duplication.
@@ -274,14 +276,12 @@ def _check_duplicate_source_view_access(user: User, source_usage_key: UsageKey) 
         PermissionDenied: If the user cannot view the source course or library.
     """
     source_course_key = source_usage_key.course_key
-    use_authz = (
-        not isinstance(source_usage_key, LibraryUsageLocator)
-        and enable_authz_course_authoring(source_course_key)
-    )
-    if use_authz:
-        allowed = authz_api.is_user_allowed(user.username, COURSES_VIEW_COURSE.identifier, str(source_course_key))
-    else:
+    if isinstance(source_usage_key, LibraryUsageLocator):
         allowed = has_studio_read_access(user, source_course_key)
+    else:
+        allowed = user_has_course_permission(
+            user, COURSES_VIEW_COURSE.identifier, source_course_key, LegacyAuthoringPermission.READ
+        )
     if not allowed:
         raise PermissionDenied()
 
