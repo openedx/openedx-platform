@@ -396,7 +396,7 @@
                 });
 
                 // On Sequence change, destroy any existing polling thread
-                // for queued submissions, see ../capa/display.js
+                // for queued submissions, see the Problem block's display.js (xblock_problem)
                 if (window.queuePollerID) {
                     window.clearTimeout(window.queuePollerID);
                     delete window.queuePollerID;
