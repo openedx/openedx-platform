@@ -396,7 +396,7 @@
                 });
 
                 // On Sequence change, destroy any existing polling thread
-                // for queued submissions, see the Problem block's display.js (xblock_problem)
+                // for queued submissions, see xblock_problem/assets/static/js/display.js in openedx/xblocks-core
                 if (window.queuePollerID) {
                     window.clearTimeout(window.queuePollerID);
                     delete window.queuePollerID;
