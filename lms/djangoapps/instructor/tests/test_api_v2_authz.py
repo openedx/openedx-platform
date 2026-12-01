@@ -7,7 +7,11 @@ They cover the tabs, ``authz_enabled`` and the migrated endpoints.
 from unittest.mock import patch
 
 import ddt
+from ccx_keys.locator import CCXLocator
+from django.test import override_settings
 from django.urls import reverse
+from openedx_authz.api import users as authz_users_api
+from openedx_authz.api.data import ActionData, CourseOverviewData, RoleData
 from openedx_authz.authz import (
     COURSE_ADMIN,
     COURSE_AUDITOR,
@@ -16,20 +20,38 @@ from openedx_authz.authz import (
     COURSE_EDITOR,
     COURSE_LIMITED_STAFF,
     COURSE_STAFF,
+    COURSES_ENROLL_LEARNERS,
+    COURSES_MANAGE_COURSE_TEAM,
+    COURSES_UNENROLL_LEARNERS,
     COURSES_VIEW_COURSE_INFO,
+    COURSES_VIEW_ENROLLMENTS,
+    COURSES_VIEW_GRADEBOOK,
 )
+from openedx_authz.engine.enforcer import AuthzEnforcer
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from common.djangoapps.student.roles import CourseDataResearcherRole, CourseLimitedStaffRole
+from common.djangoapps.student.models import CourseEnrollment
+from common.djangoapps.student.roles import (
+    CourseDataResearcherRole,
+    CourseInstructorRole,
+    CourseLimitedStaffRole,
+    CourseStaffRole,
+)
 from common.djangoapps.student.tests.factories import (
+    CourseEnrollmentFactory,
     InstructorFactory,
     StaffFactory,
     UserFactory,
 )
+from lms.djangoapps.ccx.tests.utils import CcxTestCase
 from lms.djangoapps.courseware.tabs import get_course_tab_list
+from lms.djangoapps.instructor.access import update_forum_role
 from lms.djangoapps.instructor.authz import constants
+from lms.djangoapps.instructor.authz.api import user_has_instructor_permission
 from lms.djangoapps.instructor.authz.tests.mixins import InstructorAuthzTestMixin
+from openedx.core.djangoapps.django_comment_common.models import FORUM_ROLE_ADMINISTRATOR
+from openedx.core.djangoapps.django_comment_common.utils import seed_permissions_roles
 from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
@@ -242,6 +264,174 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
         is_user_allowed.assert_not_called()
 
 
+class GradebookAccessTestMixin:
+    """
+    Compare ``has_gradebook_access`` with the answer of the Gradebook API.
+    """
+
+    def assert_gradebook_access(self, user, course_key, expected) -> None:
+        """
+        Assert the course info value, and that the Gradebook API agrees with it.
+
+        Args:
+            user (User): The user making both requests.
+            course_key (CourseKey): The course to check.
+            expected (bool): Whether the user should have Gradebook access.
+        """
+        self.client.force_authenticate(user=user)
+
+        course_info = self.client.get(
+            reverse("instructor_api_v2:course_metadata", kwargs={"course_id": str(course_key)})
+        )
+        gradebook = self.client.get(
+            reverse("grades_api:v1:course_gradebook_grading_info", kwargs={"course_id": str(course_key)})
+        )
+
+        assert course_info.status_code == status.HTTP_200_OK
+        assert course_info.data["has_gradebook_access"] is expected
+        assert gradebook.status_code == (status.HTTP_200_OK if expected else status.HTTP_403_FORBIDDEN)
+
+
+@ddt.ddt
+class CourseMetadataViewGradebookAccessTest(
+    GradebookAccessTestMixin, InstructorAuthzTestMixin, SharedModuleStoreTestCase
+):
+    """
+    ``has_gradebook_access`` follows the access check of the Gradebook API.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Create the course shared by the tests."""
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+
+    def setUp(self) -> None:
+        """Create the API client."""
+        super().setUp()
+        self.client = APIClient()
+
+    @ddt.data(
+        (COURSE_ADMIN, True),
+        (COURSE_STAFF, True),
+        # Has course author access in the LMS through its legacy equivalent.
+        (COURSE_LIMITED_STAFF, True),
+        (COURSE_EDITOR, False),
+        (COURSE_AUDITOR, False),
+    )
+    @ddt.unpack
+    def test_authz_role(self, role, expected) -> None:
+        """
+        With the flag on, only the roles the Gradebook API accepts get ``true``.
+
+        Args:
+            role (RoleData): The AuthZ role assigned to the user.
+            expected (bool): Whether the role should have Gradebook access.
+        """
+        user = self.create_user_with_authz_role(role.external_key, self.course_key)
+
+        self.assert_gradebook_access(user, self.course_key, expected)
+
+    def test_authz_custom_role_with_view_gradebook(self) -> None:
+        """The Gradebook API does not check ``courses.view_gradebook``, so a role granting it gets ``false``."""
+        AuthzEnforcer.get_enforcer().add_policy(
+            RoleData(external_key="gradebook_viewer").namespaced_key,
+            ActionData(external_key=COURSES_VIEW_GRADEBOOK.identifier).namespaced_key,
+            f"{CourseOverviewData.NAMESPACE}^*",
+            "allow",
+        )
+        user = self.create_user_with_authz_role("gradebook_viewer", self.course_key)
+        assert authz_users_api.is_user_allowed(user.username, COURSES_VIEW_GRADEBOOK.identifier, str(self.course_key))
+
+        self.assert_gradebook_access(user, self.course_key, False)
+
+    @ddt.data(COURSE_EDITOR, COURSE_AUDITOR)
+    def test_authz_one_role_with_access_is_enough(self, role_without_access) -> None:
+        """
+        A role without Gradebook access does not take away the access given by another role.
+
+        Args:
+            role_without_access (RoleData): The AuthZ role combined with Course Staff.
+        """
+        user = self.create_user_with_authz_role(role_without_access.external_key, self.course_key)
+        self.assign_authz_role(user, COURSE_STAFF.external_key, self.course_key)
+
+        self.assert_gradebook_access(user, self.course_key, True)
+
+    @ddt.data(True, False)
+    def test_global_staff(self, authz_enabled) -> None:
+        """
+        Global staff can access the Gradebook without a course role.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+
+        self.assert_gradebook_access(UserFactory(is_staff=True), self.course_key, True)
+
+    @ddt.data(StaffFactory, InstructorFactory)
+    def test_legacy_course_team(self, user_factory) -> None:
+        """
+        With the flag off, the legacy course team can access the Gradebook.
+
+        Args:
+            user_factory (type): The factory that creates the course team member.
+        """
+        self.set_authz_enabled(False)
+
+        self.assert_gradebook_access(user_factory(course_key=self.course_key), self.course_key, True)
+
+    def test_legacy_data_researcher(self) -> None:
+        """With the flag off, a dashboard user without course author access gets ``false``."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        CourseDataResearcherRole(self.course_key).add_users(user)
+
+        self.assert_gradebook_access(user, self.course_key, False)
+
+
+@ddt.ddt
+@override_settings(CUSTOM_COURSES_EDX=True)
+class CourseMetadataViewCcxGradebookAccessTest(GradebookAccessTestMixin, InstructorAuthzTestMixin, CcxTestCase):
+    """
+    ``has_gradebook_access`` and the legacy ``courses.view_gradebook`` check follow
+    the CCX rule of the Gradebook API.
+    """
+
+    def setUp(self) -> None:
+        """Create a CCX course, with the AuthZ flag off, and the API client."""
+        super().setUp()
+        self.set_authz_enabled(False)
+        self.make_coach()
+        ccx = self.make_ccx()
+        self.ccx_key = CCXLocator.from_course_locator(self.course.id, str(ccx.id))
+        self.client = APIClient()
+
+    @ddt.data(CourseStaffRole, CourseInstructorRole)
+    def test_ccx_course_team(self, role_class) -> None:
+        """
+        The CCX course team can access its Gradebook, although CCX courses have no course authors.
+
+        Args:
+            role_class (type): The legacy role class assigned on the CCX course.
+        """
+        user = UserFactory()
+        role_class(self.ccx_key).add_users(user)
+
+        self.assert_gradebook_access(user, self.ccx_key, True)
+        assert user_has_instructor_permission(user, COURSES_VIEW_GRADEBOOK.identifier, self.ccx_key)
+
+    def test_custom_courses_disabled(self) -> None:
+        """With CCX disabled on the platform, the Gradebook API rejects even global staff."""
+        user = UserFactory(is_staff=True)
+
+        with override_settings(CUSTOM_COURSES_EDX=False):
+            self.assert_gradebook_access(user, self.ccx_key, False)
+            assert not user_has_instructor_permission(user, COURSES_VIEW_GRADEBOOK.identifier, self.ccx_key)
+
+
 @ddt.ddt
 class InstructorDashboardTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
     """
@@ -313,3 +503,362 @@ class InstructorDashboardTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStor
         self.set_authz_enabled(False)
 
         assert not self._has_instructor_tab(UserFactory())
+
+
+@ddt.ddt
+class CourseMetadataViewCourseInfoAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    ``CourseMetadataView`` returns the Course Info fields only with ``courses.view_course_info``.
+
+    Without it, a user who can open the dashboard gets ``200`` with those fields set to ``null``,
+    and the header and tab fields unchanged.
+    """
+
+    # Fields only the Course Info tab reads.
+    COURSE_INFO_FIELDS = (
+        "enrollment_start",
+        "enrollment_end",
+        "start",
+        "end",
+        "pacing",
+        "has_started",
+        "has_ended",
+        "total_enrollment",
+        "learner_count",
+        "staff_count",
+        "enrollment_counts",
+        "num_sections",
+        "grade_cutoffs",
+        "course_errors",
+        "studio_url",
+    )
+    # Course Info fields that always have a value for the test course when shown.
+    VALUED_COURSE_INFO_FIELDS = (
+        "start",
+        "pacing",
+        "has_started",
+        "has_ended",
+        "total_enrollment",
+        "learner_count",
+        "staff_count",
+        "enrollment_counts",
+        "num_sections",
+        "grade_cutoffs",
+        "course_errors",
+    )
+    # Fields the page header and the other tabs read, always returned.
+    SHARED_FIELDS = (
+        "course_id",
+        "username",
+        "display_name",
+        "org",
+        "course_number",
+        "course_run",
+        "tabs",
+        "permissions",
+        "authz_enabled",
+        "disable_buttons",
+        "gradebook_url",
+        "has_gradebook_access",
+        "studio_grading_url",
+        "admin_console_url",
+        "certificates_enabled",
+        "analytics_dashboard_message",
+        "proctored_exams_enabled",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.url = reverse("instructor_api_v2:course_metadata", kwargs={"course_id": str(self.course_key)})
+
+    def _get(self, user):
+        self.client.force_authenticate(user=user)
+        return self.client.get(self.url)
+
+    @staticmethod
+    def _allow_only(*permissions):
+        """Return an ``is_user_allowed`` side effect that grants only the given permissions."""
+        identifiers = {permission.identifier for permission in permissions}
+        return lambda _user, permission, _scope: permission in identifiers
+
+    def _assert_course_info_shown(self, response):
+        """Assert a ``200`` with the Course Info fields filled in."""
+        assert response.status_code == status.HTTP_200_OK
+        for field in self.VALUED_COURSE_INFO_FIELDS:
+            assert response.data[field] is not None, field
+
+    def _assert_course_info_hidden(self, response):
+        """Assert a ``200`` with the Course Info fields ``null``, no Course Info tab, and the shared fields returned."""
+        assert response.status_code == status.HTTP_200_OK
+        for field in self.COURSE_INFO_FIELDS:
+            assert response.data[field] is None, field
+        assert "course_info" not in {tab["tab_id"] for tab in response.data["tabs"]}
+        for field in self.SHARED_FIELDS:
+            assert field in response.data, field
+        assert response.data["course_id"] == str(self.course_key)
+        assert response.data["display_name"] == self.course.display_name
+        assert response.data["org"] == self.course_key.org
+        assert response.data["course_number"] == self.course_key.course
+
+    @ddt.data(COURSE_ADMIN, COURSE_STAFF)
+    def test_authz_role_sees_course_info(self, role):
+        """With the flag on, Course Admin and Course Staff get the Course Info fields."""
+        user = self.create_user_with_authz_role(role.external_key, self.course_key)
+
+        self._assert_course_info_shown(self._get(user))
+
+    def test_authz_view_course_info_alone_shows_course_info(self):
+        """With the flag on, ``courses.view_course_info`` alone is enough to get the Course Info fields."""
+        user = UserFactory()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=self._allow_only(COURSES_VIEW_COURSE_INFO)):
+            self._assert_course_info_shown(self._get(user))
+
+    @ddt.data(*(p for p in constants.INSTRUCTOR_DASHBOARD_PERMISSIONS if p != COURSES_VIEW_COURSE_INFO.identifier))
+    def test_authz_other_dashboard_permission_hides_course_info(self, permission):
+        """
+        With the flag on, a user who opens the dashboard without ``courses.view_course_info``
+        gets the Course Info fields as ``null`` and the shared fields unchanged.
+        """
+        user = UserFactory()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=lambda _u, perm, _s: perm == permission):
+            self._assert_course_info_hidden(self._get(user))
+
+    def test_authz_denied_hides_course_info_from_legacy_staff(self):
+        """With the flag on, AuthZ decides: legacy staff without ``courses.view_course_info`` gets no fields."""
+        staff = StaffFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=self._allow_only(COURSES_VIEW_ENROLLMENTS)):
+            self._assert_course_info_hidden(self._get(staff))
+
+    def test_authz_data_researcher_keeps_course_info(self):
+        """
+        With the flag on, a data researcher keeps the Course Info fields it had before AuthZ.
+
+        Its AuthZ role holds no dashboard permission, so the legacy ``VIEW_DASHBOARD`` rule decides.
+        """
+        user = self.create_user_with_authz_role(COURSE_DATA_RESEARCHER.external_key, self.course_key)
+
+        self._assert_course_info_shown(self._get(user))
+
+    def test_hidden_fields_are_not_computed(self):
+        """Without ``courses.view_course_info``, the enrollment counts are not queried."""
+        user = UserFactory()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=self._allow_only(COURSES_VIEW_ENROLLMENTS)):
+            with patch.object(CourseEnrollment.objects, "enrollment_counts") as enrollment_counts:
+                self._assert_course_info_hidden(self._get(user))
+
+        enrollment_counts.assert_not_called()
+
+    def test_view_course_info_is_resolved_once(self):
+        """``courses.view_course_info`` is checked once per response, not once per field."""
+        user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
+
+        with patch(
+            "lms.djangoapps.instructor.views.serializers_v2.user_has_instructor_permission",
+            wraps=user_has_instructor_permission,
+        ) as check:
+            self._assert_course_info_shown(self._get(user))
+
+        assert check.call_count == 1
+
+    @ddt.data(StaffFactory, InstructorFactory)
+    def test_authz_legacy_role_without_authz_role_is_denied(self, user_factory):
+        """With the flag on, legacy staff and instructors without an AuthZ role get the standard ``403``."""
+        # With the flag on, adding a legacy role assigns its AuthZ equivalent instead,
+        # so the legacy-only user is created with the flag off.
+        self.set_authz_enabled(False)
+        user = user_factory(course_key=self.course_key)
+        self.set_authz_enabled(True)
+
+        response = self._get(user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.data["error_code"] == "permission_denied"
+
+    @ddt.data(StaffFactory, InstructorFactory)
+    def test_legacy_role_sees_course_info(self, user_factory):
+        """With the flag off, legacy staff and instructors get the Course Info fields without querying AuthZ."""
+        self.set_authz_enabled(False)
+        user = user_factory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            self._assert_course_info_shown(self._get(user))
+
+        is_user_allowed.assert_not_called()
+
+    def test_legacy_data_researcher_sees_course_info(self):
+        """With the flag off, a data researcher keeps the Course Info fields through ``VIEW_DASHBOARD``."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        CourseDataResearcherRole(self.course_key).add_users(user)
+
+        self._assert_course_info_shown(self._get(user))
+
+@ddt.ddt
+class EnrollmentsTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    The endpoints of the Enrollments tab follow the AuthZ flag.
+
+    With the flag on each one requires its AuthZ permission; enrolling and unenrolling
+    are checked separately. With the flag off the legacy rules apply.
+    """
+
+    # Endpoint -> AuthZ permission it requires.
+    ENDPOINT_PERMISSIONS = {
+        "list": COURSES_VIEW_ENROLLMENTS,
+        "status": COURSES_VIEW_ENROLLMENTS,
+        "enroll": COURSES_ENROLL_LEARNERS,
+        "unenroll": COURSES_UNENROLL_LEARNERS,
+        "beta": COURSES_MANAGE_COURSE_TEAM,
+    }
+    ALL_ENDPOINTS = frozenset(ENDPOINT_PERMISSIONS)
+    # Endpoints of the instructor v2 API, which return the standard error format.
+    V2_ENDPOINTS = ALL_ENDPOINTS - {"status"}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.learner = UserFactory()
+        CourseEnrollmentFactory.create(user=self.learner, course_id=self.course_key)
+
+    def _request(self, user, endpoint):
+        """Call one endpoint of the tab as the user."""
+        self.client.force_authenticate(user=user)
+        course_kwargs = {"course_id": str(self.course_key)}
+        if endpoint == "list":
+            return self.client.get(reverse("instructor_api_v2:course_enrollments", kwargs=course_kwargs))
+        if endpoint == "status":
+            url = reverse("get_student_enrollment_status", kwargs=course_kwargs)
+            return self.client.post(url, {"unique_student_identifier": self.learner.email}, format="json")
+        if endpoint == "beta":
+            url = reverse("instructor_api_v2:beta_tester_modify", kwargs=course_kwargs)
+            return self.client.post(url, {"identifier": [self.learner.email], "action": "add"}, format="json")
+        url = reverse("instructor_api_v2:enrollment_modify", kwargs=course_kwargs)
+        return self.client.post(url, {"identifier": [self.learner.email], "action": endpoint}, format="json")
+
+    def _assert_access(self, user, allowed):
+        """Assert ``200`` on the ``allowed`` endpoints and the standard ``403`` on the rest."""
+        for endpoint in self.ALL_ENDPOINTS:
+            response = self._request(user, endpoint)
+            if endpoint in allowed:
+                assert response.status_code == status.HTTP_200_OK, endpoint
+            else:
+                assert response.status_code == status.HTTP_403_FORBIDDEN, endpoint
+                if endpoint in self.V2_ENDPOINTS:
+                    assert response.data["error_code"] == "permission_denied", endpoint
+
+    @staticmethod
+    def _allow_only(*permissions):
+        """Return an ``is_user_allowed`` side effect that grants only the given permissions."""
+        identifiers = {permission.identifier for permission in permissions}
+        return lambda _user, permission, _scope: permission in identifiers
+
+    def test_authz_course_admin_has_every_endpoint(self):
+        """With the flag on, a Course Admin can use the whole tab, beta testers included."""
+        user = self.create_user_with_authz_role(COURSE_ADMIN.external_key, self.course_key)
+
+        self._assert_access(user, self.ALL_ENDPOINTS)
+
+    def test_authz_course_staff_cannot_manage_beta_testers(self):
+        """With the flag on, a Course Staff manages enrollments, but not beta testers."""
+        user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
+
+        self._assert_access(user, self.ALL_ENDPOINTS - {"beta"})
+
+    def test_authz_without_permissions_is_denied(self):
+        """With the flag on, a user without any AuthZ role gets ``403`` on every endpoint."""
+        self._assert_access(UserFactory(), set())
+
+    @ddt.data(COURSES_VIEW_ENROLLMENTS, COURSES_ENROLL_LEARNERS, COURSES_UNENROLL_LEARNERS, COURSES_MANAGE_COURSE_TEAM)
+    def test_authz_permission_alone_grants_only_its_endpoints(self, permission):
+        """
+        With the flag on, each permission grants exactly its endpoints.
+
+        In particular, ``enroll_learners`` does not allow unenrolling, and the other way around.
+        """
+        user = UserFactory()
+        allowed = {endpoint for endpoint, perm in self.ENDPOINT_PERMISSIONS.items() if perm == permission}
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=self._allow_only(permission)):
+            self._assert_access(user, allowed)
+
+    def test_authz_role_without_legacy_equivalent_has_every_endpoint(self):
+        """
+        With the flag on, AuthZ alone decides: no legacy role check inside the views blocks a
+        user who holds the permissions.
+        """
+        user = self.create_user_with_authz_role(COURSE_ADMIN.external_key, self.course_key)
+
+        with patch(
+            "common.djangoapps.student.roles.get_authz_compat_course_access_roles_for_user",
+            return_value=set(),
+        ):
+            self._assert_access(user, self.ALL_ENDPOINTS)
+
+    @ddt.data(StaffFactory, InstructorFactory)
+    def test_authz_legacy_role_without_authz_role_is_denied(self, user_factory):
+        """With the flag on, legacy staff and instructors without an AuthZ role get ``403`` on every endpoint."""
+        # With the flag on, adding a legacy role assigns its AuthZ equivalent instead,
+        # so the legacy-only user is created with the flag off.
+        self.set_authz_enabled(False)
+        user = user_factory(course_key=self.course_key)
+        self.set_authz_enabled(True)
+
+        self._assert_access(user, set())
+
+    def test_authz_denied_overrides_legacy_instructor(self):
+        """With the flag on, AuthZ denying a legacy instructor means no access."""
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
+            self._assert_access(instructor, set())
+
+    @ddt.data(
+        (InstructorFactory, ALL_ENDPOINTS),
+        (StaffFactory, ALL_ENDPOINTS - {"beta"}),
+    )
+    @ddt.unpack
+    def test_legacy_role_keeps_its_access(self, user_factory, allowed):
+        """With the flag off, legacy instructors and staff keep their access, without querying AuthZ."""
+        self.set_authz_enabled(False)
+        user = user_factory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            self._assert_access(user, allowed)
+
+        is_user_allowed.assert_not_called()
+
+    def test_legacy_staff_with_forum_admin_cannot_manage_beta_testers(self):
+        """
+        With the flag off, beta testers keep requiring instructor access.
+
+        Legacy staff with the forum Administrator role reaches the Course Team tab, but not this endpoint.
+        """
+        self.set_authz_enabled(False)
+        seed_permissions_roles(self.course_key)
+        staff = StaffFactory(course_key=self.course_key)
+        update_forum_role(self.course_key, staff, FORUM_ROLE_ADMINISTRATOR, "allow")
+
+        self._assert_access(staff, self.ALL_ENDPOINTS - {"beta"})
+
+    def test_legacy_learner_is_denied(self):
+        """With the flag off, an enrolled learner without a staff role gets ``403`` on every endpoint."""
+        self.set_authz_enabled(False)
+
+        self._assert_access(self.learner, set())
