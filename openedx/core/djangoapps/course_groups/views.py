@@ -31,6 +31,7 @@ from common.djangoapps.student.roles import enable_authz_course_authoring
 from common.djangoapps.util.json_request import JsonResponse, expect_json
 from lms.djangoapps.courseware.courses import get_course, get_course_by_id, get_course_with_access
 from lms.djangoapps.instructor.authz.api import user_has_instructor_permission
+from lms.djangoapps.instructor.authz.legacy import has_cohort_manage_access
 from lms.djangoapps.instructor.authz.permissions import InstructorAuthzPermission
 from openedx.core.djangoapps.course_groups.models import (
     CohortAssignmentNotAllowed,
@@ -441,9 +442,11 @@ def _get_course_with_access(request, course_key_string, action='staff'):
     action (``load``) keeps going through ``get_course_with_access`` so the course visibility,
     start/end dates and prerequisites checks still apply.
 
-    With the flag disabled the legacy behavior is kept as is. The check is not redundant there:
-    the legacy view access also lets forum Administrator, Moderator and Community TA roles in,
-    and the ``staff`` check is what keeps them out of the endpoints that require course staff.
+    With the flag disabled the legacy behavior is kept as is.
+
+    The legacy roles of ``compat.py`` are evaluated with the legacy check while the flag is
+    enabled, and a ``staff`` action does not check course staff access for them either. So the
+    legacy check of an endpoint that requires course staff must not admit anyone else.
     """
     course_key = CourseKey.from_string(course_key_string)
     if action == 'staff' and enable_authz_course_authoring(course_key):
@@ -543,6 +546,9 @@ class CohortSettings(DeveloperErrorViewMixin, APIPermissions):
         "GET": (COURSES_VIEW_COHORTS.identifier,),
         "PUT": (COURSES_MANAGE_COHORTS.identifier,),
     }
+    # Excludes forum roles from GET: the default view check admits them, and the ``compat.py``
+    # fallback has no later course staff check to stop them.
+    legacy_permission_check = staticmethod(has_cohort_manage_access)
 
     def get(self, request, course_key_string):
         """
@@ -826,6 +832,8 @@ class CohortUsers(DeveloperErrorViewMixin, APIPermissions):
         "POST": (COURSES_MANAGE_COHORTS.identifier,),
         "DELETE": (COURSES_MANAGE_COHORTS.identifier,),
     }
+    # Excludes forum roles from GET, as in CohortSettings.
+    legacy_permission_check = staticmethod(has_cohort_manage_access)
 
     def _get_course_and_cohort(self, request, course_key_string, cohort_id):
         """

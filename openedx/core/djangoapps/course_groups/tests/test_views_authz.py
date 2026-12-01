@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import ddt
 from django.urls import reverse
-from openedx_authz.authz import COURSE_ADMIN, COURSE_LIMITED_STAFF, COURSE_STAFF
+from openedx_authz.authz import COURSE_ADMIN, COURSE_BETA_TESTER, COURSE_LIMITED_STAFF, COURSE_STAFF
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -27,6 +27,26 @@ from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
 API = "lms.djangoapps.instructor.authz.api"
+
+
+# (name, url kwargs, http method, request kwargs). A ``None`` cohort_id stands for the test cohort.
+VIEW_REQUESTS = (
+    ("cohort_settings", {}, "get", {}),
+    ("cohort_handler", {}, "get", {}),
+    ("cohort_users", {"cohort_id": None}, "get", {}),
+)
+MANAGE_REQUESTS = (
+    ("cohort_settings", {}, "put", {"data": {"is_cohorted": True}, "format": "json"}),
+    (
+        "cohort_handler",
+        {},
+        "post",
+        {"data": {"name": "New", "assignment_type": "manual"}, "format": "json"},
+    ),
+    ("cohort_users", {"cohort_id": None}, "post", {"data": {"users": ["nonexistent_user"]}, "format": "json"}),
+)
+ALL_REQUESTS = (*VIEW_REQUESTS, *MANAGE_REQUESTS)
+FORUM_ROLES = (FORUM_ROLE_ADMINISTRATOR, FORUM_ROLE_MODERATOR, FORUM_ROLE_COMMUNITY_TA)
 
 
 @skip_unless_lms
@@ -50,46 +70,45 @@ class CohortsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
     def _url(self, name, **kwargs):
         return reverse(f"api_cohorts:{name}", kwargs={"course_key_string": str(self.course_key), **kwargs})
 
-    # (name, kwargs, http method, request kwargs)
-    VIEW_REQUESTS = (
-        ("cohort_settings", {}, "get", {}),
-        ("cohort_handler", {}, "get", {}),
-        ("cohort_users", {"cohort_id": None}, "get", {}),
-    )
-    MANAGE_REQUESTS = (
-        ("cohort_settings", {}, "put", {"data": {"is_cohorted": True}, "format": "json"}),
-        (
-            "cohort_handler",
-            {},
-            "post",
-            {"data": {"name": "New", "assignment_type": "manual"}, "format": "json"},
-        ),
-        ("cohort_users", {"cohort_id": None}, "post", {"data": {"users": ["nonexistent_user"]}, "format": "json"}),
-    )
-
     def _request(self, user, name, url_kwargs, method, request_kwargs):
         if "cohort_id" in url_kwargs and url_kwargs["cohort_id"] is None:
             url_kwargs = {**url_kwargs, "cohort_id": self.cohort.id}
         self.client.force_authenticate(user=user)
         return getattr(self.client, method)(self._url(name, **url_kwargs), **request_kwargs)
 
-    def test_course_admin_can_view_and_manage(self):
+    def _grant_forum_role(self, user, role_name):
+        """
+        Grant a forum role to the user in the course.
+
+        Args:
+            user (User): The user to grant the role to.
+            role_name (str): The forum role to grant.
+        """
+        Role.objects.get_or_create(name=role_name, course_id=self.course_key)[0].users.add(user)
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_course_admin_can_view_and_manage(self, name, url_kwargs, method, request_kwargs):
         """A Course Admin can use every GET and write endpoint."""
         user = self.create_user_with_authz_role(COURSE_ADMIN.external_key, self.course_key)
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code < 300, (name, method, response.status_code, response.data)
+        response = self._request(user, name, url_kwargs, method, request_kwargs)
 
-    def test_course_staff_can_view_and_manage(self):
+        assert response.status_code < 300, response.data
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_course_staff_can_view_and_manage(self, name, url_kwargs, method, request_kwargs):
         """A Course Staff can use every GET and write endpoint."""
         user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code < 300, (name, method, response.status_code, response.data)
+        response = self._request(user, name, url_kwargs, method, request_kwargs)
 
-    def test_authz_role_without_legacy_equivalent_can_view_and_manage(self):
+        assert response.status_code < 300, response.data
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_authz_role_without_legacy_equivalent_can_view_and_manage(self, name, url_kwargs, method, request_kwargs):
         """With the flag on, AuthZ alone decides: no legacy role (or compat projection) is needed."""
         user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
 
@@ -97,45 +116,49 @@ class CohortsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
             "common.djangoapps.student.roles.get_authz_compat_course_access_roles_for_user",
             return_value=set(),
         ):
-            for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-                response = self._request(user, name, url_kwargs, method, request_kwargs)
-                assert response.status_code < 300, (name, method, response.status_code, response.data)
-
-    def test_user_without_permission_is_denied(self):
-        """A user with no AuthZ role in the course is denied every endpoint."""
-        user = UserFactory()
-
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
             response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code == status.HTTP_403_FORBIDDEN, (name, method)
 
-    def test_authz_denied_overrides_legacy_roles(self):
+        assert response.status_code < 300, response.data
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_user_without_permission_is_denied(self, name, url_kwargs, method, request_kwargs):
+        """A user with no AuthZ role in the course is denied every endpoint."""
+        response = self._request(UserFactory(), name, url_kwargs, method, request_kwargs)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_authz_denied_overrides_legacy_roles(self, name, url_kwargs, method, request_kwargs):
         """With the flag on, AuthZ denying a legacy instructor means no access."""
         instructor = InstructorFactory(course_key=self.course_key)
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            with self.subTest(name=name, method=method):
-                with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
-                    response = self._request(instructor, name, url_kwargs, method, request_kwargs)
-                assert response.status_code == status.HTTP_403_FORBIDDEN
+        with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
+            response = self._request(instructor, name, url_kwargs, method, request_kwargs)
 
-    def test_legacy_instructor_keeps_access(self):
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_legacy_instructor_keeps_access(self, name, url_kwargs, method, request_kwargs):
         """With the flag off, a legacy instructor keeps the view/manage access it always had."""
         self.set_authz_enabled(False)
         instructor = InstructorFactory(course_key=self.course_key)
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            response = self._request(instructor, name, url_kwargs, method, request_kwargs)
-            assert response.status_code < 300, (name, method, response.status_code, response.data)
+        response = self._request(instructor, name, url_kwargs, method, request_kwargs)
 
-    def test_legacy_student_is_denied(self):
+        assert response.status_code < 300, response.data
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_legacy_student_is_denied(self, name, url_kwargs, method, request_kwargs):
         """With the flag off, a user with no legacy role is denied every endpoint."""
         self.set_authz_enabled(False)
-        user = UserFactory()
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code == status.HTTP_403_FORBIDDEN, (name, method)
+        response = self._request(UserFactory(), name, url_kwargs, method, request_kwargs)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_legacy_does_not_query_authz(self):
         """With the flag off, AuthZ is not queried."""
@@ -148,68 +171,69 @@ class CohortsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
         assert response.status_code == status.HTTP_200_OK
         is_user_allowed.assert_not_called()
 
-    def _create_forum_user(self, role_name):
-        """
-        Create a user that only holds a forum role in the course.
-
-        Args:
-            role_name (str): The forum role to grant.
-
-        Returns:
-            User: The new user.
-        """
-        user = UserFactory()
-        Role.objects.get_or_create(name=role_name, course_id=self.course_key)[0].users.add(user)
-        return user
-
-    @ddt.data(FORUM_ROLE_ADMINISTRATOR, FORUM_ROLE_MODERATOR, FORUM_ROLE_COMMUNITY_TA)
-    def test_legacy_forum_role_access_per_endpoint(self, role_name):
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_legacy_forum_role_access_per_endpoint(self, name, url_kwargs, method, request_kwargs):
         """
         With the flag off, forum roles only read through the ``CohortHandler`` GET.
 
-        The other GET views also require course staff, and every write is denied by
-        the permission class.
-
-        Args:
-            role_name (str): The forum role to grant.
+        Every other endpoint is denied by the permission class.
         """
         self.set_authz_enabled(False)
-        user = self._create_forum_user(role_name)
-        expected_view_statuses = {
-            "cohort_settings": status.HTTP_404_NOT_FOUND,
-            "cohort_handler": status.HTTP_200_OK,
-            "cohort_users": status.HTTP_404_NOT_FOUND,
-        }
+        is_allowed = (name, method) == ("cohort_handler", "get")
+        expected_status = status.HTTP_200_OK if is_allowed else status.HTTP_403_FORBIDDEN
 
-        for name, url_kwargs, method, request_kwargs in self.VIEW_REQUESTS:
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code == expected_view_statuses[name], name
+        for role_name in FORUM_ROLES:
+            with self.subTest(role_name=role_name):
+                user = UserFactory()
+                self._grant_forum_role(user, role_name)
 
-        for name, url_kwargs, method, request_kwargs in self.MANAGE_REQUESTS:
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code == status.HTTP_403_FORBIDDEN, (name, method)
+                response = self._request(user, name, url_kwargs, method, request_kwargs)
 
-    @ddt.data(FORUM_ROLE_ADMINISTRATOR, FORUM_ROLE_MODERATOR, FORUM_ROLE_COMMUNITY_TA)
-    def test_forum_role_is_denied_with_flag_on(self, role_name):
+                assert response.status_code == expected_status
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_forum_role_is_denied_with_flag_on(self, name, url_kwargs, method, request_kwargs):
+        """With the flag on, a forum role without an AuthZ role grants no access."""
+        for role_name in FORUM_ROLES:
+            with self.subTest(role_name=role_name):
+                user = UserFactory()
+                self._grant_forum_role(user, role_name)
+
+                response = self._request(user, name, url_kwargs, method, request_kwargs)
+
+                assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data("cohort_settings", "cohort_users")
+    def test_compat_role_with_forum_role_cannot_read_staff_endpoints(self, name):
         """
-        With the flag on, a forum role without an AuthZ role grants no access.
+        With the flag on, the ``compat.py`` fallback does not let a forum role read the
+        endpoints that required course staff.
 
         Args:
-            role_name (str): The forum role to grant.
+            name (str): The URL name of the endpoint.
         """
-        user = self._create_forum_user(role_name)
+        url_kwargs = {"cohort_id": self.cohort.id} if name == "cohort_users" else {}
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code == status.HTTP_403_FORBIDDEN, (name, method)
+        for role_name in FORUM_ROLES:
+            with self.subTest(role_name=role_name):
+                user = self.create_user_with_authz_role(COURSE_BETA_TESTER.external_key, self.course_key)
+                self._grant_forum_role(user, role_name)
 
-    def test_compat_legacy_role_keeps_access(self):
+                response = self._request(user, name, url_kwargs, "get", {})
+
+                assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(*ALL_REQUESTS)
+    @ddt.unpack
+    def test_compat_legacy_role_keeps_access(self, name, url_kwargs, method, request_kwargs):
         """With the flag on, Course Limited Staff keeps its legacy access through ``compat.py``."""
         user = self.create_user_with_authz_role(COURSE_LIMITED_STAFF.external_key, self.course_key)
 
-        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
-            response = self._request(user, name, url_kwargs, method, request_kwargs)
-            assert response.status_code < 300, (name, method, response.status_code, response.data)
+        response = self._request(user, name, url_kwargs, method, request_kwargs)
+
+        assert response.status_code < 300, response.data
 
 
 @skip_unless_lms
