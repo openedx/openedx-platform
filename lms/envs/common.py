@@ -363,6 +363,8 @@ SOCIAL_AUTH_PIPELINE = [
     'social_core.pipeline.social_auth.social_uid',
     'social_core.pipeline.social_auth.auth_allowed',
     'social_core.pipeline.social_auth.social_user',
+    # No-op, kept so the step indexes of logins paused across an upgrade still line up.
+    # Remove it through a deprecation.
     'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_login_api',
     'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_oauth',
     'common.djangoapps.third_party_auth.pipeline.get_username',
