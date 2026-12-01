@@ -14,7 +14,8 @@ from ..models import OfflineArchive, OfflineCourse
 
 class ReadOnlyAdminTest(TestCase):
     """
-    A superuser can browse and search both models in the admin and can never add, change or delete a row.
+    A superuser can browse and search both models in the admin and can never add, change or delete a row; an
+    archive's settings hash is in its detail view, not in the list.
     """
 
     def setUp(self):
@@ -35,16 +36,29 @@ class ReadOnlyAdminTest(TestCase):
             assert self.client.post(reverse(f"{name}_change", args=[row.pk])).status_code == 403
             assert self.client.post(reverse(f"{name}_delete", args=[row.pk]), {"post": "yes"}).status_code == 403
 
+    def test_the_settings_hash_is_shown_in_the_detail_view_only(self):
+        settings_hash = "f" * 64
+        OfflineArchive.objects.filter(pk=self.archive.pk).update(built_with_inherited_settings=settings_hash)
+
+        changelist = self.client.get(reverse("admin:offline_content_offlinearchive_changelist")).content.decode()
+        detail = self.client.get(reverse("admin:offline_content_offlinearchive_change", args=[self.archive.pk]))
+
+        assert "column-built_on" in changelist
+        assert settings_hash not in changelist
+        assert settings_hash in detail.content.decode()
+
     def test_search_is_by_key_prefix(self):
         searches = [
             (self.archive, str(self.archive.usage_key)),
-            (self.archive, "course-v1:Org+Course"),
+            (self.archive, "block-v1:Org+Course+Run"),  # a course's rows
             (self.course, str(self.course.course_key)),
         ]
         for row, term in searches:
             url = reverse(f"admin:offline_content_{type(row).__name__.lower()}_changelist")
             assert list(self.client.get(url, {"q": term}).context["cl"].result_list) == [row]
             assert not self.client.get(url, {"q": "Course+Run"}).context["cl"].result_list
+        archives = reverse("admin:offline_content_offlinearchive_changelist")
+        assert not self.client.get(archives, {"q": "course-v1:Org+Course"}).context["cl"].result_list
 
     def test_a_page_of_archives_makes_no_query_per_row(self):
         url = reverse("admin:offline_content_offlinearchive_changelist")

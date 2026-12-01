@@ -10,10 +10,12 @@ from django.utils import timezone
 from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.keys import CourseKey
 
+from xmodule.modulestore.tests.factories import BlockFactory
+
 from .. import api, manifest
 from ..models import OfflineArchive, OfflineCourse
 from ..toggles import ENABLE_OFFLINE_CONTENT
-from .utils import FOR_UPDATE, OfflineContentTestCase, canonical, row_locks_in_sql
+from .utils import FOR_UPDATE, INCAPABLE_BLOCK_TYPE, OfflineContentTestCase, canonical, row_locks_in_sql
 
 
 class MoveVersionTest(TestCase):
@@ -83,18 +85,27 @@ class ApplyChangesTest(OfflineContentTestCase):
         assert (rows[canonical(self.first)].status, rows[canonical(self.first)].path) == ("generated", path)
         assert canonical(self.second) not in rows
 
-    def test_a_row_rebuilt_or_republished_since_it_was_read_is_left_as_it_is(self):
-        for leaf in (self.first, self.second):
+    def test_a_row_rebuilt_or_failed_again_since_it_was_read_is_left_as_it_is(self):
+        fourth = BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
+        api.generate_course(self.course_key)
+        for leaf in self.leaves:
             self.give_archive(self.rows()[canonical(leaf)])
-        rebuilt, republished = self.read(self.first), self.read(self.second)
-        OfflineArchive.objects.filter(pk=rebuilt.pk).update(path=f"{rebuilt.path}.new")
-        OfflineArchive.objects.filter(pk=republished.pk).update(published_on=timezone.now())
-        before = {key: (row.status, row.path, row.published_on) for key, row in self.rows().items()}
+        failed = {"status": OfflineArchive.Status.FAILED, "detail": "timeout"}
+        OfflineArchive.objects.filter(usage_key=canonical(fourth)).update(**failed)
+        read = [self.read(leaf) for leaf in (*self.leaves, fourth)]
+        rebuilds = [  # another file, a later publish, other settings, another failure
+            {"path": f"{read[0].path}.new"}, {"built_on": timezone.now()}, {"built_with_inherited_settings": "f" * 64},
+            {"detail": "error"},
+        ]
+        for row, rebuild in zip(read, rebuilds, strict=True):
+            OfflineArchive.objects.filter(pk=row.pk).update(**rebuild)
+        fields = ("pk", "status", "detail", "path", "built_on", "built_with_inherited_settings")
+        before = set(OfflineArchive.objects.values_list(*fields))
         demote = {"status": OfflineArchive.Status.UNSUPPORTED, "path": ""}
 
-        manifest.apply_changes(self.course_key, [(rebuilt, demote), (republished, demote)])
+        manifest.apply_changes(self.course_key, [(row, demote) for row in read])
 
-        assert {key: (row.status, row.path, row.published_on) for key, row in self.rows().items()} == before
+        assert set(OfflineArchive.objects.values_list(*fields)) == before
 
     def test_rows_are_inserted_a_batch_at_a_time(self):
         OfflineArchive.objects.all().delete()

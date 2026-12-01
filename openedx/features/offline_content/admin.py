@@ -28,12 +28,13 @@ class ReadOnlyAdmin(admin.ModelAdmin):
 @admin.register(OfflineArchive)
 class OfflineArchiveAdmin(ReadOnlyAdmin):
     """
-    The manifest rows, one per block, each read with its course.
+    The manifest rows, one per block, each read with its course. The search is by usage key prefix, which the key's
+    unique index serves, so a course's rows are found by ``block-v1:<org>+<course>+<run>``.
     """
-    list_display = ("usage_key", "course", "block_type", "status", "size", "generated_at", "published_on")
+    list_display = ("usage_key", "course", "block_type", "status", "size", "generated_at", "built_on")
     list_select_related = ("course",)
     list_filter = ("status",)
-    search_fields = ("^course__course_key", "^usage_key")
+    search_fields = ("^usage_key",)
 
 
 @admin.register(OfflineCourse)

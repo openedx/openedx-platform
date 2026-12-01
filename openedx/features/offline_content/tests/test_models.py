@@ -12,8 +12,8 @@ from ..models import OfflineArchive, OfflineCourse
 
 class ManifestModelsTest(TestCase):
     """
-    The database keeps one row per block and one per course, compares keys with case, and never deletes a course's
-    row under its archive rows.
+    The database keeps one row per block and one per course, compares keys with case, starts an archive row with
+    no build recorded, and never deletes a course's row under its archive rows.
     """
     course_key = CourseKey.from_string("course-v1:Org+Course+Run")
 
@@ -40,6 +40,11 @@ class ManifestModelsTest(TestCase):
         assert OfflineCourse.objects.get(course_key=other_case) == other_course
         assert OfflineArchive.objects.get(usage_key=self.usage_key) == self.archive
         assert OfflineArchive.objects.get(usage_key=other_archive.usage_key) == other_archive
+
+    def test_a_new_row_records_no_build(self):
+        self.archive.refresh_from_db()
+
+        assert (self.archive.built_on, self.archive.built_with_inherited_settings) == (None, "")
 
     def test_a_course_with_archive_rows_is_never_deleted(self):
         with pytest.raises(ProtectedError):

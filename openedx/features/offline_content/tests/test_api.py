@@ -1,6 +1,7 @@
 """
 Tests of the offline content API, the read functions on their own and the passes against a fixture course.
 """
+from datetime import timedelta
 from functools import partial
 from unittest import mock
 
@@ -48,10 +49,10 @@ def publish_after_the_first(read_name, publish):
 
 class OfflineCapableBlock(XBlock):
     """
-    A block type that implements ``offline_view``; it stands in for the blocks that opt in.
+    A block type that implements ``content_view``; it stands in for the blocks that opt in.
     """
 
-    def offline_view(self, context=None):  # pylint: disable=unused-argument
+    def content_view(self, context=None):  # pylint: disable=unused-argument
         """
         The offline rendering of the block.
         """
@@ -120,11 +121,11 @@ class GenerateCourseTest(OfflineContentTestCase):
         for row in rows.values():
             assert row.status == OfflineArchive.Status.UNSUPPORTED
             assert row.detail == ""
-            assert row.published_on is None
+            assert (row.built_on, row.built_with_inherited_settings) == (None, "")
             assert row.block_type == INCAPABLE_BLOCK_TYPE
 
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
-    def test_block_with_offline_view_is_pending(self):
+    def test_block_with_content_view_is_pending(self):
         capable = BlockFactory.create(parent=self.vertical, category="offline_capable")
 
         result = api.generate_course(self.course_key)
@@ -134,7 +135,7 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert row.status == OfflineArchive.Status.PENDING
         assert row.block_type == "offline_capable"
         assert row.detail == ""
-        assert row.published_on is not None
+        assert (row.built_on, row.built_with_inherited_settings) == (None, "")
 
     def test_results_are_data_classes_never_models(self):
         api.generate_course(self.course_key)
@@ -250,14 +251,17 @@ class GenerateCourseTest(OfflineContentTestCase):
 
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
     def test_rows_of_supported_blocks_keep_their_state(self):
-        capable = [BlockFactory.create(parent=self.vertical, category="offline_capable") for _ in range(4)]
+        capable = [BlockFactory.create(parent=self.vertical, category="offline_capable") for _ in range(5)]
         api.generate_course(self.course_key)
-        generated, failed, declined, _ = (self.rows()[canonical(block)] for block in capable)
+        generated, failed, declined, declined_without_reason, _ = (self.rows()[canonical(block)] for block in capable)
         path = self.give_archive(generated)
         OfflineArchive.objects.filter(pk=failed.pk).update(status=OfflineArchive.Status.FAILED, detail="error")
         OfflineArchive.objects.filter(pk=declined.pk).update(status=OfflineArchive.Status.UNSUPPORTED, detail="no")
+        OfflineArchive.objects.filter(pk=declined_without_reason.pk).update(  # not bare: it has a built_on
+            status=OfflineArchive.Status.UNSUPPORTED, built_on=timezone.now()
+        )
         version = manifest.move_version(self.course_key)
-        before = {key: (row.status, row.detail, row.path, row.published_on) for key, row in self.rows().items()}
+        before = {key: (row.status, row.detail, row.path, row.built_on) for key, row in self.rows().items()}
         for block in capable:
             block.display_name = "Changed"
             self.store.update_item(block, self.user.id)
@@ -265,22 +269,56 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         api.generate_course(self.course_key)
 
-        assert {key: (row.status, row.detail, row.path, row.published_on) for key, row in self.rows().items()} == before
+        assert {key: (row.status, row.detail, row.path, row.built_on) for key, row in self.rows().items()} == before
         assert get_archive_storage().exists(path)
         assert self.version() == version
 
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
-    def test_a_bare_row_turns_pending_when_its_type_gains_offline_view(self):
+    def test_a_bare_row_turns_pending_when_its_type_gains_content_view(self):
         capable = BlockFactory.create(parent=self.vertical, category="offline_capable")
         api.generate_course(self.course_key)
         before = self.rows()[canonical(capable)]
-        OfflineArchive.objects.filter(pk=before.pk).update(status=OfflineArchive.Status.UNSUPPORTED, published_on=None)
+        OfflineArchive.objects.filter(pk=before.pk).update(status=OfflineArchive.Status.UNSUPPORTED)
 
         api.generate_course(self.course_key)
 
         row = self.rows()[canonical(capable)]
-        assert (row.status, row.published_on) == (OfflineArchive.Status.PENDING, before.published_on)
+        assert (row.status, row.built_on) == (OfflineArchive.Status.PENDING, None)
         assert row.modified > before.modified
+
+    @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
+    def test_the_render_list_holds_new_pending_failed_and_out_of_date_rows_and_changes_none(self):
+        capable = BlockFactory.create(parent=self.vertical, category="offline_capable")
+        with self.assertLogs(api.log, "INFO") as logs:
+            assert api.generate_course(self.course_key).to_render == 1  # a new row; the three bare rows, never
+        assert logs.records[-1].getMessage().endswith(": 1 supported, 3 unsupported, 0 removed, 1 to render.")
+        published = api._published_course(self.course_key)  # pylint: disable=protected-access
+        leaf = next(leaf for leaf in published.leaves if leaf.supported)
+        row = self.rows()[canonical(capable)]
+        path = self.give_archive(row)
+        built = {"built_on": leaf.published_on, "built_with_inherited_settings": leaf.settings_hash}
+        older, other = {"built_on": leaf.published_on - timedelta(seconds=1)}, {"built_with_inherited_settings": "0"}
+        generated = {"status": OfflineArchive.Status.GENERATED, "path": path, **built}
+        declined = {"status": OfflineArchive.Status.UNSUPPORTED, "detail": "declined", **built}
+        cases = [
+            ("pending", {"status": OfflineArchive.Status.PENDING, **built}, 1),
+            ("failed", {"status": OfflineArchive.Status.FAILED, "detail": "error", **built}, 1),
+            ("generated", generated, 0),
+            ("generated from an older publish", {**generated, **older}, 1),
+            ("generated with other settings", {**generated, **other}, 1),
+            ("declined", declined, 0),
+            ("declined from an older publish", {**declined, **older}, 1),
+        ]
+        for name, case, listed in cases:
+            with self.subTest(name):
+                fields = {"detail": "", "path": "", "built_on": None, "built_with_inherited_settings": "", **case}
+                OfflineArchive.objects.filter(pk=row.pk).update(**fields)
+
+                result = self.commit(api.generate_course, self.course_key)
+
+                assert result.to_render == listed
+                assert OfflineArchive.objects.values(*fields).get(pk=row.pk) == fields
+        assert get_archive_storage().exists(path)
 
     def test_a_course_not_available_on_mobile_loads_no_block_below_it(self):
         self.make_unavailable_on_mobile()
@@ -305,6 +343,20 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         assert not OfflineCourse.objects.exists()
 
+    def test_a_leaf_in_two_units_is_recorded_once(self):
+        sequential = self.store.get_item(self.store.get_parent_location(self.vertical.location))
+        unit = BlockFactory.create(parent=sequential, category="vertical")
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, self.course_key):
+            unit = self.store.get_item(unit.location)
+            unit.children.append(self.first.location)
+            self.store.update_item(unit, self.user.id)
+        self.store.publish(unit.location, self.user.id)
+
+        result = api.generate_course(self.course_key)
+
+        assert (result.supported, result.unsupported) == (0, 3)
+        assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
+
     def test_unpublished_block_is_ignored(self):
         BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE, publish_item=False)
 
@@ -323,16 +375,17 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert set(self.rows()) == {canonical(self.first), canonical(self.third)}
         assert not get_archive_storage().exists(path)
 
-    def test_block_that_stops_being_generated_loses_its_archive(self):
+    def test_block_that_stops_being_generated_loses_its_archive_and_build(self):
         api.generate_course(self.course_key)
         row = self.rows()[canonical(self.first)]
+        row.built_on, row.built_with_inherited_settings = timezone.now(), "f" * 64
         path = self.give_archive(row)
 
         self.commit(api.generate_course, self.course_key)
 
         row.refresh_from_db()
         assert row.status == OfflineArchive.Status.UNSUPPORTED
-        assert row.path == ""
+        assert (row.path, row.built_on, row.built_with_inherited_settings) == ("", None, "")
         assert not get_archive_storage().exists(path)
 
     def test_course_that_is_not_found_loses_its_rows(self):
@@ -445,6 +498,68 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert self.version() == version
 
 
+class SettingsHashTest(OfflineContentTestCase):
+    """
+    A leaf's settings hash moves with the settings it inherits, the course's language and custom CSS and JavaScript,
+    and its subsection's exam settings, and with nothing else.
+    """
+
+    def hashes(self):
+        """
+        The settings hash of every leaf of the published course, by usage key.
+        """
+        course = api._published_course(self.course_key)  # pylint: disable=protected-access
+        return {leaf.usage_key: leaf.settings_hash for leaf in course.leaves}
+
+    def update(self, location, **fields):
+        """
+        Give the block at ``location`` the values of ``fields``; a course and a subsection publish at once.
+        """
+        block = self.store.get_item(location)
+        for name, value in fields.items():
+            setattr(block, name, value)
+        self.store.update_item(block, self.user.id)
+
+    def test_an_unchanged_course_keeps_its_hashes(self):
+        assert self.hashes() == self.hashes()
+
+    def test_a_course_setting_changes_the_hash_of_every_leaf_that_does_not_set_it_itself(self):
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, self.course_key):  # as in the CMS
+            self.update(self.first.location, max_attempts=5)
+        self.store.publish(self.vertical.location, self.user.id)
+        leaves = {canonical(leaf) for leaf in self.leaves}
+        changes = [
+            ("showanswer", "never", leaves),
+            ("max_attempts", 3, leaves - {canonical(self.first)}),  # the first leaf keeps its own value
+            ("language", "fr", leaves),
+            ("course_wide_css", ["/static/course.css"], leaves),
+            ("course_wide_js", ["/static/course.js"], leaves),
+            ("display_name", "Renamed", set()),  # not a setting an archive is built with
+        ]
+        for name, value, changed in changes:
+            with self.subTest(name):
+                before = self.hashes()
+
+                self.update(self.course.location, **{name: value})
+
+                after = self.hashes()
+                assert {key for key in before if after[key] != before[key]} == changed
+
+    def test_a_subsection_setting_changes_the_hashes_of_its_leaves_only(self):
+        sequential = BlockFactory.create(parent=BlockFactory.create(parent=self.course, category="chapter"),
+                                         category="sequential")
+        BlockFactory.create(parent=BlockFactory.create(parent=sequential, category="vertical"),
+                            category=INCAPABLE_BLOCK_TYPE)
+        for name, value in (("show_correctness", "never"), ("is_time_limited", True), ("is_proctored_enabled", True)):
+            with self.subTest(name):
+                before = self.hashes()
+
+                self.update(self.store.get_parent_location(self.vertical.location), **{name: value})
+
+                after = self.hashes()
+                assert {key for key in before if after[key] != before[key]} == {canonical(leaf) for leaf in self.leaves}
+
+
 class PruneCourseTest(OfflineContentTestCase):
     """
     ``prune_course`` removes what must no longer exist and keeps the rest.
@@ -523,19 +638,25 @@ class PruneCourseTest(OfflineContentTestCase):
             BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
             api.generate_course(self.course_key)
 
-        with publish_after_the_first("_published_course", publish_and_generate):
+        with publish_after_the_first("_published_course", publish_and_generate), \
+                self.assertLogs(api.log, "INFO") as logs:
             result = api.prune_course(self.course_key)
 
         assert result == PruneResult(self.course_key, enabled=True, published_again=True)
+        assert logs.records[-1].getMessage().endswith("since this pass read it; nothing removed, run the prune again.")
         assert len(self.rows()) == 4
 
     def test_a_disabled_course_published_since_this_prune_read_its_version_loses_nothing(self):
         publish = partial(BlockFactory.create, parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
 
-        with publish_after_the_first("_published_version", publish):
+        with publish_after_the_first("_published_version", publish), self.assertLogs(api.log, "INFO") as logs:
             result = api.prune_course(self.course_key)
 
         assert result == PruneResult(self.course_key, enabled=False, published_again=True)
+        assert logs.records[-1].getMessage() == (
+            f"Offline content for {self.course_key}: published again since this pass read it; nothing removed, "
+            "run the prune again."
+        )
         assert len(self.rows()) == 3
 
     def test_every_pass_locks_the_course_row_before_archive_rows(self):

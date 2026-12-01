@@ -17,7 +17,7 @@ from .. import api
 from ..models import OfflineArchive
 from ..storage import archive_path, get_archive_storage
 
-#: A leaf block type that has no ``offline_view`` and never will: the applications download videos themselves
+#: A leaf block type that has no ``content_view`` and never will: the applications download videos themselves
 #: (ADR-003, decision 3), so the fixtures do not depend on what the block packages implement.
 INCAPABLE_BLOCK_TYPE = "video"
 #: What :func:`row_locks_in_sql` writes where a database that locks rows writes ``FOR UPDATE``.

@@ -67,13 +67,13 @@ def lock_course(course_key: CourseKey, create: bool) -> int | None:
 def archive_rows(course_id: int | None) -> dict[UsageKey, Any]:
     """
     Return the archive rows of the course ``course_id`` by usage key, as named tuples of only the fields a pass
-    compares and its conditional updates match on: ``pk``, ``usage_key``, ``status``, ``detail``, ``path`` and
-    ``published_on``. A course without a row (None) has none, and no query is made.
+    compares and its conditional updates match on: ``pk``, ``usage_key``, ``status``, ``detail``, ``path``,
+    ``built_on`` and ``built_with_inherited_settings``. A course without a row (None) has none, and no query is made.
     """
     if course_id is None:
         return {}
     rows = OfflineArchive.objects.filter(course_id=course_id).values_list(
-        "pk", "usage_key", "status", "detail", "path", "published_on", named=True
+        "pk", "usage_key", "status", "detail", "path", "built_on", "built_with_inherited_settings", named=True
     )
     return {row.usage_key: row for row in rows}
 
@@ -117,7 +117,8 @@ def apply_changes(
         removed += OfflineArchive.objects.filter(pk__in=chunk).delete()[0]
     for row, fields in updates:
         updated = OfflineArchive.objects.filter(
-            pk=row.pk, status=row.status, detail=row.detail, path=row.path, published_on=row.published_on
+            pk=row.pk, status=row.status, detail=row.detail, path=row.path, built_on=row.built_on,
+            built_with_inherited_settings=row.built_with_inherited_settings,
         ).update(modified=timezone.now(), **fields)
         if updated and row.status == OfflineArchive.Status.GENERATED:
             paths.append(row.path)
