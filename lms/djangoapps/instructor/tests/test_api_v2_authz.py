@@ -396,7 +396,8 @@ class CourseMetadataViewGradebookAccessTest(
 @override_settings(CUSTOM_COURSES_EDX=True)
 class CourseMetadataViewCcxGradebookAccessTest(GradebookAccessTestMixin, InstructorAuthzTestMixin, CcxTestCase):
     """
-    ``has_gradebook_access`` follows the CCX rule of the Gradebook API.
+    ``has_gradebook_access`` and the legacy ``courses.view_gradebook`` check follow
+    the CCX rule of the Gradebook API.
     """
 
     def setUp(self) -> None:
@@ -420,6 +421,7 @@ class CourseMetadataViewCcxGradebookAccessTest(GradebookAccessTestMixin, Instruc
         role_class(self.ccx_key).add_users(user)
 
         self.assert_gradebook_access(user, self.ccx_key, True)
+        assert user_has_instructor_permission(user, COURSES_VIEW_GRADEBOOK.identifier, self.ccx_key)
 
     def test_custom_courses_disabled(self) -> None:
         """With CCX disabled on the platform, the Gradebook API rejects even global staff."""
@@ -427,6 +429,7 @@ class CourseMetadataViewCcxGradebookAccessTest(GradebookAccessTestMixin, Instruc
 
         with override_settings(CUSTOM_COURSES_EDX=False):
             self.assert_gradebook_access(user, self.ccx_key, False)
+            assert not user_has_instructor_permission(user, COURSES_VIEW_GRADEBOOK.identifier, self.ccx_key)
 
 
 @ddt.ddt

@@ -134,8 +134,6 @@ def has_gradebook_access(user: AbstractUser, course_key: CourseKey) -> bool:
     """
     Check the legacy access to the gradebook.
 
-    It is the access check of the gradebook API.
-
     Args:
         user (AbstractUser): The user to check.
         course_key (CourseKey): The course to check.
