@@ -14,15 +14,19 @@ from django.test.client import RequestFactory
 from social_django.models import Partial
 
 from common.djangoapps.third_party_auth.tests.utils import ThirdPartyOAuthTestMixinFacebook, ThirdPartyOAuthTestMixinGoogle  # lint-amnesty, pylint: disable=line-too-long
+from openedx.core.djangolib.testing.utils import CacheIsolationMixin
 
 from ..forms import AccessTokenExchangeForm
 from .mixins import DOTAdapterMixin
 from .utils import TPA_FEATURE_ENABLED, TPA_FEATURES_KEY, AccessTokenExchangeTestMixin
 
 
-class AccessTokenExchangeFormTest(AccessTokenExchangeTestMixin):
+class AccessTokenExchangeFormTest(CacheIsolationMixin, AccessTokenExchangeTestMixin):
     """
     Mixin that defines test cases for AccessTokenExchangeForm
+
+    Caches are isolated so one test's provider configuration is not served,
+    stale, to the next; e-mail linking looks the provider up.
     """
     def setUp(self):
         super().setUp()

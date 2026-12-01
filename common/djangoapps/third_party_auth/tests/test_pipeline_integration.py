@@ -602,6 +602,10 @@ class ParseQueryParamsPipelineTestCase(TestCase):
     def setUp(self):
         super().setUp()
         self.strategy = mock.MagicMock()
+        # A real request: parse_query_params reads attributes set on it, which a
+        # MagicMock would invent.
+        self.strategy.request = test.RequestFactory().get('/')
+        self.strategy.request.backend = mock.MagicMock()
         self.response = mock.MagicMock()
 
     def test_login_url_with_auth_entry(self):

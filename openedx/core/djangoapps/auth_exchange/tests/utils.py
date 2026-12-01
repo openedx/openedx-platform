@@ -2,11 +2,13 @@
 Test utilities for OAuth access token exchange
 """
 
+import json
 
 from django.conf import settings
 from social_django.models import Partial, UserSocialAuth
 
 from common.djangoapps.third_party_auth.tests.utils import ThirdPartyOAuthTestMixin
+from openedx.core.djangoapps.auth_exchange.forms import ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION
 
 TPA_FEATURES_KEY = 'ENABLE_THIRD_PARTY_AUTH'
 TPA_FEATURE_ENABLED = TPA_FEATURES_KEY in settings.FEATURES
@@ -96,16 +98,81 @@ class AccessTokenExchangeTestMixin(ThirdPartyOAuthTestMixin):
         self._setup_provider_response(success=True)
         self._assert_error(self.data, "invalid_grant", "access_token is not valid")  # lint-amnesty, pylint: disable=no-value-for-parameter
 
-    def test_user_automatically_linked_by_email(self):
+    def test_user_automatically_linked_by_verified_email(self):
+        UserSocialAuth.objects.all().delete()
+        Partial.objects.all().delete()
+        self._setup_provider_response(
+            success=True, email=self.user.email, profile_data={"email_verified": True},
+        )
+        self._assert_success(self.data, expected_scopes=[])
+
+    def _trust_provider(self):
+        """ Mark this test's provider TRUST_EMAIL_FOR_LINKING, as an operator would. """
+        other_settings = json.dumps({"TRUST_EMAIL_FOR_LINKING": True})
+        if self.BACKEND == 'google-oauth2':
+            self.configure_google_provider(enabled=True, visible=True, other_settings=other_settings)
+        elif self.BACKEND == 'facebook':
+            self.configure_facebook_provider(enabled=True, visible=True, other_settings=other_settings)
+
+    def test_user_linked_by_email_from_trusted_provider_without_claim(self):
+        UserSocialAuth.objects.all().delete()
+        Partial.objects.all().delete()
+        self._trust_provider()
+        self._setup_provider_response(success=True, email=self.user.email)
+        self._assert_success(self.data, expected_scopes=[])
+
+    def test_trusted_provider_does_not_override_explicit_not_verified(self):
+        UserSocialAuth.objects.all().delete()
+        Partial.objects.all().delete()
+        self._trust_provider()
+        self._setup_provider_response(
+            success=True, email=self.user.email, profile_data={"email_verified": False},
+        )
+        self._assert_error(  # pylint: disable=no-value-for-parameter
+            self.data, "invalid_grant", ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION,
+        )
+
+    def test_user_not_linked_by_unverified_email(self):
+        UserSocialAuth.objects.all().delete()
+        Partial.objects.all().delete()
+        self._setup_provider_response(
+            success=True, email=self.user.email, profile_data={"email_verified": False},
+        )
+        self._assert_error(  # pylint: disable=no-value-for-parameter
+            self.data, "invalid_grant", ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION,
+        )
+        assert not UserSocialAuth.objects.filter(user=self.user).exists()
+
+    def test_user_not_linked_without_verified_email_claim(self):
         UserSocialAuth.objects.all().delete()
         Partial.objects.all().delete()
         self._setup_provider_response(success=True, email=self.user.email)
-        self._assert_success(self.data, expected_scopes=[])
+        self._assert_error(  # pylint: disable=no-value-for-parameter
+            self.data, "invalid_grant", ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION,
+        )
+        assert not UserSocialAuth.objects.filter(user=self.user).exists()
+
+    def test_staff_user_not_linked_by_verified_email(self):
+        UserSocialAuth.objects.all().delete()
+        Partial.objects.all().delete()
+        self.user.is_staff = True
+        self.user.save()
+        self._setup_provider_response(
+            success=True, email=self.user.email, profile_data={"email_verified": True},
+        )
+        self._assert_error(  # pylint: disable=no-value-for-parameter
+            self.data, "invalid_grant", ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION,
+        )
+        assert not UserSocialAuth.objects.filter(user=self.user).exists()
 
     def test_inactive_user_not_automatically_linked(self):
         UserSocialAuth.objects.all().delete()
         Partial.objects.all().delete()
-        self._setup_provider_response(success=True, email=self.user.email)
+        self._setup_provider_response(
+            success=True, email=self.user.email, profile_data={"email_verified": True},
+        )
         self.user.is_active = False
         self.user.save()
-        self._assert_error(self.data, "invalid_grant", "access_token is not valid")  # lint-amnesty, pylint: disable=no-value-for-parameter
+        self._assert_error(  # pylint: disable=no-value-for-parameter
+            self.data, "invalid_grant", ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION,
+        )

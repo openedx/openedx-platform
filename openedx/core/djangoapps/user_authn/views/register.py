@@ -332,7 +332,7 @@ def _link_user_to_third_party_provider(
                 ],
                 'error_code': 'tpa-missing-access-token'
             })
-        request.session[pipeline.AUTH_ENTRY_KEY] = pipeline.AUTH_ENTRY_REGISTER_API
+        pipeline.set_api_auth_entry(request, pipeline.AUTH_ENTRY_REGISTER_API)
         pipeline_user = None
         error_message = ""
         error_code = None

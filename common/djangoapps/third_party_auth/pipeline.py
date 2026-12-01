@@ -95,6 +95,7 @@ from openedx.core.djangoapps.user_authn.utils import is_safe_login_or_logout_red
 from openedx.core.djangoapps.user_authn.views.utils import get_auto_generated_username
 from common.djangoapps.third_party_auth.utils import (
     get_associated_user_by_email_response,
+    get_associated_user_by_email_response_for_saml,
     get_user_from_email,
     is_enterprise_customer_user,
     is_oauth_provider,
@@ -139,6 +140,45 @@ AUTH_ENTRY_REGISTER_API = 'register_api'
 # URL specified with this setting, rather than to the built-in
 # registration/login form/logic.
 AUTH_ENTRY_CUSTOM = getattr(settings, 'THIRD_PARTY_AUTH_CUSTOM_AUTH_FORMS', {})
+
+
+# Attribute on the current Django request (never the session) holding the API
+# auth_entry that platform code chose.  A browser can put any auth_entry in the
+# login URL, so the API values are only honoured when this attribute says the
+# server chose them for this request (see set_api_auth_entry).  A session value
+# would outlive an API call that fails before the pipeline runs, and a later
+# browser login in the same session would inherit it.
+API_AUTH_ENTRY_REQUEST_ATTR = '_tpa_api_auth_entry'
+
+
+def _django_request(request):
+    """
+    Return the Django ``HttpRequest`` behind ``request``.
+
+    A DRF ``Request`` proxies attribute reads to the Django request but keeps
+    attribute writes on itself, and the social-auth strategy holds the Django
+    request, so the marker is read and written there.
+    """
+    return getattr(request, '_request', request)
+
+
+def set_api_auth_entry(request, auth_entry):
+    """
+    Start an API (token-based) third-party auth flow with ``auth_entry``.
+
+    The pipeline must run within this same request: the choice is not stored in
+    the session, so it does not carry over to any other request.  Use this
+    instead of writing ``AUTH_ENTRY_KEY`` to the session, so parse_query_params
+    can tell an API flow started by the server from one a browser asked for.
+    """
+    if not is_api(auth_entry):
+        raise ValueError(f'{auth_entry!r} is not an API auth_entry')
+    setattr(_django_request(request), API_AUTH_ENTRY_REQUEST_ATTR, auth_entry)
+
+
+def _api_auth_entry_set_by_server(request):
+    """ Return the API auth_entry set_api_auth_entry chose for this request, or None. """
+    return getattr(_django_request(request), API_AUTH_ENTRY_REQUEST_ATTR, None)
 
 
 def is_api(auth_entry):
@@ -484,10 +524,18 @@ def running(request):
 
 def parse_query_params(strategy, response, *args, **kwargs):
     """Reads whitelisted query params, transforms them into pipeline args."""
-    # If auth_entry is not in the session, we got here by a non-standard workflow.
-    # We simply assume 'login' in that case.
-    auth_entry = strategy.request.session.get(AUTH_ENTRY_KEY) or AUTH_ENTRY_LOGIN
+    # An API flow the server started in this request wins over the session.  If
+    # auth_entry is in neither, we got here by a non-standard workflow.  We simply
+    # assume 'login' in that case.
+    server_set_api_entry = _api_auth_entry_set_by_server(strategy.request)
+    auth_entry = server_set_api_entry or strategy.request.session.get(AUTH_ENTRY_KEY) or AUTH_ENTRY_LOGIN
     if auth_entry not in _AUTH_ENTRY_CHOICES:
+        raise AuthEntryError(strategy.request.backend, 'auth_entry invalid')
+
+    # The API entries skip browser-only checks (eg. the disabled-account check in
+    # set_logged_in_cookies), so only accept them when the server set them for this
+    # request.  One that comes only from the session (the login URL) is refused.
+    if is_api(auth_entry) and auth_entry != server_set_api_entry:
         raise AuthEntryError(strategy.request.backend, 'auth_entry invalid')
 
     # Enable monitoring of the third-party-auth auth_entry value.
@@ -742,24 +790,22 @@ def login_analytics(strategy, auth_entry, current_partial=None, *args, **kwargs)
         })
 
 
-@partial.partial
-def associate_by_email_if_login_api(auth_entry, backend, details, user, current_partial=None, *args, **kwargs):  # lint-amnesty, pylint: disable=keyword-arg-before-vararg
+def associate_by_email_if_login_api(auth_entry, backend, details, user, *args, **kwargs):  # pylint: disable=unused-argument
     """
-    This pipeline step associates the current social auth with the user with the
-    same email address in the database.  It defers to the social library's associate_by_email
-    implementation, which verifies that only a single database user is associated with the email.
+    Deprecated, and now a no-op.
 
-    This association is done ONLY if the user entered the pipeline through a LOGIN API.
+    This step used to link an SSO identity to an existing account by e-mail for any
+    provider when ``auth_entry`` was ``login_api``, a value a browser can choose from the
+    login URL.  Mobile token exchange only accepts OAuth2 backends, which
+    ``associate_by_email_if_oauth`` already covers under the same rules, so the step has
+    nothing left to do.
+
+    It stays in the default pipeline as a placeholder so the pipeline's step indexes do
+    not change: python-social-auth resumes a paused login by step index, and logins
+    paused before an upgrade must resume at the same step.  Remove it from the
+    pipeline and here together, through a deprecation.
     """
-    if auth_entry == AUTH_ENTRY_LOGIN_API:
-        # Temporary custom attribute to help ensure there is no usage.
-        set_custom_attribute('deprecated_auth_entry_login_api', True)
-
-        association_response, user_is_active = get_associated_user_by_email_response(
-            backend, details, user, *args, **kwargs)
-
-        if user_is_active:
-            return association_response
+    return None
 
 
 @partial.partial
@@ -769,8 +815,10 @@ def associate_by_email_if_oauth(auth_entry, backend, details, user, strategy, *a
     same email address in the database.  It defers to the social library's associate_by_email
     implementation, which verifies that only a single database user is associated with the email.
 
-    This association is done ONLY if the user entered the pipeline belongs to Oauth provider and
-    `ENABLE_REQUIRE_THIRD_PARTY_AUTH` is enabled.
+    This association is done ONLY for OAuth2 providers, and only under the rules in
+    ``get_associated_user_by_email_response``: the provider must say the e-mail is verified
+    or be marked trusted for linking, and staff and superuser accounts are never linked by
+    e-mail.  Anyone else signs in with their password once to link the account.
     """
 
     if is_oauth_provider(backend.name, **kwargs):
@@ -821,7 +869,7 @@ def associate_by_email_if_saml(auth_entry, backend, details, user, strategy, *ar
             if enterprise_customer_user:
                 # this is python social auth pipeline default method to automatically associate social accounts
                 # if the email already matches a user account.
-                association_response, user_is_active = get_associated_user_by_email_response(
+                association_response, user_is_active = get_associated_user_by_email_response_for_saml(
                     backend, details, user, *args, **kwargs)
 
                 if not user_is_active:
