@@ -357,7 +357,6 @@ must either keep them working or migrate every caller:
 
 Consumers include `static_replace <../../common/djangoapps/static_replace/__init__.py>`_,
 `contentserver <../../openedx/core/djangoapps/contentserver/views.py>`_,
-`html_block.py <../html_block.py>`_ (the ``base_asset_url`` passed to the TinyMCE editor),
 `video_block.py <../video_block/video_block.py>`_ (rewriting the ``handout`` field on import),
 `content_staging <../../openedx/core/djangoapps/content_staging/api.py>`_, and the
 `xblock_serializer <../../openedx/core/lib/xblock_serializer/utils.py>`_.
