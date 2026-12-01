@@ -41,7 +41,6 @@ var options = {
         {pattern: 'common_static/js/src/utility.js', included: true},
         {pattern: 'common_static/js/test/add_ajax_prefix.js', included: true},
         {pattern: 'common_static/js/test/i18n.js', included: true},
-        {pattern: 'common_static/common/js/vendor/hls.js', included: true},
         {pattern: 'public/js/split_test_staff.js', included: true},
 
         // Load test utilities
@@ -73,12 +72,12 @@ var options = {
         {pattern: 'src/javascript_loader.js', included: true},
         {pattern: 'src/collapsible.js', included: true},
         // Load everything else
-        {pattern: 'src/**/!(video)/!(poll|time).js', included: true}
+        {pattern: 'src/**/*/!(poll|time).js', included: true}
     ],
 
     specFiles: [
         {pattern: 'spec/helper.js', included: true, ignoreCoverage: true}, // Helper which depends on source files.
-        {pattern: 'spec/**/!(video)/*.js', included: true},
+        {pattern: 'spec/**/*/*.js', included: true},
         {pattern: 'spec/*.js', included: true}
     ],
 
