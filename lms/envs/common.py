@@ -208,10 +208,6 @@ HIDE_DASHBOARD_COURSES_UNTIL_ACTIVATED = False
 # .. toggle_tickets: https://github.com/openedx/edx-platform/commit/8f17e6ae9ed76fa75b3caf867b65ccb632cb6870
 ENABLE_STUDENT_HISTORY_VIEW = True
 
-# Turn on a page that lets staff enter Python code to be run in the
-# sandbox, for testing whether it's enabled properly.
-ENABLE_DEBUG_RUN_PYTHON = False
-
 # Enable instructor dash to submit background tasks
 ENABLE_INSTRUCTOR_BACKGROUND_TASKS = True
 
@@ -1018,31 +1014,6 @@ MONGODB_LOG = {}
 
 #################### Python sandbox ############################################
 
-CODE_JAIL = {
-    # from https://github.com/openedx/codejail/blob/master/codejail/django_integration.py#L24, '' should be same as None
-    'python_bin': '/edx/app/edxapp/venvs/edxapp-sandbox/bin/python',
-    # User to run as in the sandbox.
-    'user': 'sandbox',
-
-    # Configurable limits.
-    'limits': {
-        # How many CPU seconds can jailed code use?
-        'CPU': 1,
-        # Limit the memory of the jailed process to something high but not
-        # infinite (512MiB in bytes)
-        'VMEM': 536870912,
-        # Time in seconds that the jailed process has to run.
-        'REALTIME': 3,
-        'PROXY': 0,
-    },
-
-    # Overrides to default configurable 'limits' (above).
-    # Keys should be course run ids (or, in the special case of code running
-    # on the /debug/run_python page, the key is 'debug_run_python').
-    # Values should be dictionaries that look like 'limits'.
-    "limit_overrides": {},
-}
-
 # .. setting_name: PYTHON_LIB_FILENAME
 # .. setting_default: python_lib.zip
 # .. setting_description: Name of the course file to make available to code in
@@ -1307,7 +1278,6 @@ MIDDLEWARE = [
     'django.middleware.locale.LocaleMiddleware',
 
     'lms.djangoapps.discussion.django_comment_client.utils.ViewNameMiddleware',
-    'codejail.django_integration.ConfigureCodeJailMiddleware',
 
     # for expiring inactive sessions
     'openedx.core.djangoapps.session_inactivity_timeout.middleware.SessionInactivityTimeout',

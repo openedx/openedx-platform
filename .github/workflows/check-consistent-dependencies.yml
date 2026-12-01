@@ -40,9 +40,8 @@ jobs:
 
           # The ^"? is because git may quote weird file paths
           #
-          # This still watches requirements/ because requirements/edx-sandbox
-          # (its own uv project) and the requirements/edx/*.txt compatibility
-          # exports still live there. A planned follow-up will remove the
+          # This still watches requirements/ because the requirements/edx/*.txt
+          # compatibility exports still live there. A planned follow-up will remove the
           # requirements/ folder entirely (see public-engineering#543), at
           # which point this pattern will need updating again.
           if git diff --name-only "$BASE_SHA" | grep -P '^"?((requirements/)|(scripts/.*?/requirements/)|(scripts/[^/]+/pyproject\.toml)|(scripts/[^/]+/uv\.lock)|(pyproject\.toml)|(uv\.lock))'; then
@@ -51,7 +50,7 @@ jobs:
 
       - name: Install uv
         if: ${{ env.RELEVANT == 'true' }}
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
           python-version: '3.12'
