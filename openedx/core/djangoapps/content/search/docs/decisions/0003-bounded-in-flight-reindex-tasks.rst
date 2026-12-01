@@ -95,6 +95,27 @@ course is marked done only after its task succeeded):
   201 s (4%), ``get_course`` 58 s, waiting 52 s. The cost is about 8.8 ms per
   document.
 
+The full index with option A and per-course tag prefetch (same window of 20,
+one bulk tag query per course instead of one lookup per block):
+* 2,574 s (43 min) for 1,688 courses and 599,897 documents, which is 5.1 times
+  faster than the real run (13,002 s) and 2.0 times faster than option A alone
+  (5,273 s). All 1,688 courses were marked done, ``failed=0`` and
+  ``tasks_failed=0``.
+* Per-course sums: tags 19 s (was 2,715 s), document building 2,255 s (88%),
+  other 176 s, ``get_course`` 72 s, waiting 52 s. The cost is about 4.3 ms per
+  document (was 8.8 ms). The total dropped by 2,699 s, which matches the 2,696 s
+  saved in tags, so nothing else changed.
+* The prefetch ran 1,456 bulk queries (one for each non-empty course), served
+  all 599,897 blocks and had 0 fallbacks.
+* The old tag cost was the number of lookups, not their results. Before this
+  change tags cost about 4.5 ms per block (2,715 s over 599,897 blocks), one
+  database round trip each. On this instance ``oel_tagging_objecttag`` and
+  ``oel_tagging_tag`` have no rows, so every one of those lookups returned
+  nothing. Prefetch costs about 13 ms per course (19 s over 1,456 courses).
+* ``blocks_with_tags=0`` and ``verified=False``. No block had tags, so the code
+  that attaches prefetched tags to documents did not run, and the counters
+  ``mismatches=0`` and ``order_diffs=0`` are not evidence of correctness. The
+  result shows the speedup for untagged content only.
 Building documents in parallel would only attack the 41% of the real run that is
 not waiting. Waiting is the largest single cost (59%), and after it is removed,
 building (tags 52%, documents 43%) is what is left. Meilisearch kept up with
@@ -184,7 +205,12 @@ Other options
 #. **Per-course tag batching.** ``searchable_doc_tags()`` calls
    ``tagging_api.get_object_tags()`` once per block, and tags are 51% of the
    build time. A comment in ``documents.py`` already suggests
-   ``get_all_object_tags()``. Independent of this decision.
+   ``get_all_object_tags()``. Independent of this decision. A prototype
+   (see the last run in Context) cut the tag cost from 2,715 s to 19 s and the
+   total time from 5,273 s to 2,574 s on an instance with no tagged content. It
+   still has to be verified on courses that have tags, comparing the tags and
+   their order with the per-block path, and timed on a course with many tag
+   rows.
 
 #. **``bulk_operations`` around ``get_course``.** ``get_course`` is about 2% of
    the time. Not worth the change.
@@ -237,6 +263,12 @@ Consequences
   and on resume after a crash is covered by unit tests of the prototype only,
   not by a run on the instance.
 * After this change, tag lookups and document building become the main cost, so
-  tag batching and parallel building become worth doing.
+  tag batching and parallel building become worth doing. With tag prefetch on
+  top, document building is 88% of the remaining time (2,255 s of 2,565 s),
+  which makes it the next target.
+* The tag prefetch result was measured on an instance without any tagged
+  content, so it does not show correctness or timing when tags exist. Create
+  tags in a test course and compare the prefetch path with the per-block path
+  before relying on it.
 * Library collection and container indexing in ``rebuild_index()`` can use the
   same window.
