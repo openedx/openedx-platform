@@ -79,12 +79,11 @@ var options = {
     specFiles: [
         {pattern: 'spec/helper.js', included: true, ignoreCoverage: true}, // Helper which depends on source files.
         {pattern: 'spec/**/!(video)/*.js', included: true},
-        {pattern: 'spec/!(time_spec|video_helper).js', included: true}
+        {pattern: 'spec/*.js', included: true}
     ],
 
     fixtureFiles: [
-        {pattern: 'fixtures/*.*'},
-        {pattern: 'fixtures/hls/**/*.*'}
+        {pattern: 'fixtures/*.*'}
     ],
 
     runFiles: [
