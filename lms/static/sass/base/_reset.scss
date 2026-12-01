@@ -34,8 +34,8 @@ button,
 input,
 select,
 textarea {
-  font-family: $font-family-sans-serif;
-  color: #222;
+  font-family: var(--font-family-sans-serif, #{$font-family-sans-serif});
+  color: var(--base-font-color, #222);
 }
 
 body {

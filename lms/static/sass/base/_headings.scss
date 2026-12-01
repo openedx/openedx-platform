@@ -21,7 +21,7 @@ $headings-base-color:                       $gray-d2;
   font-weight: $headings-font-weight-normal;
   font-size: inherit;
   line-height: inherit;
-  color: $headings-base-color;
+  color: var(--headings-base-color, #{$headings-base-color});
 }
 
 %hd-1 {
@@ -41,7 +41,7 @@ $headings-base-color:                       $gray-d2;
 %hd-3 {
   margin-bottom: ($baseline / 2);
   font-size: 1.35em;
-  font-weight: $headings-font-weight-bold;
+  font-weight: var(--headings-font-weight-bold, #{$headings-font-weight-bold});
   line-height: 1.4em;
 }
 
