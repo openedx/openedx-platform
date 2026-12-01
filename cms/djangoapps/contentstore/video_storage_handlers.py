@@ -450,9 +450,13 @@ def handle_generate_video_upload_link(request, course_key_string):
 
 def handle_video_images(request, course_key_string, edx_video_id=None):
     """Function to handle image files"""
-    enforce_video_permission(
-        request.user, CourseKey.from_string(course_key_string), COURSES_CREATE_FILES.identifier
-    )
+    if not user_has_course_permission(
+        request.user,
+        COURSES_CREATE_FILES.identifier,
+        CourseKey.from_string(course_key_string),
+        LegacyAuthoringPermission.READ,
+    ):
+        raise PermissionDenied()
 
     # respond with a 404 if image upload is not enabled.
     if not VIDEO_IMAGE_UPLOAD_ENABLED.is_enabled() and not use_mock_video_uploads():
@@ -587,7 +591,10 @@ def handle_transcript_preferences(request, course_key_string):
     Returns: valid json response or 400 with error message
     """
     course_key = CourseKey.from_string(course_key_string)
-    enforce_video_permission(request.user, course_key, COURSES_EDIT_FILES.identifier)
+    if not user_has_course_permission(
+        request.user, COURSES_EDIT_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+    ):
+        raise PermissionDenied()
     is_video_transcript_enabled = VideoTranscriptEnabledFlag.feature_enabled(course_key)
     if not is_video_transcript_enabled:
         return HttpResponseNotFound()
@@ -692,30 +699,6 @@ def get_video_encodings_download(request, course_key_string):
     return FileResponse(buffer, as_attachment=True, filename=filename, content_type="text/csv")
 
 
-def enforce_video_permission(
-    user: AbstractBaseUser,
-    course_key: CourseKey,
-    authz_permission: str = COURSES_VIEW_FILES.identifier,
-) -> None:
-    """
-    Raise ``PermissionDenied`` unless ``user`` may perform a video operation in the course.
-
-    When AuthZ is disabled for the course, the legacy Studio read access check applies,
-    exactly as it did before AuthZ.
-
-    Args:
-        user (AbstractBaseUser): User performing the operation.
-        course_key (CourseKey): Key of the course the operation applies to.
-        authz_permission (str): AuthZ permission identifier the operation requires.
-            Defaults to viewing the course's files.
-
-    Raises:
-        PermissionDenied: If the user lacks the permission.
-    """
-    if not user_has_course_permission(user, authz_permission, course_key, LegacyAuthoringPermission.READ):
-        raise PermissionDenied()
-
-
 def get_and_validate_course(
     course_key_string: str,
     user: AbstractBaseUser,
@@ -729,7 +712,8 @@ def get_and_validate_course(
         course_key_string (str): String form of the course key.
         user (AbstractBaseUser): User performing the operation.
         authz_permission (str): AuthZ permission identifier the operation requires.
-            See ``enforce_video_permission``.
+            When AuthZ is disabled for the course, the legacy Studio read access
+            check applies instead, exactly as it did before AuthZ.
 
     Returns:
         CourseBlock | None: The course, or None if it does not exist or is not
@@ -739,7 +723,8 @@ def get_and_validate_course(
         PermissionDenied: If the user lacks the required permission.
     """
     course_key = CourseKey.from_string(course_key_string)
-    enforce_video_permission(user, course_key, authz_permission)
+    if not user_has_course_permission(user, authz_permission, course_key, LegacyAuthoringPermission.READ):
+        raise PermissionDenied()
     course = modulestore().get_course(course_key, depth=0)
 
     if (
@@ -1160,8 +1145,10 @@ def get_course_youtube_edx_video_ids(course_id: str, user: AbstractBaseUser | No
 
     try:  # pylint: disable=too-many-nested-blocks
         course_key = CourseKey.from_string(course_id)
-        if user is not None:
-            enforce_video_permission(user, course_key)
+        if user is not None and not user_has_course_permission(
+            user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
+            raise PermissionDenied()
         course = modulestore().get_course(course_key)
 
         blocks = []
