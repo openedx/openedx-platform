@@ -1,20 +1,20 @@
-offline_view for xblock-poll
+content_view for xblock-poll
 ============================
 
-A proposal for how ``offline_view`` should work, using the survey in ``xblock-poll`` as the worked example. It
+A proposal for how ``content_view`` should work, using the survey in ``xblock-poll`` as the worked example. It
 supports `ADR-003`_. Method and handler names below are placeholders.
 
-Why offline_view should be the basis for other views
+Why content_view should be the basis for other views
 ----------------------------------------------------
 
-If ``offline_view`` is a separate rendering with its own JavaScript, every block that supports it has two
-frontends to maintain, and they will drift. The alternative is to make ``offline_view`` the one rendering of a
+If ``content_view`` is a separate rendering with its own JavaScript, every block that supports it has two
+frontends to maintain, and they will drift. The alternative is to make ``content_view`` the one rendering of a
 block's content, and build ``public_view`` and ``student_view`` on top of it.
 
 Mechanically, that means splitting a block's page into three parts:
 
 1. **Content.** A fragment rendered from content and settings fields only. No user, no request, no clock, no
-   handler URLs. This is ``offline_view``. It is the same for everyone, so it can be rendered once at publish
+   handler URLs. This is ``content_view``. It is the same for everyone, so it can be rendered once at publish
    time and cached or archived.
 2. **State.** The learner's data, served as JSON by a handler. The block's JavaScript fetches it after load and
    applies it to the page (check the radios, disable Submit, show the count).
@@ -39,8 +39,8 @@ The block's JavaScript is then identical everywhere. What differs is the runtime
      - the copy the application downloaded, plus calls not yet synced
      - queued by the application, "pending" response
 
-``student_view`` becomes ``offline_view`` plus anything staff-only. ``public_view`` can return
-``offline_view`` if the block's author decides the content is fit for non-enrolled visitors. That is a
+``student_view`` becomes ``content_view`` plus anything staff-only. ``public_view`` can return
+``content_view`` if the block's author decides the content is fit for non-enrolled visitors. That is a
 per-block choice, not an automatic fallback.
 
 The mobile "JS bridge" is an internal detail of the archive runtime. Blocks never see it.
@@ -51,15 +51,15 @@ Runtime changes
 Backend
 ~~~~~~~
 
-* **Render with no user.** The generator renders ``offline_view`` through a runtime with no request and no
+* **Render with no user.** The generator renders ``content_view`` through a runtime with no request and no
   user. Reading a user-scoped field during that render should raise, not return a default, so that a view which
   depends on user state fails at generation time and not silently.
-* **No handler URLs in the fragment.** ``handler_url`` should also raise during an ``offline_view`` render. The
+* **No handler URLs in the fragment.** ``handler_url`` should also raise during a ``content_view`` render. The
   JavaScript refers to handlers by name, and the runtime resolves them.
 * **Declining.** A block that cannot render without a user for its current settings raises
   ``xblock.exceptions.ViewDeclined``, and the generator records the block as unsupported with the reason.
 * **Resources.** The packager resolves ``runtime.local_resource_url(...)`` resources from the block's package,
-  as the LMS resource view does. Blocks should not need a different resource list for ``offline_view`` than for
+  as the LMS resource view does. Blocks should not need a different resource list for ``content_view`` than for
   their other views.
 * **State handler convention.** One agreed handler name through which a block returns its user state as JSON.
   Runtimes may call it on the block's behalf, for example when the application downloads state for a whole
@@ -73,7 +73,7 @@ Frontend
 
 Two additions to the JavaScript runtime object, implemented by the LMS runtime, the Studio preview runtime, the
 iframe runtime in ``openedx.core.djangoapps.xblock``, and the new archive runtime; a third,
-``runtime.handlerMode(element)``, is defined in `Read-only offline_view for problem`_ and the survey needs it too:
+``runtime.handlerMode(element)``, is defined in `Read-only content_view for problem`_ and the survey needs it too:
 
 .. code-block:: js
 
@@ -103,7 +103,7 @@ The survey is close already: its JavaScript uses ``runtime.handlerUrl`` for ever
 Python (``poll/poll.py``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-1. Add ``SurveyBlock.offline_view``. It renders ``survey.html`` with a context built only from content and
+1. Add ``SurveyBlock.content_view``. It renders ``survey.html`` with a context built only from content and
    settings: questions, answers, feedback, ``max_submissions``, ``private_results``, block name and ids. The
    user-dependent context values go away: ``choices``, ``can_vote``, ``submissions_count``,
    ``can_view_private_results``.
@@ -113,8 +113,8 @@ Python (``poll/poll.py``)
 3. Add the state handler, returning ``choices``, ``submissions_count``, ``can_vote`` and whether the user may
    view private results. The existing ``student_view_user_state`` handler is the starting point, but it returns
    the full tally even when results are private, which should not go to a device.
-4. Make ``student_view`` return ``offline_view`` plus the staff-only results and export buttons. Make
-   ``public_view`` return ``offline_view``.
+4. Make ``student_view`` return ``content_view`` plus the staff-only results and export buttons. Make
+   ``public_view`` return ``content_view``.
 
 JavaScript (``poll/public/js/poll.js``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -147,7 +147,7 @@ What this leaves open
 ---------------------
 
 * How much of this applies to the problem block, whose JavaScript ignores the runtime and whose server
-  re-renders HTML on every interaction. `Read-only offline_view for problem`_ covers its first step.
+  re-renders HTML on every interaction. `Read-only content_view for problem`_ covers its first step.
 
 .. _ADR-003: ../003-offline-content-generation-architecture.rst
-.. _Read-only offline_view for problem: read-only-offline-view-for-problem.rst
+.. _Read-only content_view for problem: read-only-offline-view-for-problem.rst

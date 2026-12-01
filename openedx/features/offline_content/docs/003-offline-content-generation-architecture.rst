@@ -6,16 +6,17 @@ Status
 
 Proposed
 
-Supersedes the implementation decisions of `ADR-001`_; its product decisions stand: a user-agnostic
-``offline_view`` that XBlocks opt into, archives generated on publish, an ``offline_download`` field in the
-mobile API, and a JavaScript bridge for offline submissions. Narrows `ADR-002`_: the shared-resources archive
-(its decision 1) is deferred until the mobile applications can consume one; decisions 2–4 are unaffected.
-ADR-001 and ADR-002 gain a status line pointing here.
+Supersedes `ADR-001`_ and keeps its product decisions: a user-agnostic view that XBlocks opt into (ADR-001's
+``offline_view``, named ``content_view`` here because the online views are built on it, decision 3), archives
+generated on publish, an ``offline_download`` field in the mobile API, and a JavaScript bridge for offline
+submissions. Narrows `ADR-002`_: the shared-resources archive (its decision 1) is deferred until the mobile
+applications can consume one; decisions 2–4 are unaffected. ADR-001 is marked superseded and ADR-002 gains a
+status line pointing here.
 
 Context
 -------
 
-ADR-001 decided the product shape of offline content: a user-agnostic ``offline_view`` that XBlocks opt into,
+ADR-001 decided the product shape of offline content: a user-agnostic view that XBlocks opt into,
 archives generated when a course is published, an ``offline_download`` field in the mobile API, and a
 JavaScript bridge through which a page hands offline submissions to the application. The mobile applications
 implement their side of it and fix the wire contract the platform must honour: ``offline_download {file_url,
@@ -24,14 +25,14 @@ last_modified, file_size}`` on ``/api/mobile/v4/course_info/blocks/``, a ZIP con
 Two things change for the applications in this scope: archives are downloaded with the learner's credentials
 (decisions 5 and 6), and the bridge they ship today, which is not part of that contract, is replaced (decision 7).
 
-The platform side remains to be built: generation on the CMS, ``offline_view`` implementations, offline access to
+The platform side remains to be built: generation on the CMS, ``content_view`` implementations, offline access to
 internal files and uploads, the downloads page, and the course content that is not an XBlock. This ADR proposes
 the architecture for that work. Its scope is the views for HTML, problems (read-only), survey and poll
 (interactive) and drag and drop (read-only), and the course handouts and updates; word cloud is outside it, and
 interactive problems are the next scope's (decision 11).
 
-Three documents accompany this ADR and hold the detail of decisions 3, 5, 7 and 8: `offline_view for
-xblock-poll`_, which also defines the runtime interface every ``offline_view`` uses, `Read-only offline_view for
+Three documents accompany this ADR and hold the detail of decisions 3, 5, 7 and 8: `content_view for
+xblock-poll`_, which also defines the runtime interface every ``content_view`` uses, `Read-only content_view for
 problem`_, and `The contract for the mobile applications`_, which gathers what the applications implement.
 
 Decision
@@ -73,14 +74,17 @@ published course it reads, and does nothing for a course that is not available o
 published structure once, with the course's handouts and updates blocks
 (decision 10), and reconciles the manifest: rows for new blocks; removal of the rows, and the archives, of
 blocks no longer published; and the list of rows to render, which is the new rows, the failed rows and the rows
-whose block's ``published_on`` moved since their archive was built. Block tasks render that list in chunks,
-declining the audience cases of decision 3 before they render.
+whose block's ``published_on``, or the settings it inherits, changed since their archive was built. The
+inherited settings are compared as a hash of every inheritable field's value as the block sees it. Block tasks
+render that list in chunks, declining the audience cases of decision 3 before they render.
 
 *What a publish covers.* A unit publish renders that unit's components; a save of the handouts or of an update
 is a publish of that block (decision 10). Deleting a section, subsection or unit publishes, so their archives go
-at the next pass; a component deleted from a unit keeps its archive until the unit is published. Changes that
-happen outside a publish reach archives only through the management command ``generate_offline_content``:
-platform or block-package upgrades, a change of the LMS root, replaced course files, inherited course settings.
+at the next pass; a component deleted from a unit keeps its archive until the unit is published. A save of the
+course's settings or of a subsection publishes that block alone; its components re-render when the settings they
+inherit changed (Advanced Settings' ``max_attempts`` or ``showanswer``, a subsection's ``show_correctness``), and
+not for other changes. Changes that happen outside a publish reach archives only through the management command
+``generate_offline_content``: platform or block-package upgrades, a change of the LMS root, replaced course files.
 The command also back-fills one course or all courses, reports coverage and prunes.
 
 *Overlaps and deletion.* Passes may overlap; the write rule of decision 5 keeps them correct. A receiver of the
@@ -88,19 +92,19 @@ existing ``course_deleted`` signal removes a deleted course's rows and archives.
 receiver, no new modulestore signal, no coupling to other publish-time tasks, and nothing crosses from the CMS
 to the LMS through a queue or an HTTP call.
 
-3. ``offline_view`` is the only view that is rendered
+3. ``content_view`` is the only view that is rendered
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``offline_view`` is a named XBlock view that a block class opts into, implemented in the block's own package:
+``content_view`` is a named XBlock view that a block class opts into, implemented in the block's own package:
 ``xblocks-core`` for the extracted HTML and problem blocks, ``xblock-poll`` for the survey and poll,
 ``xblock-drag-and-drop-v2`` for drag and drop, and ``openedx-platform`` itself for the course handouts and
 updates (decision 10); ``openedx-platform`` picks the others up through its requirement pins.
 
-``offline_view`` is the one rendering of a block's content, not a second frontend beside ``student_view``. It
+``content_view`` is the one rendering of a block's content, not a second frontend beside ``student_view``. It
 renders content and settings only; the learner's state is fetched by the block's JavaScript after load, and
 interactions go through the ``runtime`` object the JavaScript is given (decision 7). A block builds its
 ``student_view`` on it, and its ``public_view`` when its author judges the content fit for visitors who are not
-enrolled. `offline_view for xblock-poll`_ sets out this split and the runtime changes it needs.
+enrolled. `content_view for xblock-poll`_ sets out this split and the runtime changes it needs.
 
 The CMS renders it with no user and no request, in the course language, through a runtime prepared like
 Studio's preview runtime minus everything that comes from a request: no user, no session, no Studio wrappers,
@@ -110,7 +114,7 @@ depends on the learner or on a handler URL fails when it is generated and not si
 of the generating runtime: the XBlock library reads a block's fields from the ``field-data`` service of the
 runtime behind the block, and a block asks that runtime for a handler URL, so the library and the other runtimes
 do not change, and a view rendered by the LMS meets no such rule. There is no ``student_view`` fallback: a block
-without ``offline_view`` is recorded as unsupported and never announced in the API.
+without ``content_view`` is recorded as unsupported and never announced in the API.
 
 The block instance decides **invariance**. It declines by raising ``xblock.exceptions.ViewDeclined``, an
 exception of the XBlock library, which blocks import without depending on ``openedx-platform``, when its content
@@ -127,7 +131,7 @@ inherited from its containers), or sits in a timed or proctored subsection, is `
 
 The archive is assembled from the ``Fragment`` (body and resources) and a DOM pass over the body. Both are the
 packager's work on what the view returned: a block neither collects files nor rewrites references for an
-archive. The same fragment therefore serves the online views that are built on ``offline_view`` (decision 8),
+archive. The same fragment therefore serves the online views that are built on ``content_view`` (decision 8),
 where the LMS resolves the same references.
 
 *Platform files.* The page scripts (jQuery, the XBlock JavaScript core and runtime, the archive runtime) and
@@ -141,9 +145,10 @@ problem input type.
 resource given as text is packaged as it is; a URL resource is collected when it is a platform static URL or a
 ``runtime.local_resource_url`` resource, which is read from the block's package. ``url()`` references inside
 collected CSS are rewritten like ``src`` and ``href`` attributes. Markup that a block carries in an attribute for
-its script to insert (the problem's ``data-content``) is parsed by the packager and goes through the same pass,
-so the assets and links inside it are collected and rewritten; a script that such markup asks the page to load
-(the formula input's previewer) is collected like a resource.
+its script to insert (the problem's ``data-content``) is never parsed: the block builds the URLs in it through
+the runtime's ``replace_urls`` service, and the generating runtime's service returns archive paths for course
+assets, recording each for collection, and absolute LMS URLs for links. A script that such markup asks the page
+to load (the formula input's previewer) is collected like a resource.
 
 *Course assets.* Assets referenced as ``/static/``, ``/asset-v1:`` or ``/c4x/`` are read from the contentstore
 only when they belong to the course being generated, under per-file and per-archive size caps; what is skipped
@@ -181,11 +186,12 @@ change.
 Every leaf block of a published course with the flag on, and its handouts and updates blocks (decision 10), has
 a row in ``OfflineArchive``: course key, usage key, block type, a status (pending, generated, unsupported,
 failed) and, when a block is unsupported or failed for a reason of its own, that reason; a generated row adds the
-content hash, size, generation time, the ``published_on`` of the version it was built from, and the list of
-skipped assets. Rows of block types without ``offline_view`` are created once and never rewritten. Unsupported
-blocks keep their rows on purpose: the row says why a block cannot be downloaded, a missing row never has to be
-interpreted, and the offline coverage of a course or a catalogue is one query by status and block type. The row
-is what the API reads and what the task compares against; storage is never listed to answer a request.
+content hash, size, generation time, the ``published_on`` and the inherited-settings hash of the version it
+was built from, and the list of skipped assets. Rows of block types without ``content_view`` are created once
+and never rewritten. Unsupported blocks keep their rows on purpose: the row says why a block cannot be
+downloaded, a missing row never has to be interpreted, and the offline coverage of a course or a catalogue is one
+query by status and block type. The row is what the API reads and what the task compares against; storage is
+never listed to answer a request.
 
 *Storage.* Archives are written and read through ``STORAGES["offline_content"]`` when it is defined, else
 through ``default_storage``. The storage needs no public access: the applications download an archive through an
@@ -250,7 +256,7 @@ the video they download themselves is theirs to add.
 A block's JavaScript reaches its state and its handlers only through the ``runtime`` object: it loads the
 learner's state, calls a handler by name, and asks whether handlers are live, queued or unavailable. The LMS
 runtime, the Studio preview runtime, the newer runtime's iframe and the archive runtime each implement these
-methods; `offline_view for xblock-poll`_ and `Read-only offline_view for problem`_ define them. The same
+methods; `content_view for xblock-poll`_ and `Read-only content_view for problem`_ define them. The same
 script therefore runs online and in an archive.
 
 In an archive, the archive runtime implements them over the bridge to the application
@@ -297,23 +303,23 @@ the record and the endpoints for the application teams.
 The problem view renders the block for reading with the templates and the script of its ``student_view``:
 what a fresh learner sees, with no saved answers, hints, solutions or feedback. The script makes the page
 read-only, with a note that answers are accepted online, when the runtime reports that handlers are not live.
-`Read-only offline_view for problem`_ describes it. The problem keeps its ``student_view`` in this scope. Offline
+`Read-only content_view for problem`_ describes it. The problem keeps its ``student_view`` in this scope. Offline
 submission for problems is the next scope's (decision 11) and changes the script, not the rendering.
 
 Drag and drop is read-only on the same principle, and already separates content from state: its
 ``student_view`` is a static template with the author's settings as initialisation data, and its script fetches
-the learner's state before it draws the board. Its ``offline_view`` returns that fragment. Two values of the
+the learner's state before it draws the board. Its ``content_view`` returns that fragment. Two values of the
 initialisation data that depend on the clock and on the learner, whether the deadline has passed and whether the
 answer is available, move to the state. The script takes the state through the runtime, draws the board when
 there is none, and is read-only when the runtime reports that handlers are not live.
 
 The HTML block and the course-info block (decision 10) have no learner state and no handlers. One method renders
-their content: ``offline_view`` returns it and declines on the learner substitutions, and ``student_view`` and
+their content: ``content_view`` returns it and declines on the learner substitutions, and ``student_view`` and
 ``public_view`` return it with the substitutions applied.
 
-The survey and poll (``xblock-poll``) are this scope's interactive pilot, described in `offline_view for
+The survey and poll (``xblock-poll``) are this scope's interactive pilot, described in `content_view for
 xblock-poll`_: the vote is a handler call through the runtime, shown as pending until it is replayed. Their
-``student_view`` is rebuilt on ``offline_view`` in this scope. They
+``student_view`` is rebuilt on ``content_view`` in this scope. They
 land together with the application releases that implement the bridge and the replay of decision 7.
 
 9. The flag and the course's mobile availability gate generation and announcement
@@ -336,7 +342,7 @@ publishes them as it saves them, and the mobile API serves them online as HTML w
 the LMS (``course_info/{course_id}/handouts`` and ``updates``).
 
 They are archives like any other. The course-info block, which belongs to ``openedx-platform``, implements
-``offline_view``: the handouts as published; the updates that are not deleted, newest first, each date above its
+``content_view``: the handouts as published; the updates that are not deleted, newest first, each date above its
 content, without the folding controls of the LMS page. The view declines when there is nothing to show and, for
 the handouts, on the learner substitutions. The course task reconciles the two blocks before the leaves of the
 structure, so each has a row under its usage key and is rendered, packaged and stored by the same code: the files
@@ -373,7 +379,7 @@ the learner's at load time, not at render time.
 endpoint are those of decision 7, in place since this scope. A block's script learns to show a queued
 interaction as pending. A block that cannot complete an interaction offline (grading, answers, hints are
 server-side) records it and says so; the result arrives with the replay. For problems, `Read-only
-offline_view for problem`_ lists what remains.
+content_view for problem`_ lists what remains.
 
 *Content that depends on the learner is the bounded exception.* Per-student randomisation and per-learner
 selections cannot share an archive; the next scope decides, with data, between selection through state and a
@@ -394,9 +400,9 @@ Consequences
   Python-scripted problems need codejail on those workers.
 * A block supports offline content by implementing one view; the generator does not change when a block is
   added. Blocks without the view are simply not available offline, and the applications say so.
-  ``USE_EXTRACTED_*_BLOCK = False`` switches to the built-in blocks, which have no ``offline_view``.
+  ``USE_EXTRACTED_*_BLOCK = False`` switches to the built-in blocks, which have no ``content_view``.
 * A block has one rendering and one script for its online and offline forms; ``student_view`` and
-  ``public_view`` are built on ``offline_view`` as blocks adopt it.
+  ``public_view`` are built on ``content_view`` as blocks adopt it.
 * The JavaScript runtime gains methods for loading state, calling a handler and reporting whether handlers are
   live. They are implemented in the LMS runtime, the Studio preview runtime, the newer runtime's iframe and the
   archive runtime; a block that must run on older platforms falls back to ``handlerUrl`` when they are missing.
@@ -423,7 +429,7 @@ Consequences
   on a device stays there: to withdraw content from new downloads, prune it.
 * The decline exception needs a release of the XBlock library before ``openedx-platform`` and the block packages
   can use it.
-* Every ``offline_view`` of this scope lives in another repository and follows that repository's release
+* Every ``content_view`` of this scope lives in another repository and follows that repository's release
   cadence: the block packages release their views before ``openedx-platform`` raises its pins, and the
   platform's tests do not depend on those packages.
 * The handouts and updates archives reach learners once the applications read the two course-level fields; until
@@ -442,11 +448,11 @@ Rejected Alternatives
   every archive, the account must be provisioned by hand, and the publish event happens in the CMS.
 * **A new modulestore signal sent from a publish-time task.** It couples generation to that task, fires on
   every rebuild of what the task maintains, and depends on how the CMS routes the task's queue.
-* **``student_view`` as the default ``offline_view``.** ``student_view`` is the learner's live page and
+* **``student_view`` as the default ``content_view``.** ``student_view`` is the learner's live page and
   assumes the LMS behind it: it links the LMS handler URLs, leaves ``%%USER_ID%%`` in the text, calls handlers
   when the page loads, and fails for blocks that read the user. Making it work offline means changing every
-  block's view, and that is ``offline_view`` without the opt-in and the decline. The dependency runs the other
-  way: ``student_view`` is built on ``offline_view`` (decision 3).
+  block's view, and that is ``content_view`` without the opt-in and the decline. The dependency runs the other
+  way: ``student_view`` is built on ``content_view`` (decision 3).
 * **A separate offline rendering and script per block.** Two frontends per block, which drift; a read-only
   template for problems would be a third rendering, discarded when problems become interactive.
 * **Blocks posting to the mobile bridge, and replaying stored HTTP requests.** A script that names the bridge
@@ -472,11 +478,13 @@ Rejected Alternatives
 * **The platform's newer XBlock runtime (``openedx.core.djangoapps.xblock``).** It loads Learning Core content
   through learning contexts, of which only content libraries are registered, so it cannot load a course usage
   key; it refuses every view but ``public_view`` when it has no user. Decision 3 does not depend on it: when
-  courses move to Learning Core, the binding changes and ``offline_view`` does not.
+  courses move to Learning Core, the binding changes and ``content_view`` does not.
 * **Rewriting rendered HTML with regular expressions.** Fragile against markup changes, blind to CSS
   ``url()`` and to resources the fragment declares; the fragment and the DOM are the sources of truth.
 * **The rendered content hash as the change detector.** It costs a render of every block on every publish;
-  ``published_on`` moves only for what a publish changed.
+  ``published_on`` and the inherited settings change only for what a publish changed.
+* **The latest publish of a block or of any of its ancestors as the change detector.** A save of the course's
+  settings or of a subsection would re-render every component below it, also when nothing they inherit changed.
 * **Storage as the only state.** It cannot answer what was skipped or why, costs several storage calls per
   block per request, and spreads the path layout across readers.
 * **Fetching MathJax (or any external asset) at generation time.** A build-time network dependency and an
@@ -504,15 +512,15 @@ References
 ----------
 
 * `ADR-001`_ and `ADR-002`_ in this directory
-* `offline_view for xblock-poll`_ and `Read-only offline_view for problem`_, the proposals for decisions 3, 7
+* `content_view for xblock-poll`_ and `Read-only content_view for problem`_, the proposals for decisions 3, 7
   and 8, and `The contract for the mobile applications`_
 * `wg-mobile#55`_, the mobile working group's offline mode roadmap
 * `OEP-17`_ feature toggles, `OEP-19`_ developer documentation
 
 .. _ADR-001: 001-mobile-offline-content-support.rst
 .. _ADR-002: 002-mobile-offline-content-support.rst
-.. _offline_view for xblock-poll: 003-offline-content-support/offline-view-for-xblock-poll.rst
-.. _Read-only offline_view for problem: 003-offline-content-support/read-only-offline-view-for-problem.rst
+.. _content_view for xblock-poll: 003-offline-content-support/offline-view-for-xblock-poll.rst
+.. _Read-only content_view for problem: 003-offline-content-support/read-only-offline-view-for-problem.rst
 .. _The contract for the mobile applications: 003-offline-content-support/contract-for-the-mobile-applications.rst
 .. _wg-mobile#55: https://github.com/openedx/wg-mobile/issues/55
 .. _OEP-17: https://open-edx-proposals.readthedocs.io/en/latest/best-practices/oep-0017-bp-feature-toggles.html

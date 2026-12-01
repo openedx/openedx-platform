@@ -4,9 +4,9 @@
 Status
 ------
 
-Accepted
+Superseded
 
-The implementation decisions are superseded by `ADR-003`_; the product decisions stand.
+Superseded by `ADR-003`_, which keeps its product decisions.
 
 .. _ADR-003: 003-offline-content-generation-architecture.rst
 

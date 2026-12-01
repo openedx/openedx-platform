@@ -1,9 +1,9 @@
-Read-only offline_view for problem
+Read-only content_view for problem
 ==================================
 
-A proposal for the read-only ``offline_view`` of the problem block in this scope ("Phase 2"), built so that the
+A proposal for the read-only ``content_view`` of the problem block in this scope ("Phase 2"), built so that the
 next scope ("Phase 3", interactive offline problems) extends it and does not replace it. It supports `ADR-003`_
-and assumes the runtime changes in `offline_view for xblock-poll`_. Names are placeholders.
+and assumes the runtime changes in `content_view for xblock-poll`_. Names are placeholders.
 
 Why read-only should not be a separate rendering
 ------------------------------------------------
@@ -12,7 +12,7 @@ The quick way to get a read-only problem is a second template with the inputs di
 leaves three renderings of a problem (online, read-only, and later interactive offline), and the read-only one
 is discarded in Phase 3.
 
-The alternative: ``offline_view`` uses the same templates and the same JavaScript as ``student_view``, rendered
+The alternative: ``content_view`` uses the same templates and the same JavaScript as ``student_view``, rendered
 for a learner with no state. Read-only is then something the JavaScript does when the runtime tells it handlers
 cannot be called. Mechanically:
 
@@ -36,12 +36,13 @@ Backend
 * **A user-less sandbox.** Python-scripted problems run their script when the problem is built, so the
   generating runtime must provide the sandbox service on the CMS workers. Everything else the render needs
   (i18n, URL replacement, the cache) is already user-independent.
-* **The packager reads** ``data-content``. ``problem_ajax.html`` carries the problem's body as the value of that
-  attribute, where a pass over the page's elements does not see it. The packager parses the attribute and
-  collects and rewrites the assets and links inside it, and collects the script a formula input asks the page to
-  load (ADR-003, decision 4).
+* **URLs in** ``data-content``. ``problem_ajax.html`` carries the problem's body as the value of that
+  attribute, where a pass over the page's elements does not see it. The problem builds those URLs through the
+  runtime's ``replace_urls`` service, so the generating runtime's service returns archive paths for course
+  assets and records them for collection; the attribute is never parsed. The packager collects the script a
+  formula input asks the page to load (ADR-003, decision 4).
 * **Nothing else.** The rules from the survey proposal apply as written: reading a user-scoped field or calling
-  ``handler_url`` during an ``offline_view`` render raises.
+  ``handler_url`` during a ``content_view`` render raises.
 
 Frontend
 ~~~~~~~~
@@ -77,12 +78,12 @@ Python (``xblock_problem/block.py``)
    ``is_correct`` and the like). Change them to take a small state object as an argument: it passes through
    thirteen methods, fourteen with the submit notification, and holds four values, the problem, ``attempts``,
    ``has_saved_answers`` and ``score``. ``student_view`` passes nothing and reads the learner as today;
-   ``offline_view`` passes the user-less problem and an empty state. Both go through ``problem_ajax.html``,
+   ``content_view`` passes the user-less problem and an empty state. Both go through ``problem_ajax.html``,
    ``problem.html`` and the input templates unchanged. Three things on this path are not learner state. Whether
    the viewer is staff comes from the runtime, which has no user when it generates. The clock decides Submit and
    Show Answer at publish time, which is harmless while the page is read-only. And the error path rewrites the
    learner's state: with a state object given it raises, so that generation records a failure.
-3. **Add** ``offline_view``. It declines, before rendering, when:
+3. **Add** ``content_view``. It declines, before rendering, when:
 
    * ``rerandomize`` is anything but "never";
    * the problem's script reads the learner's identity (``anonymous_student_id``): such a problem differs per
@@ -93,7 +94,7 @@ Python (``xblock_problem/block.py``)
      code graded through xqueue). Formula input is a judgement call: it works without its live preview, and its
      previewer script, addressed by a platform static URL, is collected by the packager.
 
-4. **Omit the handler URL.** ``problem_ajax.html`` writes it into ``data-url``. In ``offline_view`` the
+4. **Omit the handler URL.** ``problem_ajax.html`` writes it into ``data-url``. In ``content_view`` the
    attribute is absent.
 
 ``student_view`` keeps its current behaviour exactly: same markup, same single request. Existing usages are
@@ -122,7 +123,7 @@ What this leaves for Phase 3
 
 * **Pending submissions.** Restoring a queued answer into each supported input type on reload, and showing
   "submitted, not yet graded" in place of correctness.
-* ``student_view`` **literally on top of** ``offline_view``. The ``problem_get`` handler already returns the
+* ``student_view`` **literally on top of** ``content_view``. The ``problem_get`` handler already returns the
   state-rendered HTML and the script already knows how to swap it in. That is the route to serving the cached
   fragment online and hydrating it, at the cost of one request on load.
 * **Buttons that depend on time or attempts.** Show Answer, Reset, and the Submit cutoff after the due date
@@ -133,4 +134,4 @@ What this leaves for Phase 3
   suffix and a JSON body, so capa needs that handler to accept JSON, or named JSON handlers.
 
 .. _ADR-003: ../003-offline-content-generation-architecture.rst
-.. _offline_view for xblock-poll: offline-view-for-xblock-poll.rst
+.. _content_view for xblock-poll: offline-view-for-xblock-poll.rst
