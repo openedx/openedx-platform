@@ -6,8 +6,9 @@ CohortHandler, CohortUsers, CohortCSV, and the legacy course_cohort_settings_han
 import tempfile
 from unittest.mock import patch
 
+import ddt
 from django.urls import reverse
-from openedx_authz.authz import COURSE_ADMIN, COURSE_STAFF
+from openedx_authz.authz import COURSE_ADMIN, COURSE_LIMITED_STAFF, COURSE_STAFF
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -15,6 +16,12 @@ from common.djangoapps.student.tests.factories import InstructorFactory, UserFac
 from lms.djangoapps.instructor.authz.tests.mixins import InstructorAuthzTestMixin
 from openedx.core.djangoapps.course_groups import cohorts
 from openedx.core.djangoapps.course_groups.tests.helpers import CohortFactory
+from openedx.core.djangoapps.django_comment_common.models import (
+    FORUM_ROLE_ADMINISTRATOR,
+    FORUM_ROLE_COMMUNITY_TA,
+    FORUM_ROLE_MODERATOR,
+    Role,
+)
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
@@ -23,6 +30,7 @@ API = "lms.djangoapps.instructor.authz.api"
 
 
 @skip_unless_lms
+@ddt.ddt
 class CohortsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
     """
     AuthZ enforcement across every endpoint behind the Cohorts tab.
@@ -139,6 +147,69 @@ class CohortsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
 
         assert response.status_code == status.HTTP_200_OK
         is_user_allowed.assert_not_called()
+
+    def _create_forum_user(self, role_name):
+        """
+        Create a user that only holds a forum role in the course.
+
+        Args:
+            role_name (str): The forum role to grant.
+
+        Returns:
+            User: The new user.
+        """
+        user = UserFactory()
+        Role.objects.get_or_create(name=role_name, course_id=self.course_key)[0].users.add(user)
+        return user
+
+    @ddt.data(FORUM_ROLE_ADMINISTRATOR, FORUM_ROLE_MODERATOR, FORUM_ROLE_COMMUNITY_TA)
+    def test_legacy_forum_role_access_per_endpoint(self, role_name):
+        """
+        With the flag off, forum roles only read through the ``CohortHandler`` GET.
+
+        The other GET views also require course staff, and every write is denied by
+        the permission class.
+
+        Args:
+            role_name (str): The forum role to grant.
+        """
+        self.set_authz_enabled(False)
+        user = self._create_forum_user(role_name)
+        expected_view_statuses = {
+            "cohort_settings": status.HTTP_404_NOT_FOUND,
+            "cohort_handler": status.HTTP_200_OK,
+            "cohort_users": status.HTTP_404_NOT_FOUND,
+        }
+
+        for name, url_kwargs, method, request_kwargs in self.VIEW_REQUESTS:
+            response = self._request(user, name, url_kwargs, method, request_kwargs)
+            assert response.status_code == expected_view_statuses[name], name
+
+        for name, url_kwargs, method, request_kwargs in self.MANAGE_REQUESTS:
+            response = self._request(user, name, url_kwargs, method, request_kwargs)
+            assert response.status_code == status.HTTP_403_FORBIDDEN, (name, method)
+
+    @ddt.data(FORUM_ROLE_ADMINISTRATOR, FORUM_ROLE_MODERATOR, FORUM_ROLE_COMMUNITY_TA)
+    def test_forum_role_is_denied_with_flag_on(self, role_name):
+        """
+        With the flag on, a forum role without an AuthZ role grants no access.
+
+        Args:
+            role_name (str): The forum role to grant.
+        """
+        user = self._create_forum_user(role_name)
+
+        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
+            response = self._request(user, name, url_kwargs, method, request_kwargs)
+            assert response.status_code == status.HTTP_403_FORBIDDEN, (name, method)
+
+    def test_compat_legacy_role_keeps_access(self):
+        """With the flag on, Course Limited Staff keeps its legacy access through ``compat.py``."""
+        user = self.create_user_with_authz_role(COURSE_LIMITED_STAFF.external_key, self.course_key)
+
+        for name, url_kwargs, method, request_kwargs in (*self.VIEW_REQUESTS, *self.MANAGE_REQUESTS):
+            response = self._request(user, name, url_kwargs, method, request_kwargs)
+            assert response.status_code < 300, (name, method, response.status_code, response.data)
 
 
 @skip_unless_lms
