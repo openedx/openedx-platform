@@ -10,7 +10,10 @@ on:
 jobs:
   lint-imports:
     name: Lint Python Imports
-    runs-on: ubuntu-latest
+    # Pinned to ubuntu-24.04: this job shares its pip cache key with the ubuntu-24.04 jobs.
+    # A mysqlclient wheel built on ubuntu-26.04 (now ubuntu-latest) links libmysqlclient.so.24,
+    # which 24.04 doesn't have, so those jobs fail on import after restoring it from the cache.
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out branch
