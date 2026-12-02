@@ -5,12 +5,17 @@ Generate or prune offline content from the command line. Invoke from the Studio 
     python manage.py cms generate_offline_content --all [--start-after course-v1:Org+Course+Run]
     python manage.py cms generate_offline_content --all --prune
 
-Generation runs in this process and prints one line per course; courses with offline content disabled or not
-available on mobile are skipped. ``--prune`` removes manifest rows and archives instead of generating: all of a
-course's when offline content is disabled for it, it is not available on mobile or it no longer exists,
-otherwise those of blocks that are no longer published. ``--all`` takes the courses in key order, a page at a
-time, and ``--start-after`` resumes an interrupted run after the last course it printed. A course that fails is
-logged and reported, the others go on, and the command then exits with an error naming the failed courses.
+Generation runs in this process and prints one line per course. Courses with offline content disabled or not
+available on mobile are skipped.
+
+``--prune`` removes manifest rows and archives instead of generating: all of a course's rows when offline
+content is disabled for it, it is not available on mobile or it no longer exists, otherwise those of blocks
+that are no longer published.
+``--all`` takes the courses in key order, a page at a time.
+``--start-after`` resumes an interrupted run after the last course it printed.
+
+A course that fails is logged and reported, the others go on, and the command then exits with an error
+that counts the failed courses and names the first ten.
 """
 import logging
 
@@ -53,8 +58,10 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if settings.SERVICE_VARIANT != "cms":
             raise CommandError("Run generate_offline_content in the CMS: python manage.py cms generate_offline_content")
+
         if options["start_after"] and not options["all"]:
             raise CommandError("--start-after goes with --all.")
+
         failed = []
         for course_key in self._course_keys(options):
             try:
@@ -66,19 +73,25 @@ class Command(BaseCommand):
             finally:
                 # The modulestore keeps every course it loads in the request cache, which no request ends here.
                 RequestCache.clear_all_namespaces()
+
         if failed:
-            raise CommandError(f"Offline content failed for {len(failed)} course(s): {', '.join(failed)}")
+            keys = ", ".join(failed[:10]) + (", ..." if len(failed) > 10 else "")
+
+            raise CommandError(f"Offline content failed for {len(failed)} course(s): {keys}")
 
     @staticmethod
     def _process(course_key: CourseKey, prune: bool) -> str:
         """
-        Generate or prune ``course_key``; return what to print for it.
+        Generate or prune ``course_key`` and return what to print for it.
         """
         result = api.prune_course(course_key) if prune else api.generate_course(course_key)
+
         if result.published_again and prune:
-            return "published again since this prune read it; nothing removed, run the prune again"
+            return "published again since this prune read it, nothing removed, run the prune again"
+
         if result.published_again:
-            return "published again since this pass read it; left to the next pass"
+            return "published again since this pass read it, left to the next pass"
+
         reason = ""
         if not result.enabled:
             reason = "offline content is disabled"
@@ -86,11 +99,15 @@ class Command(BaseCommand):
             reason = "not found"
         elif not result.mobile_available:
             reason = "not available on mobile"
+
         if prune or not result.found:
             return ", ".join(filter(None, [reason, f"removed {result.removed} row(s)"]))
+
         if reason:
             return f"{reason}, skipped"
+
         counts = f"{result.supported} supported, {result.unsupported} unsupported, {result.removed} removed"
+
         return f"{counts}, {result.to_render} to render"
 
     @staticmethod
@@ -101,9 +118,13 @@ class Command(BaseCommand):
         try:
             if options["courses"]:
                 return [CourseKey.from_string(course) for course in options["courses"]]
+
             start_after = CourseKey.from_string(options["start_after"]) if options["start_after"] else None
+
         except InvalidKeyError as exc:
             raise CommandError(f"Invalid course key: {exc}") from exc
+
         if options["prune"]:
             return api.iter_offline_course_keys(start_after)
+
         return api.iter_course_keys(start_after)

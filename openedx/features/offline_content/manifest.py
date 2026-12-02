@@ -1,11 +1,14 @@
 """
-Every read and write of the offline content manifest (``models.py``), and nothing else: no modulestore, no storage.
+Every read and write of the offline content manifest (``models.py``).
 
-Private to the application; ``api.py`` decides and this module carries the decisions out. The key columns store
-and compare keys without branch and version, whatever keys they are given.
+Every write to a course's archive rows runs in a transaction that has taken the course's lock (:func:`lock_course`)
+first, before any archive row: writers of one course run one at a time, never wait on each other's rows in opposite
+orders, and what a writer reads after taking the lock is what it writes against.
 """
-from collections.abc import Iterable
-from typing import Any
+from collections.abc import Collection, Iterable
+from datetime import datetime
+from itertools import batched
+from typing import NamedTuple
 from uuid import uuid4
 
 from django.utils import timezone
@@ -14,20 +17,43 @@ from opaque_keys.edx.keys import CourseKey, UsageKey
 from .data import GeneratedArchive
 from .models import OfflineArchive, OfflineCourse
 
-# Rows are inserted, locked and deleted, and course keys listed, this many at a time.
+# Batch size for row operations
 BATCH_SIZE = 1000
 
+# The fields of a bare row, the row of a block whose type has no ``content_view``: no reason, no build, no archive.
+_BARE = {
+    "status": OfflineArchive.Status.UNSUPPORTED,
+    "detail": "",
+    "built_on": None,
+    "built_with_inherited_settings": "",
+    "path": "",
+    "content_hash": "",
+    "size": 0,
+    "generated_at": None,
+    "skipped_assets": [],
+}
 
-def move_version(course_key: CourseKey) -> str:
-    """
-    Give ``course_key`` a version it has never had, creating its row when it has none, and return the version.
 
-    The version is a random token, not a counter: a counter would start again from its first values once the
-    course's rows were removed and generated again, and an application holding one of them would miss the change.
+class ArchiveRow(NamedTuple):
     """
-    version = uuid4().hex
-    OfflineCourse.objects.update_or_create(course_key=course_key, defaults={"version": version})
-    return version
+    An archive row as a pass reads it: only the fields it compares.
+    """
+    pk: int
+    usage_key: UsageKey
+    status: str
+    detail: str
+    path: str
+    built_on: datetime | None
+    built_with_inherited_settings: str
+
+
+def move_version(course_id: int) -> None:
+    """
+    Give the course ``course_id`` a new random version.
+
+    Not a counter, which would repeat its values once the course's rows were removed and generated again.
+    """
+    OfflineCourse.objects.filter(pk=course_id).update(version=uuid4().hex)
 
 
 def course_versions(course_keys: Iterable[CourseKey]) -> dict[CourseKey, str]:
@@ -51,80 +77,68 @@ def generated_archives(usage_keys: Iterable[UsageKey]) -> list[GeneratedArchive]
 
 def lock_course(course_key: CourseKey, create: bool) -> int | None:
     """
-    Lock the row of ``course_key`` until the end of the transaction and return its id. A course without a row gets
-    one, with a new version, when ``create`` is true, and otherwise None: it has no archive rows either.
+    Lock the row of ``course_key`` until the end of the transaction and return its id.
 
-    Every pass takes this lock before it reads or writes an archive row of the course, so passes over one course run
-    one at a time and no two writers wait on each other's rows in opposite orders; two first passes are serialised
-    on the row's unique key.
+    A course without a row gets one, with a new version, when ``create`` is true, and otherwise None: it has no
+    archive rows either. Two first passes are serialised on the row's unique key.
     """
     courses = OfflineCourse.objects.select_for_update()
     if create:
         return courses.get_or_create(course_key=course_key, defaults={"version": uuid4().hex})[0].pk
+
     return courses.filter(course_key=course_key).values_list("pk", flat=True).first()
 
 
-def archive_rows(course_id: int | None) -> dict[UsageKey, Any]:
+def archive_rows(course_id: int | None) -> dict[UsageKey, ArchiveRow]:
     """
-    Return the archive rows of the course ``course_id`` by usage key, as named tuples of only the fields a pass
-    compares and its conditional updates match on: ``pk``, ``usage_key``, ``status``, ``detail``, ``path``,
-    ``built_on`` and ``built_with_inherited_settings``. A course without a row (None) has none, and no query is made.
+    Return the archive rows of the course ``course_id`` by usage key; a course without a row (None) has none.
     """
     if course_id is None:
         return {}
-    rows = OfflineArchive.objects.filter(course_id=course_id).values_list(
-        "pk", "usage_key", "status", "detail", "path", "built_on", "built_with_inherited_settings", named=True
-    )
-    return {row.usage_key: row for row in rows}
+
+    rows = OfflineArchive.objects.filter(course_id=course_id).values_list(*ArchiveRow._fields)
+
+    return {row.usage_key: row for row in map(ArchiveRow._make, rows.iterator())}
 
 
-def insert_archives(course_id: int, rows: Iterable[tuple[UsageKey, dict]]) -> None:
+def apply_changes(
+    course_id: int | None, new: Iterable[tuple[UsageKey, bool]], promote: Iterable[int],
+    demote: Collection[ArchiveRow], removals: Collection[ArchiveRow],
+) -> list[str]:
     """
-    Insert, for each ``(usage_key, fields)`` of ``rows``, a row of the course ``course_id`` with those fields,
-    ``BATCH_SIZE`` per statement. Rows are inserted only under the course's lock, so no other writer adds one
-    meanwhile: a row that exists already, or a key too long for its column, fails the pass.
+    Apply a pass's changes to the archive rows of the course ``course_id`` and return the names of the archives no
+    row points at any more, for the caller to delete once the transaction commits.
+
+    Run under the course's lock, with rows read under it. Each ``(usage_key, supported)`` of ``new`` gets a row,
+    ``pending`` or bare, and fails the pass when it has one; the bare rows of ``promote``'s ids become ``pending``,
+    the rows of ``demote`` bare, and ``removals`` go. The version moves once when a ``generated`` row goes.
     """
     OfflineArchive.objects.bulk_create(
         [
-            OfflineArchive(course_id=course_id, usage_key=key, block_type=key.block_type, **fields)
-            for key, fields in rows
+            OfflineArchive(
+                course_id=course_id, usage_key=key, block_type=key.block_type,
+                **({"status": OfflineArchive.Status.PENDING} if supported else _BARE),
+            )
+            for key, supported in new
         ],
         batch_size=BATCH_SIZE,
     )
 
+    for ids in batched(promote, BATCH_SIZE):
+        OfflineArchive.objects.filter(pk__in=ids).update(status=OfflineArchive.Status.PENDING, modified=timezone.now())
 
-def apply_changes(
-    course_key: CourseKey, updates: Iterable[tuple[Any, dict]] = (), removals: Iterable[Any] = ()
-) -> tuple[int, list[str]]:
-    """
-    Give each row of ``updates`` its new fields and delete the rows of ``removals`` (rows as :func:`archive_rows`
-    returns them); return how many rows were deleted and the names of the archives no row points at any more, for
-    the caller to delete once the transaction commits.
+    for rows in batched(demote, BATCH_SIZE):
+        OfflineArchive.objects.filter(pk__in=[row.pk for row in rows]).update(modified=timezone.now(), **_BARE)
 
-    Run under the course's lock (:func:`lock_course`), in its transaction. A row is updated only while it is still
-    as it was read (ADR-003, decision 5, the write rule), and its ``modified`` moves; a row changed or deleted since
-    is left as it is. The version of ``course_key`` moves, once, when a ``generated`` row is deleted or updated. The
-    rows to delete are locked and deleted ``BATCH_SIZE`` at a time, and every one of them is locked, not only the
-    ``generated`` ones: at read committed, a row that another writer turned ``generated`` after the read would go
-    without its file.
-    """
-    pks = [row.pk for row in removals]
-    paths, removed = [], 0
-    for start in range(0, len(pks), BATCH_SIZE):
-        chunk = pks[start:start + BATCH_SIZE]
-        locked = OfflineArchive.objects.select_for_update().filter(pk__in=chunk).values_list("status", "path")
-        paths += [path for status, path in locked if status == OfflineArchive.Status.GENERATED]
-        removed += OfflineArchive.objects.filter(pk__in=chunk).delete()[0]
-    for row, fields in updates:
-        updated = OfflineArchive.objects.filter(
-            pk=row.pk, status=row.status, detail=row.detail, path=row.path, built_on=row.built_on,
-            built_with_inherited_settings=row.built_with_inherited_settings,
-        ).update(modified=timezone.now(), **fields)
-        if updated and row.status == OfflineArchive.Status.GENERATED:
-            paths.append(row.path)
+    for rows in batched(removals, BATCH_SIZE):
+        OfflineArchive.objects.filter(pk__in=[row.pk for row in rows]).delete()
+
+    paths = [row.path for row in (*demote, *removals) if row.status == OfflineArchive.Status.GENERATED]
+
     if paths:
-        move_version(course_key)
-    return removed, paths
+        move_version(course_id)
+
+    return paths
 
 
 def course_keys_after(after: CourseKey | None) -> list[CourseKey]:
@@ -133,6 +147,8 @@ def course_keys_after(after: CourseKey | None) -> list[CourseKey]:
     order of the key column.
     """
     courses = OfflineCourse.objects.order_by("course_key")
+
     if after is not None:
         courses = courses.filter(course_key__gt=after)
+
     return list(courses.values_list("course_key", flat=True)[:BATCH_SIZE])

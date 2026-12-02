@@ -105,6 +105,16 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
         assert str(error.value) == f"Offline content failed for 1 course(s): {other_key}"
         assert len(self.rows()) == 3
 
+    def test_the_final_error_counts_the_failed_courses_and_names_the_first_ten(self):
+        keys = [CourseKey.from_string(f"course-v1:Org+Course{number:02}+Run") for number in range(11)]
+
+        with mock.patch.object(api, "iter_course_keys", return_value=iter(keys)), \
+                mock.patch.object(api, "generate_course", side_effect=OSError("storage")), \
+                pytest.raises(CommandError) as error:
+            self.run_command("--all")
+
+        assert str(error.value) == f"Offline content failed for 11 course(s): {', '.join(map(str, keys[:10]))}, ..."
+
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_clears_the_request_cache_after_each_course(self):
         other_key = CourseFactory.create(mobile_available=True).id
@@ -154,10 +164,10 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
         with mock.patch.object(api, "generate_course", return_value=result):
             output = self.run_command("--course", str(self.course_key))
 
-        assert f"{self.course_key}: published again since this pass read it; left to the next pass" in output
+        assert f"{self.course_key}: published again since this pass read it, left to the next pass" in output
 
     def test_a_prune_says_to_run_it_again_when_the_course_was_published_meanwhile(self):
-        output = "published again since this prune read it; nothing removed, run the prune again"
+        output = "published again since this prune read it, nothing removed, run the prune again"
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
                 result = PruneResult(self.course_key, enabled=enabled, published_again=True)

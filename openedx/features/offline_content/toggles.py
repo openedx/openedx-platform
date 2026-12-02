@@ -15,11 +15,11 @@ WAFFLE_NAMESPACE = "offline_content"
 #   waffle flag: the flag is the site-wide switch, and an organisation or a course override turns it on or off for
 #   the courses of one organisation or for one course. Generation also needs the course's "Mobile Course
 #   Available" setting, so a course that is not available on mobile gets no archives. With the flag off nothing is
-#   generated and nothing is announced; archives that already exist stay in the storage until they are pruned.
+#   generated and nothing is announced. Archives that already exist stay in the storage until they are pruned.
 #   Generation runs in a Celery task, without a request, so only the flag's Everyone setting and the course and
-#   organisation overrides turn it on there; its Staff, Superusers, Testing and percentage settings never do.
+#   organisation overrides turn it on there - its Staff, Superusers, Testing and percentage settings never do.
 # .. toggle_use_cases: opt_in
-# .. toggle_creation_date: 2026-11-01
+# .. toggle_creation_date: 2026-11-25
 # .. toggle_target_removal_date: None
 # .. toggle_tickets: https://github.com/openedx/wg-mobile/issues/55
 ENABLE_OFFLINE_CONTENT = CourseWaffleFlag(f"{WAFFLE_NAMESPACE}.enable_offline_content", __name__)

@@ -10,6 +10,6 @@ from . import api
 @shared_task
 def generate_for_course(course_key_str: str) -> None:
     """
-    Generate the offline content of one course; enqueued on publish.
+    Generate the offline content of one course.
     """
     api.generate_course(CourseKey.from_string(course_key_str))

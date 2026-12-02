@@ -24,9 +24,11 @@ compares against; the storage is never listed to answer a request. Both are brow
 The models are private: other code goes through ``api.py``, which returns plain values and the data classes of
 ``data.py``. Its ``get_course_versions`` and ``get_generated_archives`` read the manifest in one query each;
 ``generate_course`` and ``prune_course`` keep it in line with the published course, and every read and write
-they make of it is in ``manifest.py``. A generation pass also counts the blocks that rendering, a later step,
-will build: rows that are new, ``pending`` or ``failed``, and rows built (or declined) from an older publish of
-the block or with other settings; a ``generated`` one keeps serving its archive until it is rebuilt.
+they make of it is in ``manifest.py``. Every write to a course's archive rows runs in a transaction that has locked
+the course's row first, so what a writer reads after taking the lock is what it writes against. A generation pass
+also counts the blocks that rendering, a later step, will build: rows that are new, ``pending`` or ``failed``, and
+rows built (or declined) from an older publish of the block or with other settings; a ``generated`` one keeps
+serving its archive until it is rebuilt.
 
 Enabling it
 -----------
