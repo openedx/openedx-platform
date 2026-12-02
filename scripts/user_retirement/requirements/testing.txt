@@ -9,11 +9,11 @@ attrs==26.1.0
     # via zeep
 backoff==2.2.1
     # via edx-platform-user-retirement-scripts
-boto3==1.44.10
+boto3==1.44.15
     # via
     #   edx-platform-user-retirement-scripts
     #   moto
-botocore==1.44.10
+botocore==1.44.15
     # via
     #   boto3
     #   moto
@@ -92,7 +92,7 @@ opentelemetry-api==1.45.2
     # via google-api-core
 packaging==26.4
     # via pytest
-platformdirs==4.14.8
+platformdirs==4.14.9
     # via zeep
 pluggy==1.7.0
     # via pytest
