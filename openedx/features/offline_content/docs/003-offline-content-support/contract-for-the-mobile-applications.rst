@@ -9,56 +9,15 @@ xblock-poll`_. Message, field and endpoint names are placeholders until they are
 The flow
 --------
 
-Downloading a block, opening it offline, answering, and the replay, as a Mermaid sequence diagram::
+Downloading a block, opening it offline, answering, and the replay:
 
-    sequenceDiagram
-        participant JS as Block JS
-        participant RT as Archive runtime
-        participant App as Native app
-        participant LMS
+.. image:: ../_images/offline-content-flow.svg
+   :alt: Sequence diagram of the block's JavaScript, the archive runtime, the application and the LMS: the
+         download with the block's state, opening the block offline, an offline vote stored as a record, the
+         replay, and the next opening, which shows the replay's result.
 
-        rect rgba(128, 128, 128, 0.12)
-        Note over JS,LMS: Online: download
-        App->>LMS: GET file_url, with token
-        LMS-->>App: zip, or redirect to a signed URL
-        App->>LMS: call the block's state handler
-        LMS-->>App: state JSON
-        end
-
-        rect rgba(128, 128, 128, 0.12)
-        Note over JS,LMS: Offline: learner opens the block
-        JS->>RT: loadState(element)
-        RT->>App: load_state {usage_key}
-        App-->>RT: {state, pending: [], results: []}
-        RT-->>JS: resolves with the same three
-        end
-
-        rect rgba(128, 128, 128, 0.12)
-        Note over JS,LMS: Offline: learner votes
-        JS->>RT: callHandler(el, "vote", data)
-        RT->>App: call_handler {usage_key, handler, suffix, body}
-        Note right of App: stores a record:<br/>adds id, sequence, archive_version
-        App-->>RT: {stored: true}
-        RT-->>JS: {status: "pending"}
-        Note left of JS: shows the vote as pending
-        end
-
-        rect rgba(128, 128, 128, 0.12)
-        Note over JS,LMS: Back online: replay
-        App->>LMS: {records: [...]}, oldest first
-        Note right of LMS: runs each through<br/>handler dispatch, as the learner
-        LMS-->>App: results: [{id, status, response, state}]
-        Note right of App: drops the record,<br/>keeps the result, stores the state
-        end
-
-        rect rgba(128, 128, 128, 0.12)
-        Note over JS,LMS: Next time the block is opened offline
-        JS->>RT: loadState(element)
-        RT->>App: load_state {usage_key}
-        App-->>RT: {state, pending: [], results: [the vote]}
-        RT-->>JS: resolves with the same three
-        Note left of JS: reads results, tells the learner<br/>if the vote was refused
-        end
+Its source is ``../_images/offline-content-flow.mmd``; after a change, render it with Mermaid's ``mmdc`` and the
+``neutral`` theme.
 
 Downloading
 -----------
