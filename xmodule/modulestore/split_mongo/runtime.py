@@ -20,6 +20,7 @@ from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.modulestore.inheritance import InheritanceMixin, inheriting_field_data
 from xmodule.modulestore.split_mongo import BlockKey, CourseEnvelope
 from xmodule.modulestore.split_mongo.definition_lazy_loader import DefinitionLazyLoader
+from xmodule.modulestore.split_mongo.flat_structure import FlatBlocks
 from xmodule.modulestore.split_mongo.id_manager import SplitMongoIdManager
 from xmodule.modulestore.split_mongo.split_mongo_kvs import SplitMongoKVS
 from xmodule.util.misc import get_library_or_course_attribute
@@ -89,6 +90,16 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
             for child in block.fields.get('children', []):
                 parent_map[child] = block_key
         return parent_map
+
+    def _get_parent_key(self, block_key):
+        """
+        The BlockKey of the block's parent, or None.
+        """
+        blocks = self.course_entry.structure['blocks']
+        if isinstance(blocks, FlatBlocks) and blocks.tidy:
+            # read the parent from the flat structure instead of building every block for _parent_map
+            return blocks.parent_of(block_key)
+        return self._parent_map.get(block_key)
 
     def _load_item(self, usage_key, course_entry_override=None, **kwargs):
         """
@@ -264,8 +275,8 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
 
         converted_fields = convert_fields(block_data.fields)
         converted_defaults = convert_fields(block_data.defaults)
-        if block_key in self._parent_map:
-            parent_key = self._parent_map[block_key]
+        parent_key = self._get_parent_key(block_key)
+        if parent_key is not None:
             parent = course_key.make_usage_key(parent_key.type, parent_key.id)
         else:
             parent = None
