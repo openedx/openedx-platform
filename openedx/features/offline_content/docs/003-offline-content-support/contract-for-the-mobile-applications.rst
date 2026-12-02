@@ -34,6 +34,15 @@ Downloading
   keep the storage URL.
 * **Refusals.** The endpoint checks, at the time of the download, that the learner may open the block. A refusal
   means the block is not available to this learner now.
+* **The shared archive.** Pages load the platform's libraries (jQuery, the XBlock runtime, the archive runtime,
+  the translation catalogues, MathJax) from a shared archive. Each course in ``download_courses`` lists the
+  shared archives its archives use, ``shared_archives: [{id, file_url, file_size}]``, usually one. The
+  application fetches a listed one it does not have with the first download that needs it, unpacks it as
+  ``shared/<id>/`` next to the folders of the block archives (pages refer to it as ``../shared/<id>/``),
+  keeps it while any course lists it and deletes it after that. A block counts as downloaded only when its
+  course's shared archives are on the device. A page reads files from two folders, its own and ``shared/<id>/``,
+  so the web view that opens it must be allowed to read both (on iOS by passing their common parent folder to
+  ``loadFileURL(_:allowingReadAccessTo:)``).
 
 Application versions already released download with a client that sends no credentials, so they cannot fetch
 these archives.

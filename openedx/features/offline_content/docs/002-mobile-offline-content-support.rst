@@ -1,13 +1,12 @@
 2. Offline Mode enhancements
-=========================
+============================
 
 Status
 ------
 
 Proposed
 
-Narrowed by `ADR-003`_: the shared-resources archive (decision 1) is deferred until the mobile applications
-can consume one; decisions 2–4 are unaffected.
+Narrowed by `ADR-003`_: the shared-resources archive (decision 1) holds the platform's common libraries.
 
 .. _ADR-003: 003-offline-content-generation-architecture.rst
 
@@ -18,10 +17,10 @@ Context
 Static files like JavaScript and CSS will be de-duplicated based on their content hash.
 
 Decisions
---------
+---------
 
 1. Efficient resource management
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
  - Shared resources like JS and CSS files will be de-duplicated based on their content hash, to prevent duplication for every block.
  - All shared content should be stored in the separate ZIP archive.

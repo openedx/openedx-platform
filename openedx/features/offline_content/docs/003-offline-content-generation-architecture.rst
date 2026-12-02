@@ -9,9 +9,8 @@ Proposed
 Supersedes `ADR-001`_ and keeps its product decisions: a user-agnostic view that XBlocks opt into (ADR-001's
 ``offline_view``, named ``content_view`` here because the online views are built on it, decision 3), archives
 generated on publish, an ``offline_download`` field in the mobile API, and a JavaScript bridge for offline
-submissions. Narrows `ADR-002`_: the shared-resources archive (its decision 1) is deferred until the mobile
-applications can consume one; decisions 2–4 are unaffected. ADR-001 is marked superseded and ADR-002 gains a
-status line pointing here.
+submissions. Narrows `ADR-002`_: its shared-resources archive (decision 1) holds only the platform's common libraries.
+Decisions 2–4 are unaffected. ADR-001 is marked superseded and ADR-002 gains a status line pointing here.
 
 Context
 -------
@@ -22,8 +21,9 @@ JavaScript bridge through which a page hands offline submissions to the applicat
 implement their side of it and fix the wire contract the platform must honour: ``offline_download {file_url,
 last_modified, file_size}`` on ``/api/mobile/v4/course_info/blocks/``, a ZIP containing ``index.html`` and
 ``assets/``, and ``GET /api/mobile/v1/download_courses/{username}`` for the application-level downloads page.
-Two things change for the applications in this scope: archives are downloaded with the learner's credentials
-(decisions 5 and 6), and the bridge they ship today is replaced (decision 7).
+Three things change for the applications in this scope: archives are downloaded with the learner's credentials
+(decisions 5 and 6), pages load the platform's libraries from a shared archive (decision 4), and the bridge they
+ship today is replaced (decision 7).
 
 Three documents accompany this ADR and hold the detail of decisions 3, 7 and 8: `content_view for xblock-poll`_,
 which also defines the runtime interface every ``content_view`` uses, `Read-only content_view for problem`_, and
@@ -59,14 +59,15 @@ enqueues.
 *The course task.* The receiver checks the flag. The task checks the course's mobile availability on the
 published course it reads and does nothing for a course that is not available on mobile. Otherwise it walks the
 published structure once, with the course's handouts and updates blocks (decision 10), and reconciles the manifest:
-rows for new blocks. The inherited settings are compared as a hash of every inheritable field's value as the block
-sees it.
+rows for new blocks. The settings an archive depends on are compared as one hash: every inheritable field's value
+as the block sees it and the course's custom CSS and JavaScript (decision 4).
 
 *What a publish covers.* A unit publish renders that unit's components. A save of the handouts or of an update
 is a publish of that block (decision 10). Deleting a section, subsection or unit publishes so their archives go
 at the next pass. A component deleted from a unit keeps its archive until the unit is published. A save of the
 course's settings or of a subsection publishes that block alone, its components re-render when the settings they
-inherit changed (Advanced Settings' ``max_attempts`` or ``showanswer``, a subsection's ``show_correctness``).
+inherit changed (Advanced Settings' ``max_attempts`` or ``showanswer``, a subsection's ``show_correctness``) or the
+course's custom CSS or JavaScript did.
 Changes that happen outside a publish reach archives only through the management command ``generate_offline_content``.
 The command also back-fills one course or all courses, reports coverage and prunes.
 
@@ -89,7 +90,8 @@ interactions go through the ``runtime`` object the JavaScript is given (decision
 
 The CMS renders it with no user and no request (in the course language) through a runtime prepared like
 Studio's preview runtime minus everything that comes from a request: no user, no session, no Studio wrappers,
-no asides. A view that depends on the learner or on a handler URL fails when it is generated.
+no asides. A view that depends on the learner or on a handler URL fails when it is generated. An archive is
+rendered once: the labels a block writes are in the course language, even for a learner whose LMS language differs.
 There is no ``student_view`` fallback: a block without ``content_view`` is recorded as unsupported and never
 announced in the API.
 
@@ -109,9 +111,13 @@ packager's work on what the view returned: a block neither collects files nor re
 archive. The same fragment therefore serves the online views that are built on ``content_view`` (decision 8),
 where the LMS resolves the same references.
 
-*Platform files.* The page scripts (jQuery, the XBlock JavaScript core and runtime, the archive runtime) and
-MathJax are read through the staticfiles finders, never from paths on disk. If one is missing, the row fails.
-The page also supplies the LMS page globals that block scripts expect.
+*Shared archive.* The platform's common libraries are packaged once in a shared archive named by a hash of its
+content: the page scripts (jQuery, the XBlock JavaScript core and runtime, the archive runtime), the LMS page
+globals that block scripts expect (underscore and the UI toolkit's utilities among them), the JavaScript
+translation catalogues of the languages the platform offers and MathJax. They are read through the staticfiles
+finders, never from paths on disk. If one is missing, the row fails. A page uses the catalogue of the course
+language or of the platform's default language when the course language is not offered. Block resources and
+course files stay in each block's archive.
 
 *Block resources.* Blocks declare the same JavaScript and CSS in the fragment as for their other views. A
 resource given as text is packaged as it is. A URL resource is collected when it is a platform static URL or a
@@ -124,7 +130,10 @@ the runtime's ``replace_urls`` service.
 only when they belong to the course being generated, under per-file and per-archive size caps. What is skipped
 is recorded so the application can say "not available offline". The course's code library
 (``python_lib.zip``) is never collected. The course's locked assets are collected: an archive is announced
-only to learners who may open the block (decision 6).
+only to learners who may open the block (decision 6). The packager adds the course's custom CSS and JavaScript
+(Advanced Settings) to the archive page as the LMS adds them to its block page, the scripts before the blocks
+are initialised. ``content_view`` never carries them, so the online views built on it do not get them twice.
+Their course files are collected like other course assets. What their scripts fetch at run time is not collected.
 
 *Other hosts.* Nothing on another host is fetched. Images, frames and stylesheet ``@import`` references on
 other hosts stay as they are and are recorded ``external``. Blocks must not ship external ``@import``
@@ -133,30 +142,30 @@ become absolute URLs on the LMS root of the course's site.
 
 *Names.* Every collected path is normalised - ``..`` and absolute paths are refused. Archive member names derive
 from hashes, never from author-controlled strings. The layout is ``index.html`` plus ``assets/`` with relative
-references, because the applications load the file directly. Archives are self-contained in this scope: the
-shared-resources archive of ADR-002 needs the applications to learn a second downloa. Until then every archive
-repeats the page scripts so a platform upgrade that changes them changes every archive and learners download
-everything again.
+references, because the applications load the file directly. The shared archive is unpacked next to the block
+archives, so the packager points a page at its files as ``../shared/<hash>/``.
 
 5. State: a manifest model and one storage
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Every leaf block of a published course with the flag on and its handouts and updates blocks (decision 10) has
-a row in ``OfflineArchive``: course key, usage key, block type, a status (pending, generated, unsupported,
-failed) and a reason for unsupported blocks. A generated row adds the content hash, size, generation time, the
-``published_on`` and the inherited-settings hash of the version it was built from, and the list of skipped
-assets. Rows of block types without ``content_view`` are created once and never rewritten. Unsupported blocks
-keep their rows on purpose: the row says why a block cannot be downloaded (a missing row never has to be
-interpreted) and the offline coverage of a course or a catalogue is one query by status and block type.
-The row is what the API reads and what the task compares against - storage is never listed to answer a request.
+Every leaf block of a published course with the flag on and its handouts and updates blocks (decision 10) has a row
+in ``OfflineArchive``: course key, usage key, block type, a status (pending, generated, unsupported, failed) and a
+reason for unsupported blocks. A generated row adds the content hash, size, generation time, ``built_on`` (the
+block's publish time) and the settings hash of the version it was built from, the shared archive its page uses and
+the list of skipped assets. Rows of block types without ``content_view`` are created once and never rewritten.
+Unsupported blocks keep their rows on purpose: the row says why a block cannot be downloaded (a missing row never has
+to be interpreted). The offline coverage of a course or a catalogue is one query by status and block type. The row
+is what the API reads and what the task compares against - storage is never listed to answer a request.
 
 *Storage.* Archives are written and read through ``STORAGES["offline_content"]`` when it is defined or
 through ``default_storage``. The storage needs no public access: the applications download an archive through an
 LMS endpoint that checks the learner's access (decision 6) so a bucket can stay private. Paths derive from the
-usage key and the content hash, never from author-controlled strings.
+usage key and the content hash, never from author-controlled strings. A shared archive is written once by the
+first pass that needs it and ``generate_offline_content --prune`` deletes one that no row uses (other than the
+current one).
 
 *Write rule.* A file is written completely and checked by size before a row says ``generated``. A row is
-updated only if it is still the row the writer read (a conditional update on its path and ``published_on``) - a
+updated only if it is still the row the writer read (a conditional update on its path and ``built_on``) - a
 writer whose update matches nothing deletes the file it wrote (block tasks never insert rows). An old file is
 deleted only after no row points at it. A failed re-render of a generated row keeps the row and its archive,
 and logs.
@@ -189,7 +198,8 @@ conditions of the announcement at the time of the download (the flag, a generate
 block now), then redirects to a URL of the storage signed for a few minutes, or streams the file where the
 storage cannot sign. Access is checked at download time, so unenrolling revokes it. What is already on a device
 stays there and to withdraw content from new downloads an operator prunes it. The applications send their
-token to this endpoint and not to the host it redirects to.
+token to this endpoint and not to the host it redirects to. The same endpoint serves a shared archive to any
+authenticated user: it holds only the platform's own files.
 
 *Course version.* Both endpoints return the course version of decision 5, read from the manifest with no call to
 the storage: ``download_courses`` per course, the blocks response at the course level. The applications make one
@@ -198,9 +208,10 @@ moved. The per-block ``last_modified`` there tells them which archives to fetch.
 
 ``GET /api/mobile/v1/download_courses/{username}`` serves the user in the URL, like the other user-scoped
 mobile endpoints. It lists the learner's mobile-available enrollments in the current site's organisations
-each with ``total_size``: the bytes of the course's generated archives, counted for the course as a whole
-(not per learner) and without video. It makes one manifest query, then checks the flag only for the courses
-that have archives.
+each with ``shared_archives``, the shared archives the course's archives use (usually one, each with its
+``file_url`` and ``file_size``), and ``total_size``: the bytes of the course's generated archives and shared
+archives, counted for the course as a whole (not per learner) and without video. It reads only the manifest and
+checks the flag only for the courses that have archives.
 
 7. Blocks talk to the runtime
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
