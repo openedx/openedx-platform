@@ -16,7 +16,7 @@ Downloading a block, opening it offline, answering, and the replay:
          download with the block's state, opening the block offline, an offline vote stored as a record, the
          replay, and the next opening, which shows the replay's result.
 
-Its source is ``../_images/offline-content-flow.mmd``; after a change, render it with Mermaid's ``mmdc`` and the
+Its source is ``../_images/offline-content-flow.mmd``. After a change, render it with Mermaid's ``mmdc`` and the
 ``neutral`` theme.
 
 Downloading
@@ -30,7 +30,7 @@ Downloading
   never parsed.
 * **How to fetch.** ``file_url`` is an LMS URL and needs the credentials the application sends with its API
   calls. The answer is the file, or a redirect to a storage URL that is valid for a few minutes and needs no
-  credentials. The application follows the redirect at once, does not send its token to that host, and does not
+  credentials. The application follows the redirect at once, does not send its token to that host and does not
   keep the storage URL.
 * **Refusals.** The endpoint checks, at the time of the download, that the learner may open the block. A refusal
   means the block is not available to this learner now.
@@ -44,14 +44,14 @@ The bridge
 The page's end of the bridge is the archive runtime. Blocks never use the bridge.
 
 * **Page to application.** ``window.AndroidBridge.postMessage(json)`` on Android,
-  ``window.webkit.messageHandlers.IOSBridge.postMessage(json)`` on iOS; ``json`` is one JSON object as a string.
+  ``window.webkit.messageHandlers.IOSBridge.postMessage(json)`` on iOS. ``json`` is one JSON object as a string.
 * **Application to page.** One call of ``window.OfflineRuntime.receive(json)`` per message received. The
   application passes ``json`` as a string argument produced by a JSON encoder. It never pastes data into script
   text: a quote character in the data would end the string.
-* **Every message is answered.** A message has a ``type`` and a ``request_id``, and the application answers it
+* **Every message is answered.** A message has a ``type`` and a ``request_id``. The application answers it
   once, with the same ``request_id``. A message whose ``type`` the application does not know is answered with
-  ``{"request_id": ..., "error": "unknown_message"}``, never ignored and never an exception. The runtime then
-  reports that handlers are unavailable, and the block is read-only. It does the same when no answer arrives.
+  ``{"request_id": ..., "error": "unknown_message"}`` - never ignored and never an exception. The runtime then
+  reports that handlers are unavailable and the block is read-only. It does the same when no answer arrives.
 
 .. list-table::
    :header-rows: 1
@@ -69,7 +69,7 @@ The page's end of the bridge is the archive runtime. Blocks never use the bridge
 The record
 ----------
 
-A handler call made offline is stored as one record. Several records of one block are kept, in order; a new one
+A handler call made offline is stored as one record. Several records of one block are kept, in order. A new one
 never replaces an earlier one.
 
 .. list-table::
@@ -80,7 +80,7 @@ never replaces an earlier one.
      - What it is
    * - ``id``
      - the application
-     - a UUID, created when the record is stored; the replay endpoint remembers it
+     - a UUID, created when the record is stored, the replay endpoint remembers it
    * - ``sequence``
      - the application
      - a number that grows with every record stored for the learner on this device
@@ -107,34 +107,34 @@ A block marked in the blocks response as having state returns the learner's stat
 handler, which the application calls as the learner on the LMS's XBlock handler route
 (``/courses/{course_id}/xblock/{usage_key}/handler/{state handler}``).
 
-* **When.** When the block's archive is downloaded, and after a replay, whose answer carries the fresh state.
+* **When.** When the block's archive is downloaded, and after a replay whose answer carries the fresh state.
 * **What to keep.** The JSON as received, per learner and block.
 * **Unknown is not empty.** ``load_state`` is answered with ``state: null`` when the application holds no copy
-  for the block, and with the stored object otherwise. The application never makes up an empty state: the block
+  for the block and with the stored object otherwise. The application never makes up an empty state: the block
   shows a learner whose state is unknown differently from one who has not answered.
 
 ``load_state`` is answered with three values:
 
 * ``state``: as above;
-* ``pending``: the records of the block not yet replayed, oldest first, each as ``{handler, suffix, data}`` with
-  ``data`` the parsed ``body``;
+* ``pending``: the records of the block not yet replayed (oldest first) each as ``{handler, suffix, data}``,
+  where ``data`` is the record's ``body`` parsed from JSON;
 * ``results``: what the last replay of the block answered, each as ``{handler, suffix, data, status,
   response}``.
 
 Replay
 ------
 
-When the device is online the application sends its records, oldest first, to the batch replay endpoint, with
+When the device is online the application sends its records (oldest first) to the batch replay endpoint with
 the learner's credentials.
 
 * **Request.** ``{"records": [...]}``, each record with the fields above.
 * **Answer.** ``{"results": [...]}``, one per record: ``id``, ``status`` (the HTTP status the block's handler
   answered with), ``response`` (the handler's JSON) and ``state`` (the block's state after the call).
-* **A record that has a result is done,** whatever the status and whatever the response says. The application
+* **A record that has a result is done** whatever the status and whatever the response says. The application
   removes it from the queue, keeps its result for the block's next ``load_state`` and stores the state.
 * **A request that fails is sent again** later with the same records and the same ids. The endpoint remembers the
   ids, so no call runs twice.
-* **The application does not judge a result.** A block may refuse a call inside a successful response, in its
+* **The application does not judge a result.** A block may refuse a call inside a successful response in its
   own shape. The block's script reads ``results`` and tells the learner.
 
 What goes away
