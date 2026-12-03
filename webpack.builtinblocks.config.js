@@ -74,13 +74,6 @@ module.exports = {
         SplitTestBlockEditor: [
             './xmodule/js/src/xmodule.js',
             './xmodule/js/src/sequence/edit.js'
-        ],
-        VideoBlockEditor: [
-            './xmodule/js/src/xmodule.js',
-            './xmodule/js/src/tabs/tabs-aggregator.js'
-        ],
-        VideoBlockDisplay: [
-            './xmodule/assets/video/public/js/10_main.js'
-        ],
+        ]
     }
 };
