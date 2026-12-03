@@ -1,9 +1,15 @@
-"""Tests for methods defined in util/misc.py"""
+"""
+Tests for escape_html_characters.
+
+The function moved from xmodule/util/misc.py to xblock_html.block when the built-in
+HTML XBlock was removed (slash-n-burn #37819, PR #38748). These tests stay here,
+pointed at xblock_html, until openedx/xblocks-core#358 (which ports them) merges.
+"""
 
 
 from unittest import TestCase
 
-from xmodule.util.misc import escape_html_characters
+from xblock_html.block import escape_html_characters
 
 
 class UtilHtmlEscapeTests(TestCase):
