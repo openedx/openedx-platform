@@ -69,7 +69,7 @@ class ApplyChangesTest(OfflineContentTestCase):
         demote, removals = [rows[key] for key in keys[:3]], [rows[key] for key in keys[3:]]
 
         with mock.patch.object(manifest, "BATCH_SIZE", 2), CaptureQueriesContext(connection) as queries:
-            paths = manifest.apply_changes(self.course_id, [], promote, demote, removals)
+            paths = manifest.apply_changes(self.course_id, promote=promote, demote=demote, removals=removals)
 
         statements = [query["sql"] for query in queries]
         archive_writes = [  # each statement's verb and the number of rows it names
@@ -92,7 +92,7 @@ class ApplyChangesTest(OfflineContentTestCase):
         rows = manifest.archive_rows(self.course_id)
         before = {row["usage_key"]: row for row in OfflineArchive.objects.values()}
 
-        manifest.apply_changes(self.course_id, [], [rows[promoted].pk], [rows[demoted]], [])
+        manifest.apply_changes(self.course_id, promote=[rows[promoted].pk], demote=[rows[demoted]])
 
         after = {row["usage_key"]: row for row in OfflineArchive.objects.values()}
         bare = {

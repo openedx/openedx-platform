@@ -40,11 +40,11 @@ class _Leaf(NamedTuple):
 
 class _Course(NamedTuple):
     """
-    What a pass needs to know about the published course: whether it is available on mobile, its leaves, and the
-    version of its published branch that was read.
+    What a pass needs to know about the published course: whether it is available on mobile, its leaves (for a
+    prune, only their usage keys), and the version of its published branch that was read.
     """
     mobile_available: bool
-    leaves: list[_Leaf]
+    leaves: list[_Leaf] | list[UsageKey]
     version: str
 
 
@@ -92,7 +92,7 @@ def generate_course(course_key: CourseKey) -> GenerationResult:
     with transaction.atomic():
         course_id = _manifest.lock_course(course_key, create=course is not None)
 
-        if _published_again(course_key, course.version if course else ""):
+        if _published_version(course_key) != (course.version if course else ""):  # read under the course's lock
             transaction.set_rollback(True)  # writes nothing, not even the course row of a first pass
             log.info(
                 "Offline content for %s: published again since this pass read it; left to the next pass.", course_key
@@ -103,19 +103,19 @@ def generate_course(course_key: CourseKey) -> GenerationResult:
         rows = _manifest.archive_rows(course_id)
 
         if course is None:
-            removed = _apply_changes(course_key, course_id, rows.values())
+            removed = _apply_changes(course_key, course_id, removals=rows.values())
             log.info("Offline content for %s: course not found; %d row(s) removed.", course_key, removed)
 
             return GenerationResult(course_key, enabled=True, found=False, removed=removed)
 
-        new_rows, promote, demote, to_render = [], [], [], 0
+        new, promote, demote, to_render = [], [], [], 0
 
         for leaf in course.leaves:
             row = rows.pop(leaf.usage_key, None)
             to_render += leaf.supported and _needs_render(leaf, row)
 
             if row is None:
-                new_rows.append((leaf.usage_key, leaf.supported))
+                new.append((leaf.usage_key, leaf.supported))
                 continue
 
             # A bare row (unsupported, no reason, no build) is what a type without content_view gets.
@@ -126,7 +126,7 @@ def generate_course(course_key: CourseKey) -> GenerationResult:
             elif not leaf.supported and not bare:  # the type lost it
                 demote.append(row)
 
-        removed = _apply_changes(course_key, course_id, rows.values(), new_rows, promote, demote)
+        removed = _apply_changes(course_key, course_id, removals=rows.values(), new=new, promote=promote, demote=demote)
 
     supported = sum(leaf.supported for leaf in course.leaves)
     unsupported = len(course.leaves) - supported
@@ -163,7 +163,7 @@ def prune_course(course_key: CourseKey) -> PruneResult:
     with transaction.atomic():
         course_id = _manifest.lock_course(course_key, create=False)
 
-        if _published_again(course_key, version):
+        if _published_version(course_key) != version:  # read under the course's lock
             transaction.set_rollback(True)
             log.info(
                 "Offline content for %s: published again since this pass read it; nothing removed, run the prune "
@@ -175,10 +175,10 @@ def prune_course(course_key: CourseKey) -> PruneResult:
         rows = _manifest.archive_rows(course_id).values()
 
         if course is not None and course.mobile_available:
-            live = {leaf.usage_key for leaf in course.leaves}
+            live = set(course.leaves)
             rows = [row for row in rows if row.usage_key not in live]
 
-        removed = _apply_changes(course_key, course_id, rows)
+        removed = _apply_changes(course_key, course_id, removals=rows)
 
     if not enabled:
         return PruneResult(course_key, enabled=False, removed=removed)
@@ -245,7 +245,8 @@ def _published_course(course_key: CourseKey, keys_only: bool = False) -> _Course
     Return the published course ``course_key`` with its leaf blocks in course order, or None when the course
     has no published branch. A course that is not available on mobile comes without its leaves: no block below
     the course is loaded. A leaf whose type has no ``content_view`` is never rendered, so it comes without its
-    publish time and settings hash; with ``keys_only``, for a prune, every leaf does.
+    publish time and settings hash. With ``keys_only``, for a prune, the leaves are their usage keys alone: no leaf's
+    type is checked and no course setting is read.
 
     The whole read runs in one bulk operation, each leaf's settings hash (:func:`_settings_hash`) included:
     ``published_on`` is computed per block from the published structure, which outside a bulk operation is one
@@ -263,6 +264,11 @@ def _published_course(course_key: CourseKey, keys_only: bool = False) -> _Course
         if not course.mobile_available:
             return _Course(False, [], str(course.course_version))
 
+        if keys_only:
+            keys = [_canonical(block.usage_key) for block, _ in _iter_leaf_blocks(course)]
+
+            return _Course(True, keys, str(course.course_version))
+
         course_wide = {
             "course_language": course.language,
             "course_wide_css": course.course_wide_css, "course_wide_js": course.course_wide_js,
@@ -272,13 +278,12 @@ def _published_course(course_key: CourseKey, keys_only: bool = False) -> _Course
 
         for block, subsection in _iter_leaf_blocks(course):
             supported = _supports_offline_content(block)
-            rendered = supported and not keys_only
 
             leaves.append(_Leaf(
                 _canonical(block.usage_key),
                 supported,
-                block.published_on if rendered else None,
-                _settings_hash(block, course_wide, subsection) if rendered else "",
+                block.published_on if supported else None,
+                _settings_hash(block, course_wide, subsection) if supported else "",
             ))
 
         return _Course(True, leaves, str(course.course_version))
@@ -317,17 +322,6 @@ def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
     if row.built_on is None or leaf.published_on is None:
         return True
     return row.built_on < leaf.published_on or row.built_with_inherited_settings != leaf.settings_hash
-
-
-def _published_again(course_key: CourseKey, version: str) -> bool:
-    """
-    Return whether the published branch of ``course_key`` moved since the pass read it at ``version`` (empty when
-    the course had no published branch).
-
-    Asked under the course's lock when the course has a row, so a publish that this check does not see is followed
-    by any pass it queues, which waits for this one.
-    """
-    return _published_version(course_key) != version
 
 
 def _published_version(course_key: CourseKey) -> str:
@@ -376,7 +370,7 @@ def _canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:
 
 
 def _apply_changes(
-    course_key: CourseKey, course_id: int | None, removals: Collection[_manifest.ArchiveRow],
+    course_key: CourseKey, course_id: int | None, *, removals: Collection[_manifest.ArchiveRow],
     new: Iterable[tuple[UsageKey, bool]] = (), promote: Iterable[int] = (),
     demote: Collection[_manifest.ArchiveRow] = (),
 ) -> int:
@@ -384,7 +378,7 @@ def _apply_changes(
     Apply a pass's changes to the manifest (:func:`manifest.apply_changes`), have the archives that no row points at
     any more deleted after the outermost transaction commits, and return how many rows were removed.
     """
-    paths = _manifest.apply_changes(course_id, new, promote, demote, removals)
+    paths = _manifest.apply_changes(course_id, new=new, promote=promote, demote=demote, removals=removals)
 
     if paths:
         transaction.on_commit(lambda: _delete_archives(course_key, paths))

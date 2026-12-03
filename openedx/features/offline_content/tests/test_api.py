@@ -1,6 +1,7 @@
 """
 Tests of the offline content API, the read functions on their own and the passes against a fixture course.
 """
+from contextlib import ExitStack
 from datetime import timedelta
 from functools import partial
 from unittest import mock
@@ -15,6 +16,7 @@ from opaque_keys.edx.keys import CourseKey
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
 
+from xmodule.course_block import CourseBlock
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.split_mongo.runtime import SplitModuleStoreRuntime
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
@@ -45,6 +47,21 @@ def publish_after_the_first(read_name, publish):
 
     reads = mock.Mock(side_effect=read_then_publish)
     return mock.patch.object(api, read_name, reads)
+
+
+def locks_and_version_reads(function, course_key):
+    """
+    Call ``function`` with ``course_key`` and return, in order, its locks of the course row (``"lock"``) and its
+    reads of the published version (``"version"``).
+    """
+    calls, read_version = mock.Mock(), api._published_version  # pylint: disable=protected-access
+    with mock.patch.object(manifest, "lock_course", wraps=manifest.lock_course) as lock, \
+            mock.patch.object(api, "_published_version", wraps=read_version) as version:
+        calls.attach_mock(lock, "lock")
+        calls.attach_mock(version, "version")
+        function(course_key)
+
+    return [name for name, _, _ in calls.mock_calls]
 
 
 class OfflineCapableBlock(XBlock):
@@ -190,6 +207,9 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert [call.kwargs.get("depth", 0) for call in get_course.call_args_list] == [None]
         version.assert_called_once_with(self.course_key)
         assert not result.published_again  # the version read with the course is the course index's
+
+    def test_the_published_version_is_read_under_the_course_lock(self):
+        assert locks_and_version_reads(api.generate_course, self.course_key) == ["lock", "version"]
 
     def test_a_first_pass_over_a_course_published_again_since_it_was_read_writes_nothing(self):
         publish = partial(BlockFactory.create, parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
@@ -622,17 +642,23 @@ class PruneCourseTest(OfflineContentTestCase):
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
-    def test_a_prune_reads_no_publish_time_and_computes_no_settings_hash(self):
+    def test_a_prune_reads_only_the_keys_of_the_leaves(self):
         BlockFactory.create(parent=self.vertical, category="offline_capable")
         published_on = SplitModuleStoreRuntime.get_published_on
+        spies = [
+            mock.patch.object(api, "_supports_offline_content"),
+            mock.patch.object(api, "_settings_hash"),
+            mock.patch.object(SplitModuleStoreRuntime, "get_published_on", autospec=True, side_effect=published_on),
+            *(mock.patch.object(CourseBlock, name, new_callable=mock.PropertyMock)
+              for name in ("language", "course_wide_css", "course_wide_js")),
+        ]
 
-        with mock.patch.object(api, "_settings_hash") as hashed, mock.patch.object(
-            SplitModuleStoreRuntime, "get_published_on", autospec=True, side_effect=published_on
-        ) as read_published_on:
-            api.prune_course(self.course_key)
+        with ExitStack() as stack:
+            reads = [stack.enter_context(spy) for spy in spies]
+            result = api.prune_course(self.course_key)
 
-        hashed.assert_not_called()
-        read_published_on.assert_not_called()
+        assert [read.call_count for read in reads] == [0] * len(spies)
+        assert result == PruneResult(self.course_key, enabled=True, mobile_available=True)
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_course_that_is_not_found_loses_everything(self):
@@ -671,6 +697,11 @@ class PruneCourseTest(OfflineContentTestCase):
         assert result == PruneResult(self.course_key, enabled=True, published_again=True)
         assert logs.records[-1].getMessage().endswith("since this pass read it; nothing removed, run the prune again.")
         assert len(self.rows()) == 4
+
+    def test_the_published_version_is_read_under_the_course_lock(self):
+        for enabled in (True, False):  # with the flag off, the version the prune compares is read before the lock
+            with self.subTest(enabled=enabled), override_waffle_flag(ENABLE_OFFLINE_CONTENT, enabled):
+                assert locks_and_version_reads(api.prune_course, self.course_key)[-2:] == ["lock", "version"]
 
     def test_a_disabled_course_published_since_this_prune_read_its_version_loses_nothing(self):
         publish = partial(BlockFactory.create, parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)

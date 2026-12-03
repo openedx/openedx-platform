@@ -62,22 +62,24 @@ class Command(BaseCommand):
         if options["start_after"] and not options["all"]:
             raise CommandError("--start-after goes with --all.")
 
-        failed = []
+        failed, first_failed = 0, []
         for course_key in self._course_keys(options):
             try:
                 self.stdout.write(f"{course_key}: {self._process(course_key, options['prune'])}")
             except Exception:  # pylint: disable=broad-exception-caught
                 log.exception("Offline content for %s: failed.", course_key)
                 self.stderr.write(f"{course_key}: failed")
-                failed.append(str(course_key))
+                failed += 1
+                if len(first_failed) < 10:  # the final error names the first ten
+                    first_failed.append(str(course_key))
             finally:
                 # The modulestore keeps every course it loads in the request cache, which no request ends here.
                 RequestCache.clear_all_namespaces()
 
         if failed:
-            keys = ", ".join(failed[:10]) + (", ..." if len(failed) > 10 else "")
+            keys = ", ".join(first_failed) + (", ..." if failed > len(first_failed) else "")
 
-            raise CommandError(f"Offline content failed for {len(failed)} course(s): {keys}")
+            raise CommandError(f"Offline content failed for {failed} course(s): {keys}")
 
     @staticmethod
     def _process(course_key: CourseKey, prune: bool) -> str:
@@ -87,10 +89,10 @@ class Command(BaseCommand):
         result = api.prune_course(course_key) if prune else api.generate_course(course_key)
 
         if result.published_again and prune:
-            return "published again since this prune read it, nothing removed, run the prune again"
+            return "published again since this prune read it; nothing removed, run the prune again"
 
         if result.published_again:
-            return "published again since this pass read it, left to the next pass"
+            return "published again since this pass read it; left to the next pass"
 
         reason = ""
         if not result.enabled:

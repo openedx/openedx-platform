@@ -164,10 +164,10 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
         with mock.patch.object(api, "generate_course", return_value=result):
             output = self.run_command("--course", str(self.course_key))
 
-        assert f"{self.course_key}: published again since this pass read it, left to the next pass" in output
+        assert f"{self.course_key}: published again since this pass read it; left to the next pass" in output
 
     def test_a_prune_says_to_run_it_again_when_the_course_was_published_meanwhile(self):
-        output = "published again since this prune read it, nothing removed, run the prune again"
+        output = "published again since this prune read it; nothing removed, run the prune again"
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
                 result = PruneResult(self.course_key, enabled=enabled, published_again=True)

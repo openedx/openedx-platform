@@ -52,6 +52,10 @@ class GenerationResult:
 class PruneResult:
     """
     What one prune of a course did.
+
+    ``published_again``: the course was published again since the prune read it, so nothing was removed; run the
+    prune again. ``mobile_available`` is None when the prune did not read the course (offline content disabled),
+    found none, or the course was published again.
     """
     course_key: CourseKey
     enabled: bool

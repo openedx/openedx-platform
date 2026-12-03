@@ -35,6 +35,6 @@ def enqueue_generation_on_publish(sender, course_key: CourseKey, **kwargs):  # p
 
     def enqueue():
         generate_for_course.delay(str(course_key))
-        log.info("Offline content for %s: published. Generation enqueued.", course_key)
+        log.info("Offline content for %s: published; generation enqueued.", course_key)
 
     transaction.on_commit(enqueue)
