@@ -122,11 +122,12 @@ class StructuredTagsAsideTestCase(ModuleStoreTestCase):
         """
         Checks that available_tags list is not empty
         """
+        usage_key = UsageKey.from_string("block-v1:myOrg+myCourse+myRun+type@bobs-type+block@usage-id")
         sids = ScopeIds(
             user_id="bob",
             block_type="bobs-type",
-            def_id="definition-id",
-            usage_id=UsageKey.from_string("block-v1:myOrg+myCourse+myRun+type@bobs-type+block@usage-id"),
+            def_id=usage_key,
+            usage_id=usage_key,
         )
         key_store = DictKeyValueStore()
         field_data = KvsFieldData(key_store)
