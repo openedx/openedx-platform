@@ -1,5 +1,5 @@
-Do Not Wait for Every Course Task During a Full Studio Reindex
-##############################################################
+Speed Up a Full Studio Reindex: Bounded In-Flight Tasks and Tag Prefetch
+########################################################################
 
 Status
 ******
@@ -182,6 +182,35 @@ that are not ``done`` until each is ``done`` or ``failed``.
 * Meilisearch keeps every queued payload until processed, so the number of
   unconfirmed tasks should still be capped.
 
+Tag prefetch: one bulk query per course
+=======================================
+
+``index_course()`` calls ``searchable_doc_tags()`` for every block, and that
+calls ``tagging_api.get_object_tags()``, which is one database query per block.
+Most blocks have no tags, so most of these queries return nothing. This is
+independent of how tasks are confirmed, so it combines with option A or B.
+
+Load the tags of the whole course with one query before building its documents
+(the comment in ``documents.py`` already suggests ``get_all_object_tags()``),
+and have ``index_course()`` look each block up in the result instead of
+querying.
+
+* The output must be identical to the per-block path. That includes a block
+  with no tags, which must still get the empty ``tags`` structure, because that
+  is how tags removed from a block are cleared in the index. It also includes
+  the order of the taxonomies and tags in each field.
+* Code touched: ``index_course()`` and ``searchable_doc_tags()``. The other
+  callers (library indexing in ``rebuild_index()`` and
+  ``upsert_content_object_tags_index_doc()``) keep the per-object query.
+* The prototype falls back to the per-block query for a block that the prefetch
+  does not cover, and counts how often this happens (``fallbacks``). It also has
+  a verification mode that compares each block's prefetched tags with the
+  per-block result and counts ``mismatches`` and ``order_diffs``.
+* Cost: one extra query per course, and the tag rows of one course held in
+  memory while its documents are built.
+* Measured: tags took 19 s instead of 2,715 s, and the full run took 2,574 s
+  instead of 5,273 s (see Context). This was measured on content without tags.
+
 Other options
 =============
 
@@ -199,18 +228,11 @@ Other options
 
 #. **Concurrent document building** (thread or process pool, or Celery fan-out
    with one writer). It reduces the 41% build share only, and adds ordering,
-   ``RequestCache`` and modulestore concerns. Worth revisiting after option A,
-   because building then becomes the dominant cost.
-
-#. **Per-course tag batching.** ``searchable_doc_tags()`` calls
-   ``tagging_api.get_object_tags()`` once per block, and tags are 51% of the
-   build time. A comment in ``documents.py`` already suggests
-   ``get_all_object_tags()``. Independent of this decision. A prototype
-   (see the last run in Context) cut the tag cost from 2,715 s to 19 s and the
-   total time from 5,273 s to 2,574 s on an instance with no tagged content. It
-   still has to be verified on courses that have tags, comparing the tags and
-   their order with the per-block path, and timed on a course with many tag
-   rows.
+   ``RequestCache`` and modulestore concerns. Worth revisiting after option A
+   and tag prefetch, because building is then 88% of the run. Profile it first.
+   ``_meili_access_id_from_context_key()`` runs ``SearchAccess.get_or_create()``
+   for every block, with the same result for every block in a course, which is
+   the same pattern as the tag lookups. This has not been measured.
 
 #. **``bulk_operations`` around ``get_course``.** ``get_course`` is about 2% of
    the time. Not worth the change.
@@ -234,16 +256,26 @@ Review effort              small                    larger
 Decision
 ********
 
-Implement option A first. ``rebuild_index()`` keeps at most N unconfirmed
-Meilisearch tasks. It waits for the oldest one when the window is full, checks
-that it succeeded, and only then creates the ``IncrementalIndexCompleted`` row.
-At the end it waits for the remaining tasks. The default for N is to be chosen
-with the maintainers, and it should be configurable. On the instance measured,
-a window of 20 was enough: the total wait was 61 s out of 5,273 s. Smaller
-values were not measured.
+Implement option A and the per-course tag prefetch. They are independent and
+can be separate commits.
+
+Option A: ``rebuild_index()`` keeps at most N unconfirmed Meilisearch tasks. It
+waits for the oldest one when the window is full, checks that it succeeded, and
+only then creates the ``IncrementalIndexCompleted`` row. At the end it waits for
+the remaining tasks. The default for N is to be chosen with the maintainers, and
+it should be configurable. On the instance measured, a window of 20 was enough:
+the total wait was 61 s out of 5,273 s. Smaller values were not measured.
+
+Tag prefetch: ``index_course()`` loads the tags of the course with one query and
+uses them for every block of that course. Before this is merged, it must be
+shown to produce the same ``tags`` field, in the same order, as the per-block
+path on courses that have tags, including blocks with no tags and blocks with
+several tags in nested taxonomies. The measurements so far do not show this,
+because no block on the instance had tags.
 
 Option B is a possible follow-up if failed tasks or crashes turn out to be
-common in practice. It does not conflict with option A.
+common in practice. It does not conflict with option A. Concurrent document
+building is not decided here.
 
 Consequences
 ************
@@ -251,6 +283,9 @@ Consequences
 * On the instance measured, the waiting (about 2.1 h of 3.6 h) disappears. A
   full run with a window of 20 took 88 min instead of 217 min (2.5 times
   faster), with every course confirmed before it is marked done.
+* With the tag prefetch as well, the same run took 2,574 s (43 min), which is
+  5.1 times faster than the original 217 min. Tag lookups drop from one query
+  per block to one query per course.
 * A failed task is reported up to N courses after the course that caused it.
   The error message must name the course.
 * After a crash, up to N courses are indexed again.
@@ -262,13 +297,11 @@ Consequences
   not exercised: no task failed in any run, so the behaviour on a failed task
   and on resume after a crash is covered by unit tests of the prototype only,
   not by a run on the instance.
-* After this change, tag lookups and document building become the main cost, so
-  tag batching and parallel building become worth doing. With tag prefetch on
-  top, document building is 88% of the remaining time (2,255 s of 2,565 s),
-  which makes it the next target.
-* The tag prefetch result was measured on an instance without any tagged
-  content, so it does not show correctness or timing when tags exist. Create
-  tags in a test course and compare the prefetch path with the per-block path
-  before relying on it.
+* After both changes, document building is 88% of the remaining time (2,255 s
+  of 2,565 s), so it is the next target.
+* The tag prefetch was measured on an instance without any tagged content, so
+  the measurements show its speed but not its correctness when tags exist. The
+  verification described in the Decision is required before merging. Timing a
+  course with many tag rows is also still open.
 * Library collection and container indexing in ``rebuild_index()`` can use the
   same window.
