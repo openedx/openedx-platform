@@ -104,6 +104,32 @@ class LogoutTests(TestCase):
         }
         assert_dict_contains_subset(self, expected, response.context_data)
 
+    @ddt.data(
+        ('https://www.example.com/logout/', 'https://www.example.com/logout/'),
+        # Not registered: a truncation of the registered URI that names a different host.
+        ('https://www.example.co', '/'),
+    )
+    @ddt.unpack
+    def test_logout_redirect_to_oauth_client(self, redirect_url, expected_target):
+        """ Only an exact match of one of the client's registered redirect URIs is a valid target. """
+        client = self._create_oauth_client()
+        response = self.client.get(
+            reverse('logout'),
+            {'redirect_url': redirect_url, 'client_id': client.client_id},
+            secure=True,
+        )
+        assert response.context_data['target'] == expected_target
+
+    def test_logout_redirect_unknown_oauth_client(self):
+        """ An unknown client_id falls back to the default target. """
+        response = self.client.get(
+            reverse('logout'),
+            {'redirect_url': 'https://www.example.com/logout/', 'client_id': 'no-such-client'},
+            secure=True,
+        )
+        assert response.status_code == 200
+        assert response.context_data['target'] == '/'
+
     def test_client_logout(self):
         """ Verify the context includes a list of the logout URIs of the authenticated OpenID Connect clients.
 
