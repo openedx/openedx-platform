@@ -258,6 +258,10 @@ default-groups = [] # explicit, not omitted -- uv's own default-groups fallback 
 # tested at once, list them here as one set, e.g. [[{ group = "django52" }, { group = "django60" }]],
 # otherwise uv refuses to resolve both into one lock.
 conflicts = []
+# TEMP: Kyle's XBlock fork (see [tool.uv.sources] below) has no git tags, so setuptools-scm
+# would build it as version 0.0. Give the build a version explicitly. Remove together
+# with the xblock source once https://github.com/openedx/XBlock/pull/809 is released.
+extra-build-variables = { xblock = { SETUPTOOLS_SCM_PRETEND_VERSION = "6.3.5" } }
 
 #  DO NOT EDIT constraint-dependencies DIRECTLY.
 #  This list is managed by `edx_lint write_uv_constraints` and will be
@@ -290,6 +294,12 @@ constraint-dependencies = [
     "pytest<9.2.0",
     "lti-consumer-xblock==11.5.1",
 ]
+
+[tool.uv.sources]
+# TEMP: test against the unreleased XBlock change that mandates OpaqueKey scope IDs
+# (https://github.com/openedx/XBlock/pull/809). Remove once it is released to PyPI.
+xblock = { git = "https://github.com/kdmccormick/XBlock.git", branch = "kdmccormick/scope-id-types" }
+
 [tool.edx_lint]
 uv_constraints = [
     # Date: 2025-10-07

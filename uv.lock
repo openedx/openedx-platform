@@ -4972,7 +4972,7 @@ requires-dist = [
     { name = "web-fragments" },
     { name = "webob" },
     { name = "wrapt" },
-    { name = "xblock", extras = ["django"] },
+    { name = "xblock", extras = ["django"], git = "https://github.com/kdmccormick/XBlock.git?branch=kdmccormick%2Fscope-id-types" },
     { name = "xss-utils" },
 ]
 
@@ -8120,7 +8120,7 @@ wheels = [
 [[package]]
 name = "xblock"
 version = "6.3.5"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/kdmccormick/XBlock.git?branch=kdmccormick%2Fscope-id-types#ad65b7255ab68b3f274c048ea8a79a91a129aea3" }
 dependencies = [
     { name = "edx-opaque-keys" },
     { name = "fs" },
@@ -8132,10 +8132,6 @@ dependencies = [
     { name = "pyyaml" },
     { name = "simplejson" },
     { name = "webob" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/5b/c2/26b295d703beeb34e1b051d5842699ef80814163faa96d0f1875464092e5/xblock-6.3.5.tar.gz", hash = "sha256:e2ca8389b4d7ca414bfb1bceb3888e7d78d7223acb684d369c1e76455c64874f", size = 1228312, upload-time = "2026-11-02T19:02:15.24Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/ff/76a4984d5632f0e270caca666d4868dff88c4d5e1dd96fc471540afe1f61/xblock-6.3.5-py3-none-any.whl", hash = "sha256:d57d6b162645fa5574deb3d3111914d01aaeddea78aface97e621183349d3f2f", size = 160955, upload-time = "2026-11-02T19:02:13.712Z" },
 ]
 
 [package.optional-dependencies]
