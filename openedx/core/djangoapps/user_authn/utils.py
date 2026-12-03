@@ -52,8 +52,10 @@ def is_safe_login_or_logout_redirect(redirect_to, request_host, dot_client_id, r
 
     # Allow OAuth2 clients to redirect back to their site after logout.
     if dot_client_id:
-        application = Application.objects.get(client_id=dot_client_id)
-        if redirect_to in application.redirect_uris:
+        application = Application.objects.filter(client_id=dot_client_id).first()
+        # redirect_uris is a single space-separated string, so it has to be split
+        # before testing membership: only an exact match of a registered URI counts.
+        if application and redirect_to in application.redirect_uris.split():
             login_redirect_whitelist.add(urlparse(redirect_to).netloc)
 
     url_has_allowed_host_and_scheme = http.url_has_allowed_host_and_scheme(
