@@ -18,6 +18,7 @@ from django.urls import reverse
 from opaque_keys.edx.keys import CourseKey
 from web_fragments.fragment import Fragment
 from xblock.field_data import DictFieldData
+from xblock.fields import ScopeIds
 from xblock_discussion import DiscussionXBlock
 
 from common.djangoapps.student.tests.factories import CourseEnrollmentFactory, UserFactory
@@ -52,8 +53,8 @@ class TestDiscussionXBlock(XModuleRenderingTestBase):
         self.data = DictFieldData({
             'discussion_id': self.discussion_id
         })
-        scope_ids = mock.Mock()
-        scope_ids.usage_id.context_key = self.course_id
+        usage_key = self.course_id.make_usage_key('discussion', 'test_discussion')
+        scope_ids = ScopeIds(None, 'discussion', usage_key, usage_key)
         self.block = DiscussionXBlock(
             self.runtime,
             field_data=self.data,

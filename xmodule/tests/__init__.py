@@ -126,7 +126,7 @@ def get_test_system(
     descriptor_system = get_test_descriptor_system(id_reader=id_manager, id_generator=id_manager)
 
     if not user:
-        user = Mock(name='get_test_system.user', is_staff=False)
+        user = Mock(name='get_test_system.user', is_staff=False, id=1)
     if not user_location:
         user_location = Mock(name='get_test_system.user_location')
     user_service = StubUserService(
@@ -185,7 +185,7 @@ def prepare_block_runtime(
     """
 
     if not user:
-        user = Mock(name='get_test_system.user', is_staff=False)
+        user = Mock(name='get_test_system.user', is_staff=False, id=1)
     if not user_location:
         user_location = Mock(name='get_test_system.user_location')
     user_service = StubUserService(
