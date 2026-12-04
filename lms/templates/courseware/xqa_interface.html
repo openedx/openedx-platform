@@ -31,6 +31,12 @@ function setup_debug(element_id, edit_link, staff_context){
         }
     );
 
+    // The submission history is shown a page at a time: load its other pages into the same dialog.
+    $("#" + element_id + "_history_text").on('click', 'a.submission-history-page', function (event) {
+        event.preventDefault();
+        $("#" + element_id + "_history_text").load($(this).attr('href'));
+    });
+
     DialogTabControls.setKeydownListener($(debugModalSelector), leanOverlaySelector);
     DialogTabControls.setKeydownListener($(historyModalSelector), leanOverlaySelector);
     DialogTabControls.setKeydownListener($(xqaModalSelector), leanOverlaySelector);

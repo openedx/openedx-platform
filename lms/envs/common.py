@@ -822,16 +822,16 @@ GRADEBOOK_FREEZE_DAYS = 30
 
 # .. setting_name: SUBMISSION_HISTORY_MAX_ENTRIES
 # .. setting_default: 20
-# .. setting_description: The most entries the staff "Submission history" view shows for a learner and problem,
-#   most recent first. See also SUBMISSION_HISTORY_MAX_STATE_SIZE.
+# .. setting_description: The most entries the staff "Submission history" view shows on one page for a learner and
+#   problem, most recent first. See also SUBMISSION_HISTORY_MAX_STATE_SIZE.
 SUBMISSION_HISTORY_MAX_ENTRIES = 20
 
 # .. setting_name: SUBMISSION_HISTORY_MAX_STATE_SIZE
 # .. setting_default: 10000000
 # .. setting_description: The most problem state, in characters, that the staff "Submission history" view loads
-#   across the entries it shows. Each entry holds the learner's whole state for the problem, and rendering it takes
+#   across the entries of one page. Each entry holds the learner's whole state for the problem, and rendering it takes
 #   several times its size in memory, so a long history of a large state could otherwise run a web worker out of
-#   memory. The most recent entry is always shown, even if its state alone is larger.
+#   memory. A page always shows at least one entry, even if its state alone is larger.
 SUBMISSION_HISTORY_MAX_STATE_SIZE = 10_000_000
 
 RETRY_CALENDAR_SYNC_EMAIL_MAX_ATTEMPTS = 5

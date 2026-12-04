@@ -186,7 +186,7 @@ class XBlockUserStateClient():  # noqa: UP039
         """
         raise NotImplementedError()
 
-    def get_history(self, username, block_key, scope=Scope.user_state, limit=None):
+    def get_history(self, username, block_key, scope=Scope.user_state):
         """
         Retrieve history of state changes for a given block for a given
         student.  We don't guarantee that history for many blocks will be fast.
@@ -197,7 +197,6 @@ class XBlockUserStateClient():  # noqa: UP039
             username: The name of the user whose history should be retrieved.
             block_key: The key identifying which xblock history to retrieve.
             scope (Scope): The scope to load data from.
-            limit (int): If set, retrieve at most this many of the most recent entries.
 
         Yields:
             XBlockUserState entries for each modification to the specified XBlock, from latest
@@ -530,7 +529,7 @@ class DjangoXBlockUserStateClient(XBlockUserStateClient):
         # Event for the entire delete_many call.
         finish_time = time()  # pylint: disable=unused-variable  # noqa: F841
 
-    def get_history(self, username, block_key, scope=Scope.user_state, limit=None):
+    def get_history(self, username, block_key, scope=Scope.user_state):
         """
         Retrieve history of state changes for a given block for a given
         student.  We don't guarantee that history for many blocks will be fast.
@@ -541,7 +540,6 @@ class DjangoXBlockUserStateClient(XBlockUserStateClient):
             username: The name of the user whose history should be retrieved.
             block_key: The key identifying which xblock history to retrieve.
             scope (Scope): The scope to load data from.
-            limit (int): If set, retrieve at most this many of the most recent entries.
 
         Yields:
             XBlockUserState entries for each modification to the specified XBlock, from latest
@@ -558,7 +556,7 @@ class DjangoXBlockUserStateClient(XBlockUserStateClient):
         if len(student_modules) == 0:
             raise self.DoesNotExist()
 
-        history_entries = BaseStudentModuleHistory.get_history(student_modules, limit=limit)
+        history_entries = BaseStudentModuleHistory.get_history(student_modules)
 
         # If no history records exist, raise an error
         if not history_entries:

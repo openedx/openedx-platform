@@ -662,7 +662,7 @@ class DictUserStateClient(XBlockUserStateClient):
                 else:
                     self._add_state(username, key, scope, state)
 
-    def get_history(self, username, block_key, scope=Scope.user_state, limit=None):
+    def get_history(self, username, block_key, scope=Scope.user_state):
         """
         Retrieve history of state changes for a given block for a given
         student.  We don't guarantee that history for many blocks will be fast.
@@ -673,7 +673,6 @@ class DictUserStateClient(XBlockUserStateClient):
             username: The name of the user whose history should be retrieved.
             block_key (UsageKey): The UsageKey identifying which xblock history to retrieve.
             scope (Scope): The scope to load data from.
-            limit (int): If set, retrieve at most this many of the most recent entries.
 
         Yields:
             UserStateHistory entries for each modification to the specified XBlock, from latest
@@ -682,7 +681,7 @@ class DictUserStateClient(XBlockUserStateClient):
         if (username, block_key, scope) not in self._history:
             raise self.DoesNotExist(username, block_key, scope)
 
-        yield from self._history[(username, block_key, scope)][:limit]
+        yield from self._history[(username, block_key, scope)]
 
     def iter_all_for_block(self, block_key, scope=Scope.user_state):
         """
@@ -786,13 +785,6 @@ class TestDjangoUserStateClient(UserStateClientTestBase, ModuleStoreTestCase):
                 stack.enter_context(context)
             list(self.get_history(user=0, block=0))
         return sum(len(context) for context in contexts)
-
-    def test_history_limit(self):
-        self._submit_states({'a': 0}, {'a': 1}, {'a': 2}, {'a': 3})
-
-        history = self.client.get_history(username=self._user(0), block_key=self._block(0), limit=2)
-
-        assert [entry.state for entry in history] == [{'a': 3}, {'a': 2}]
 
     def test_history_queries_do_not_grow_with_entries(self):
         self._submit_states({'a': 0})

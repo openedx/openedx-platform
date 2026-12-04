@@ -10,6 +10,7 @@ import json
 from unittest import skipUnless
 
 import ddt
+import pytest
 from django.conf import settings
 from django.db import connections
 from django.test import TestCase
@@ -123,3 +124,47 @@ class TestStudentModuleHistoryBackends(TestCase):
             ENABLE_READING_FROM_MULTIPLE_HISTORY_TABLES=multiple_tables,
         ):
             assert BaseStudentModuleHistory.get_history_count(StudentModule.objects.all()) == expected_count
+
+    @override_settings(ENABLE_CSMH_EXTENDED=True, ENABLE_READING_FROM_MULTIPLE_HISTORY_TABLES=True)
+    def test_get_history_before(self):
+        student_module = StudentModule.objects.all()
+        history = BaseStudentModuleHistory.get_history(student_module)
+
+        def states_before(entry):
+            return [
+                json.loads(older_entry.state)
+                for older_entry in BaseStudentModuleHistory.get_history(student_module, before=entry.cursor)
+            ]
+
+        # Older entries of the extended table come first, then those of the older table.
+        assert states_before(history[1]) == [
+            {'type': 'csmhe', 'order': 1},
+            {'type': 'csmh', 'order': 3},
+            {'type': 'csmh', 'order': 2},
+            {'type': 'csmh', 'order': 1},
+        ]
+        assert states_before(history[3]) == [{'type': 'csmh', 'order': 2}, {'type': 'csmh', 'order': 1}]
+        assert not states_before(history[5])
+        assert BaseStudentModuleHistory.get_history_count(student_module, before=history[1].cursor) == 4
+
+    @ddt.data('nonsense', 'studentmodulehistoryextended-nonsense', '')
+    def test_get_history_invalid_cursor(self, before):
+        with pytest.raises(ValueError, match='Invalid history cursor'):
+            BaseStudentModuleHistory.get_history(StudentModule.objects.all(), before=before)
+
+    def test_get_history_cursor_of_unknown_table(self):
+        assert not BaseStudentModuleHistory.get_history(StudentModule.objects.all(), before='unknown-1')
+
+    @override_settings(ENABLE_CSMH_EXTENDED=True, ENABLE_READING_FROM_MULTIPLE_HISTORY_TABLES=True)
+    def test_load_states(self):
+        history = BaseStudentModuleHistory.get_history(StudentModule.objects.all(), include_state=False)
+
+        BaseStudentModuleHistory.load_states(history)
+
+        with self.assertNumQueries(0, using='default'), self.assertNumQueries(0, using='student_module_history'):
+            states = [json.loads(entry.state) for entry in history]
+        assert states == [
+            {'type': table, 'order': order}
+            for table in ('csmhe', 'csmh')
+            for order in (3, 2, 1)
+        ]
