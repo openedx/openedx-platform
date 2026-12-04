@@ -5,6 +5,7 @@ Specific overrides to the base prod settings to make development easier.
 
 
 # Silence noisy logs
+import importlib.util
 import logging
 from os.path import abspath, dirname, join
 from urllib.parse import urlparse
@@ -467,7 +468,9 @@ SYSTEM_WIDE_ROLE_CLASSES.append(
     'system_wide_roles.SystemWideRoleAssignment',
 )
 
-if ENABLE_ENTERPRISE_INTEGRATION:
+# edx-enterprise is an optional plugin. Listing its role model when it is not
+# installed would break the creation of JWTs.
+if ENABLE_ENTERPRISE_INTEGRATION and importlib.util.find_spec('enterprise'):
     SYSTEM_WIDE_ROLE_CLASSES.append(
         'enterprise.SystemWideEnterpriseUserRoleAssignment',
     )

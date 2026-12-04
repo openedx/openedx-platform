@@ -55,13 +55,13 @@ dependencies = [
     "edx-codejail>=4.0.0", # Codejail 4 brings important safety improvements (no unsafe mode by default)
     "edx-django-utils>=5.14.1", # edx-django-utils 5.14.1 adds FrontendMonitoringMiddleware; Utilities for cache, monitoring, and plugins
     "edx-drf-extensions",
-    "edx-enterprise",
     "edx-event-bus-kafka>=5.6.0", # edx-event-bus-kafka 5.6.0 adds support for putting client ids on event producers/consumers; Kafka implementation of event bus
     "edx-event-bus-redis",
     "edx-milestones",
     "edx-opaque-keys>=5.0.0", # edx-opaque-keys 5 provides ccx_keys, which used to come from edx-ccx-keys
     "edx-organizations",
     "edx-proctoring>=2.0.1",
+    "edx-rbac", # Role-based access control; used to put system-wide roles into JWTs
     "edx-rest-api-client",
     "edx-search",
     "edx-submissions",
@@ -168,7 +168,6 @@ bundled = [
     "xblock-drag-and-drop-v2", # Drag and Drop XBlock
     "xblock-google-drive", # XBlock for google docs and calendar
     "xblocks-core", # Package having multiple core XBlocks, https://github.com/openedx/xblocks-core?tab=readme-ov-file#xblocks-being-moved-here
-    "enterprise-integrated-channels", # Integrated Channels to transmit content metadata and learner data.
 ]
 testing = [
     {include-group = "coverage"},
@@ -284,7 +283,6 @@ constraint-dependencies = [
     "sphinx-autoapi<3.6.1",
     "setuptools<82",
     "astroid==4.0.4",
-    "edx-enterprise==9.2.2",
     "djangorestframework<3.18",
     "openedx-forum<0.6.0",
     "pytest<9.2.0",
@@ -396,11 +394,6 @@ uv_constraints = [
     # version of astroid.
     # https://github.com/openedx/openedx-platform/issues/38066
     "astroid==4.0.4",
-    # Date: 2019-08-16
-    # The team that owns this package will manually bump this package rather than
-    # having it pulled in automatically. This is to allow them to better control its
-    # deployment and to do it in a process that works better for them.
-    "edx-enterprise==9.2.2",
     # Date: 2026-08-31
     # DRF 3.18.0 changes many=True validation errors from a list to a dict keyed by
     # item index, which breaks the error response shape of several write endpoints.

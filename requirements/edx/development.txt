@@ -21,10 +21,6 @@ amqp==5.4.2
     # via kombu
 analytics-python==1.4.post1
     # via openedx-platform
-aniso8601==10.0.1
-    # via
-    #   edx-tincan-py35
-    #   tincan
 annotated-types==0.8.0
     # via pydantic
 anyio==4.16.0
@@ -36,8 +32,6 @@ asgiref==3.13.0
     #   django
     #   django-cors-headers
     #   django-countries
-asn1crypto==1.5.1
-    # via snowflake-connector-python
 astroid==4.0.4
     # via
     #   pylint
@@ -62,8 +56,6 @@ babel==2.18.0
     #   sphinx
 backoff==1.10.0
     # via analytics-python
-bcrypt==5.0.0
-    # via paramiko
 beautifulsoup4==4.15.0
     # via
     #   openedx-forum
@@ -74,7 +66,6 @@ billiard==4.3.2
     # via celery
 bleach==6.4.0
     # via
-    #   edx-enterprise
     #   lti-consumer-xblock
     #   openedx-django-wiki
     #   ora2
@@ -86,13 +77,11 @@ boto3==1.44.10
     #   fs-s3fs
     #   openedx-platform
     #   ora2
-    #   snowflake-connector-python
 botocore==1.44.10
     # via
     #   boto3
     #   openedx-platform
     #   s3transfer
-    #   snowflake-connector-python
 bracex==3.2.4
     # via wcmatch
 bridgekeeper==0.9
@@ -112,8 +101,6 @@ celery==5.7.0
     #   django-celery-results
     #   django-user-tasks
     #   edx-celeryutils
-    #   edx-enterprise
-    #   enterprise-integrated-channels
     #   event-tracking
     #   openedx-core
     #   openedx-events
@@ -124,8 +111,6 @@ certifi==2026.11.20
     #   httpcore
     #   httpx
     #   requests
-    #   signxml
-    #   snowflake-connector-python
 cffi==2.1.1
     # via
     #   cryptography
@@ -137,9 +122,7 @@ chardet==7.7.0
     #   encutils
     #   pysrt
 charset-normalizer==3.5.3
-    # via
-    #   requests
-    #   snowflake-connector-python
+    # via requests
 chem==2.0.2
     # via
     #   openedx-platform
@@ -165,7 +148,6 @@ click-repl==0.4.1
     # via celery
 code-annotations==3.1.0
     # via
-    #   edx-enterprise
     #   edx-lint
     #   edx-toggles
 codejail-includes==3.0.1
@@ -181,19 +163,11 @@ coverage==7.17.5
 crowdsourcehinter-xblock==1.0.2
 cryptography==50.0.2
     # via
-    #   django-fernet-fields-v2
-    #   edx-enterprise
-    #   enterprise-integrated-channels
     #   firebase-admin
     #   google-auth
     #   jwcrypto
     #   openedx-platform
-    #   paramiko
-    #   pgpy
     #   pyjwt
-    #   pyopenssl
-    #   signxml
-    #   snowflake-connector-python
     #   social-auth-core
 cssselect==1.6.0
     # via pyquery
@@ -204,7 +178,6 @@ deepmerge==4.0.0
     # via sphinxcontrib-openapi
 defusedxml==0.7.1
     # via
-    #   djangorestframework-xml
     #   openedx-platform
     #   ora2
     #   python3-openid
@@ -226,13 +199,11 @@ django==5.2.20
     #   django-cors-headers
     #   django-crum
     #   django-debug-toolbar
-    #   django-fernet-fields-v2
     #   django-filter
     #   django-ipware
     #   django-js-asset
     #   django-method-override
     #   django-model-utils
-    #   django-multi-email-field
     #   django-mysql
     #   django-oauth-toolkit
     #   django-push-notifications
@@ -261,7 +232,6 @@ django==5.2.20
     #   edx-django-sites-extensions
     #   edx-django-utils
     #   edx-drf-extensions
-    #   edx-enterprise
     #   edx-event-bus-kafka
     #   edx-event-bus-redis
     #   edx-i18n-tools
@@ -275,7 +245,6 @@ django==5.2.20
     #   edx-when
     #   edxval
     #   enmerkar-underscore
-    #   enterprise-integrated-channels
     #   event-tracking
     #   help-tokens
     #   jsonfield
@@ -298,28 +267,21 @@ django-appconf==1.2.0
     # via django-statici18n
 django-autocomplete-light==5.0.0
     # via openedx-platform
-django-cache-memoize==0.2.1
-    # via edx-enterprise
 django-celery-results==2.6.0
     # via openedx-platform
 django-classy-tags==4.1.0
     # via django-sekizai
 django-config-models==3.1.0
     # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
     #   lti-consumer-xblock
     #   openedx-platform
 django-cors-headers==4.9.0
     # via openedx-platform
 django-countries==9.1.0
-    # via
-    #   edx-enterprise
-    #   openedx-platform
+    # via openedx-platform
 django-crum==0.7.9
     # via
     #   edx-django-utils
-    #   edx-enterprise
     #   edx-proctoring
     #   edx-rbac
     #   edx-toggles
@@ -327,18 +289,12 @@ django-crum==0.7.9
     #   openedx-platform
     #   super-csv
 django-debug-toolbar==5.2.0
-django-fernet-fields-v2==0.9
-    # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
 django-filter==26.2
     # via
-    #   edx-enterprise
     #   lti-consumer-xblock
     #   openedx-platform
 django-ipware==8.0.0
     # via
-    #   edx-enterprise
     #   edx-proctoring
     #   openedx-platform
 django-js-asset==5.0.0
@@ -351,7 +307,6 @@ django-model-utils==5.0.0
     #   edx-bulk-grades
     #   edx-celeryutils
     #   edx-completion
-    #   edx-enterprise
     #   edx-milestones
     #   edx-organizations
     #   edx-proctoring
@@ -359,7 +314,6 @@ django-model-utils==5.0.0
     #   edx-submissions
     #   edx-when
     #   edxval
-    #   enterprise-integrated-channels
     #   openedx-platform
     #   ora2
     #   super-csv
@@ -367,19 +321,10 @@ django-mptt==0.22.0
     # via
     #   openedx-django-wiki
     #   openedx-platform
-django-multi-email-field==0.8.0
-    # via edx-enterprise
 django-mysql==4.19.0
     # via openedx-platform
 django-oauth-toolkit==1.7.1
-    # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
-    #   openedx-platform
-django-object-actions==5.1.2
-    # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
+    # via openedx-platform
 django-pipeline==4.1.0
     # via openedx-platform
 django-push-notifications==3.3.0
@@ -393,10 +338,8 @@ django-sekizai==4.1.0
 django-ses==4.9.1
 django-simple-history==3.13.0
     # via
-    #   edx-enterprise
     #   edx-organizations
     #   edx-proctoring
-    #   enterprise-integrated-channels
     #   openedx-core
     #   openedx-platform
     #   ora2
@@ -420,7 +363,6 @@ django-waffle==5.0.0
     # via
     #   edx-django-utils
     #   edx-drf-extensions
-    #   edx-enterprise
     #   edx-proctoring
     #   edx-toggles
     #   openedx-authz
@@ -439,7 +381,6 @@ djangorestframework==3.17.2
     #   edx-api-doc-tools
     #   edx-completion
     #   edx-drf-extensions
-    #   edx-enterprise
     #   edx-organizations
     #   edx-proctoring
     #   edx-submissions
@@ -450,8 +391,6 @@ djangorestframework==3.17.2
     #   ora2
     #   super-csv
 djangorestframework-stubs==3.16.9
-djangorestframework-xml==2.0.0
-    # via edx-enterprise
 dnspython==2.9.2
     # via pymongo
 docutils==0.22.4 ; python_full_version < '3.13'
@@ -513,13 +452,11 @@ edx-django-utils==8.2.1
     #   edx-ace
     #   edx-auth-backends
     #   edx-drf-extensions
-    #   edx-enterprise
     #   edx-event-bus-kafka
     #   edx-event-bus-redis
     #   edx-rest-api-client
     #   edx-toggles
     #   edx-when
-    #   enterprise-integrated-channels
     #   event-tracking
     #   openedx-authz
     #   openedx-events
@@ -530,18 +467,14 @@ edx-django-utils==8.2.1
 edx-drf-extensions==10.11.0
     # via
     #   edx-completion
-    #   edx-enterprise
     #   edx-organizations
     #   edx-proctoring
     #   edx-rbac
     #   edx-when
     #   edxval
-    #   enterprise-integrated-channels
     #   openedx-authz
     #   openedx-core
     #   openedx-platform
-edx-enterprise==9.2.2
-    # via openedx-platform
 edx-event-bus-kafka==6.2.0
     # via openedx-platform
 edx-event-bus-redis==1.1.2
@@ -557,12 +490,10 @@ edx-opaque-keys==5.0.0
     #   edx-ccx-keys
     #   edx-completion
     #   edx-drf-extensions
-    #   edx-enterprise
     #   edx-milestones
     #   edx-organizations
     #   edx-proctoring
     #   edx-when
-    #   enterprise-integrated-channels
     #   lti-consumer-xblock
     #   openedx-authz
     #   openedx-events
@@ -579,14 +510,10 @@ edx-organizations==9.1.0
 edx-proctoring==6.4.0
     # via openedx-platform
 edx-rbac==3.1.0
-    # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
+    # via openedx-platform
 edx-rest-api-client==7.1.2
     # via
-    #   edx-enterprise
     #   edx-proctoring
-    #   enterprise-integrated-channels
     #   openedx-platform
 edx-search==5.1.0
     # via
@@ -598,13 +525,10 @@ edx-submissions==4.1.2
     #   openedx-platform
     #   ora2
     #   xblocks-core
-edx-tincan-py35==2.0.0
-    # via enterprise-integrated-channels
 edx-toggles==6.1.2
     # via
     #   edx-auth-backends
     #   edx-completion
-    #   edx-enterprise
     #   edx-event-bus-kafka
     #   edx-event-bus-redis
     #   edx-search
@@ -629,7 +553,6 @@ encutils==1.0.0
     # via cssutils
 enmerkar-underscore==2.4.2
     # via openedx-platform
-enterprise-integrated-channels==0.4.0
 event-tracking==4.1.5
     # via
     #   edx-completion
@@ -646,7 +569,6 @@ fastavro==1.13.1
 filelock==4.3.1
     # via
     #   python-discovery
-    #   snowflake-connector-python
     #   tox
     #   virtualenv
 firebase-admin==7.8.0
@@ -744,7 +666,6 @@ idna==3.20
     #   httpx
     #   optimizely-sdk
     #   requests
-    #   snowflake-connector-python
     #   yarl
 imagesize==2.0.1
     # via sphinx
@@ -759,8 +680,6 @@ inflection==0.5.1
     #   drf-yasg
 iniconfig==2.3.1
     # via pytest
-invoke==3.0.3
-    # via paramiko
 ipaddress==1.0.23
     # via openedx-platform
 isodate==0.7.2
@@ -778,15 +697,11 @@ jmespath==1.1.0
     # via
     #   boto3
     #   botocore
-jsondiff==2.2.1
-    # via edx-enterprise
 jsonfield==3.2.0
     # via
     #   edx-celeryutils
-    #   edx-enterprise
     #   edx-proctoring
     #   edx-submissions
-    #   enterprise-integrated-channels
     #   lti-consumer-xblock
     #   openedx-platform
     #   ora2
@@ -824,7 +739,6 @@ lti-consumer-xblock==11.5.1
     # via openedx-platform
 lxml==5.3.2
     # via
-    #   edx-enterprise
     #   edx-i18n-tools
     #   edxval
     #   lti-consumer-xblock
@@ -835,7 +749,6 @@ lxml==5.3.2
     #   ora2
     #   pyquery
     #   python3-saml
-    #   signxml
     #   xblock
     #   xblocks-core
     #   xmlsec
@@ -859,7 +772,6 @@ markdown-it-py==4.3.0
 markupsafe==3.0.4
     # via
     #   chem
-    #   edx-enterprise
     #   jinja2
     #   mako
     #   openedx-calc
@@ -927,8 +839,6 @@ olxcleaner==0.3.0
     # via openedx-platform
 openedx-atlas==0.7.2
     # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
     #   openedx-authz
     #   openedx-forum
     #   openedx-platform
@@ -948,7 +858,6 @@ openedx-django-wiki==3.1.3
     # via openedx-platform
 openedx-events==11.3.0
     # via
-    #   edx-enterprise
     #   edx-event-bus-kafka
     #   edx-event-bus-redis
     #   edx-submissions
@@ -960,7 +869,6 @@ openedx-events==11.3.0
     #   ora2
 openedx-filters==3.16.0
     # via
-    #   edx-enterprise
     #   lti-consumer-xblock
     #   openedx-authz
     #   openedx-platform
@@ -976,7 +884,6 @@ packaging==26.4
     #   drf-yasg
     #   pyproject-api
     #   pytest
-    #   snowflake-connector-python
     #   sphinx
     #   tox
     #   tox-uv-bare
@@ -985,8 +892,6 @@ packaging==26.4
 pact-python==4.2.0
 pact-python-ffi==0.5.13.0
     # via pact-python
-paramiko==5.1.0
-    # via edx-enterprise
 path==16.11.0
     # via
     #   edx-i18n-tools
@@ -995,27 +900,22 @@ path==16.11.0
     #   xblocks-core
 path-py==12.5.0
     # via
-    #   edx-enterprise
     #   ora2
     #   staff-graded-xblock
 pathspec==1.1.1
     # via mypy
-pgpy==0.6.0
-    # via edx-enterprise
 picobox==4.0.0
     # via sphinxcontrib-openapi
 piexif==1.1.3
     # via openedx-platform
 pillow==13.0.0
     # via
-    #   edx-enterprise
     #   edx-organizations
     #   edxval
     #   openedx-platform
 platformdirs==4.14.8
     # via
     #   pylint
-    #   snowflake-connector-python
     #   tox
     #   virtualenv
 pluggy==1.7.0
@@ -1052,9 +952,7 @@ psycopg2-binary==2.9.13
     # via openedx-platform
 py==1.11.0
 pyasn1==0.6.5
-    # via
-    #   pgpy
-    #   pyasn1-modules
+    # via pyasn1-modules
 pyasn1-modules==0.4.2
     # via google-auth
 pycasbin==2.8.0
@@ -1096,7 +994,6 @@ pyjwt==2.15.1
     #   lti-consumer-xblock
     #   openedx-platform
     #   pylti1p3
-    #   snowflake-connector-python
     #   social-auth-core
 pylatexenc==2.11
     # via olxcleaner
@@ -1128,13 +1025,9 @@ pymongo==4.20.1
     #   openedx-forum
     #   openedx-platform
 pynacl==1.6.2
-    # via
-    #   edx-django-utils
-    #   paramiko
+    # via edx-django-utils
 pynliner==0.8.0
     # via openedx-platform
-pyopenssl==26.4.0
-    # via snowflake-connector-python
 pyparsing==3.3.3
     # via
     #   chem
@@ -1175,7 +1068,6 @@ python-dateutil==2.9.0.post0
     #   botocore
     #   celery
     #   edx-ace
-    #   edx-enterprise
     #   edx-proctoring
     #   freezegun
     #   icalendar
@@ -1198,24 +1090,17 @@ python3-openid==3.2.0
     #   openedx-platform
     #   social-auth-core
 python3-saml==1.16.0
-    # via
-    #   edx-enterprise
-    #   openedx-platform
+    # via openedx-platform
 pytz==2026.6
     # via
     #   drf-yasg
     #   edx-completion
-    #   edx-enterprise
     #   edx-proctoring
     #   edx-submissions
-    #   edx-tincan-py35
-    #   enterprise-integrated-channels
     #   event-tracking
     #   olxcleaner
     #   openedx-platform
     #   ora2
-    #   snowflake-connector-python
-    #   tincan
     #   xblock
     #   xblocks-core
 pyuca==1.2
@@ -1228,7 +1113,6 @@ pyyaml==6.0.4
     #   drf-yasg
     #   edx-django-release-util
     #   edx-i18n-tools
-    #   jsondiff
     #   openedx-platform
     #   responses
     #   sphinx-autoapi
@@ -1257,9 +1141,7 @@ requests==2.34.2
     #   django-oauth-toolkit
     #   edx-bulk-grades
     #   edx-drf-extensions
-    #   edx-enterprise
     #   edx-rest-api-client
-    #   enterprise-integrated-channels
     #   geoip2
     #   google-api-core
     #   google-cloud-storage
@@ -1274,7 +1156,6 @@ requests==2.34.2
     #   responses
     #   sailthru-client
     #   slumber
-    #   snowflake-connector-python
     #   social-auth-core
     #   sphinx
     #   xblock-google-drive
@@ -1295,7 +1176,6 @@ rpds-py==2026.9.1
 ruff==0.17.6
 rules==3.5
     # via
-    #   edx-enterprise
     #   edx-proctoring
     #   openedx-core
     #   openedx-platform
@@ -1320,8 +1200,6 @@ shapely==2.2.0
     # via
     #   openedx-platform
     #   xblocks-core
-signxml==5.3.1
-    # via enterprise-integrated-channels
 simpleeval==1.0.8
     # via pycasbin
 simplejson==4.3.0
@@ -1354,19 +1232,14 @@ six==1.17.0
 slumber==0.7.1
     # via
     #   edx-bulk-grades
-    #   edx-enterprise
-    #   enterprise-integrated-channels
     #   openedx-platform
 smmap==5.0.3
     # via gitdb
 snowballstemmer==3.1.1
     # via sphinx
-snowflake-connector-python==4.8.1
-    # via enterprise-integrated-channels
 social-auth-app-django==5.4.1
     # via
     #   edx-auth-backends
-    #   edx-enterprise
     #   openedx-platform
 social-auth-core==4.9.1
     # via
@@ -1378,9 +1251,7 @@ sorl-thumbnail==13.5.0
     #   openedx-django-wiki
     #   openedx-platform
 sortedcontainers==2.4.0
-    # via
-    #   openedx-platform
-    #   snowflake-connector-python
+    # via openedx-platform
 soupsieve==4.1.3
     # via beautifulsoup4
 sphinx==9.1.1 ; python_full_version < '3.13'
@@ -1437,7 +1308,6 @@ stevedore==5.10.0
     #   code-annotations
     #   edx-ace
     #   edx-django-utils
-    #   edx-enterprise
     #   edx-opaque-keys
     #   openedx-platform
 super-csv==5.1.0
@@ -1447,11 +1317,8 @@ swagger-spec-validator==3.0.4
 sympy==1.14.0
     # via openedx-calc
 testfixtures==12.4.0
-    # via edx-enterprise
 text-unidecode==1.3
     # via python-slugify
-tincan==1.0.0
-    # via edx-enterprise
 tinycss2==1.5.1
     # via bleach
 tomli-w==1.2.0
@@ -1461,7 +1328,6 @@ tomlkit==0.15.3
     #   edx-lint
     #   openedx-core
     #   pylint
-    #   snowflake-connector-python
 tox==4.67.16
     # via tox-uv-bare
 tox-uv==1.37.9
@@ -1497,9 +1363,7 @@ typing-extensions==4.16.0
     #   pydantic
     #   pydantic-core
     #   pylti1p3
-    #   pyopenssl
     #   referencing
-    #   snowflake-connector-python
     #   swagger-spec-validator
     #   testfixtures
     #   tox
@@ -1517,10 +1381,7 @@ tzdata==2026.6
 tzlocal==5.4.5
     # via celery
 unicodecsv==0.14.1
-    # via
-    #   edx-enterprise
-    #   enterprise-integrated-channels
-    #   openedx-platform
+    # via openedx-platform
 unicodeit==0.7.5
     # via openedx-platform
 unidiff==1.0.1
