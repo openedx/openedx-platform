@@ -47,7 +47,6 @@ log_and_run cp --force \
     "$node_modules/backbone.paginator/lib/backbone.paginator.js" \
     "$node_modules/backbone/backbone.js" \
     "$node_modules/bootstrap/dist/js/bootstrap.bundle.js" \
-    "$node_modules/hls.js/dist/hls.js" \
     "$node_modules/jquery-migrate/dist/jquery-migrate.js" \
     "$node_modules/jquery.scrollto/jquery.scrollTo.js" \
     "$node_modules/jquery/dist/jquery.js" \

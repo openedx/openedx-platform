@@ -4315,7 +4315,7 @@ wheels = [
 
 [[package]]
 name = "openedx-authz"
-version = "4.3.0"
+version = "5.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -4336,9 +4336,9 @@ dependencies = [
     { name = "openedx-filters" },
     { name = "pycasbin" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e5/c9/cc5761a21466ff533c051e8d0db7fcc955ea514499cc467f6caaf2a4b533/openedx_authz-4.3.0.tar.gz", hash = "sha256:a74bba2b28a0660630652d7c37c19771c64b0d2f0970cfdc90e5d9007d75b1b2", size = 934723, upload-time = "2026-11-23T15:20:40.03Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4d/9f/d67c2edc9c0f88e1323703fdae44acbf9e5a5518432be87d200cd4081d6e/openedx_authz-5.1.0.tar.gz", hash = "sha256:c27bea3477489a226f3d06f83afe4d5315361d8d18d623bf0819bf460a480e59", size = 978694, upload-time = "2026-12-02T14:27:07.513Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/03/a0/1e25b437f98df57171723dcebf3be723c7a24158c4c17e1c2eec470785b9/openedx_authz-4.3.0-py3-none-any.whl", hash = "sha256:4088600619fdfab0dd514855096eb3bd55943040cb536a506bfe8b5b93bd115c", size = 242114, upload-time = "2026-11-23T15:20:38.296Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/3f/7badb22d42a24daddf9f8b0fdf260f938a1bec87ef3702fa1ce933eaf4cf/openedx_authz-5.1.0-py3-none-any.whl", hash = "sha256:07ba42bcffadada893639bd22535387f5e73fcd9e11cd30d1ba4e83989e22a2a", size = 265701, upload-time = "2026-12-02T14:27:05.579Z" },
 ]
 
 [[package]]

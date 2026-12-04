@@ -1246,7 +1246,7 @@ SHOW_HEADER_LANGUAGE_SELECTOR = False
 
 # At edX it's safe to assume that English transcripts are always available
 # This is not the case for all installations.
-# The default value here and in xmodule/tests/test_video.py should be consistent.
+# The default value here and in xblocks-core src/xblock_video/tests/test_video.py should be consistent.
 FALLBACK_TO_ENGLISH_TRANSCRIPTS = True
 
 # .. toggle_name: SHOW_FOOTER_LANGUAGE_SELECTOR
@@ -2132,15 +2132,6 @@ USE_EXTRACTED_POLL_QUESTION_BLOCK = True
 # .. toggle_target_removal_date: 2026-04-10
 USE_EXTRACTED_LTI_BLOCK = True
 
-# .. toggle_name: USE_EXTRACTED_HTML_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted HTML XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_HTML_BLOCK = True
-
 # .. toggle_name: USE_EXTRACTED_PROBLEM_BLOCK
 # .. toggle_default: False
 # .. toggle_implementation: DjangoSetting
@@ -2150,15 +2141,6 @@ USE_EXTRACTED_HTML_BLOCK = True
 # .. toggle_creation_date: 2024-11-10
 # .. toggle_target_removal_date: 2026-04-10
 USE_EXTRACTED_PROBLEM_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_VIDEO_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Video XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_VIDEO_BLOCK = True
 
 ############################## Marketing Site ##############################
 

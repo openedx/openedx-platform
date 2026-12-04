@@ -146,7 +146,6 @@
             'ieshim': 'js/src/ie_shim',
             'tooltip_manager': 'js/src/tooltip_manager',
             'draggabilly': 'js/vendor/draggabilly',
-            'hls': 'common/js/vendor/hls',
             'lang_edx': 'js/src/lang_edx',
             'jquery_extend_patch': 'js/src/jquery_extend_patch',
 
