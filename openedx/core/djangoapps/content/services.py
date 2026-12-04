@@ -1,6 +1,7 @@
 """
 Services for learning content
 """
+
 from __future__ import annotations
 
 import warnings
@@ -71,7 +72,7 @@ PERMISSION_MAP: dict[COMMON_PERM_KEY, dict[CONTEXT_TYPES, PermissionData]] = {
     },
     "manage_updates": {
         "course": COURSES_MANAGE_COURSE_UPDATES,
-    }
+    },
 }
 
 
@@ -99,6 +100,7 @@ def _course_fallback_check(fallback_function: Callable[[UserType, CourseLocator]
     system if authz is disabled for a course. Remove this decorator when the old system is
     fully removed and AuthZ is the only way we do checks.
     """
+
     def wrapper(function):
         def wrapped(self: StudioPermissionsService, context_key: LearningContextKey):
             if isinstance(context_key, CourseLocator):
@@ -106,7 +108,9 @@ def _course_fallback_check(fallback_function: Callable[[UserType, CourseLocator]
                     return function(self, context_key)
                 return fallback_function(self._user, context_key)  # pylint: disable=protected-access
             return function(self, context_key)
+
         return wrapped
+
     return wrapper
 
 
@@ -119,7 +123,7 @@ class StudioPermissionsService:
         self._user = user
 
     def _check_permission(self, perm_label: COMMON_PERM_KEY, context_key: LearningContextKey) -> bool:
-        """ Verify that a user has a specific permission for this context. """
+        """Verify that a user has a specific permission for this context."""
         return self._user.is_active and is_user_allowed(
             self._user,
             perm_for_key(perm_label, context_key).identifier,
@@ -128,31 +132,31 @@ class StudioPermissionsService:
 
     @_course_fallback_check(has_studio_read_access)
     def can_read_content(self, context_key: LearningContextKey) -> bool:
-        """ Can the user read the content of this course/library? """
+        """Can the user read the content of this course/library?"""
         return self._check_permission("read_content", context_key)
 
     @_course_fallback_check(has_studio_write_access)
     def can_edit_content(self, context_key: LearningContextKey) -> bool:
-        """ Can the user edit the content of this course/library? """
+        """Can the user edit the content of this course/library?"""
         return self._check_permission("edit_content", context_key)
 
     @_course_fallback_check(has_studio_read_access)
     def can_read_files(self, context_key: LearningContextKey) -> bool:
-        """ Can the user read files for this course/library? """
+        """Can the user read files for this course/library?"""
         return self._check_permission("read_files", context_key)
 
     @_course_fallback_check(has_studio_write_access)
     def can_create_files(self, context_key: LearningContextKey) -> bool:
-        """ Can the user create files for this course/library? """
+        """Can the user create files for this course/library?"""
         return self._check_permission("create_files", context_key)
 
     @_course_fallback_check(has_studio_write_access)
     def can_edit_files(self, context_key: LearningContextKey) -> bool:
-        """ Can the user edit files for this course/library? """
+        """Can the user edit files for this course/library?"""
         return self._check_permission("edit_files", context_key)
 
     def can_read(self, context_key: LearningContextKey) -> bool:
-        """ Does the user have read access to the given course/library? """
+        """Does the user have read access to the given course/library?"""
         warnings.warn(
             "can_read is deprecated. "
             "Use a more specific permission, like can_read_content or can_read_files instead. "
@@ -163,7 +167,7 @@ class StudioPermissionsService:
         return has_studio_read_access(self._user, context_key)
 
     def can_write(self, context_key: LearningContextKey) -> bool:
-        """ Does the user have write access to the given course/library? """
+        """Does the user have write access to the given course/library?"""
         warnings.warn(
             "can_write is deprecated. "
             "Use a more specific permission, like can_edit_content, can_create_files, "
@@ -175,10 +179,10 @@ class StudioPermissionsService:
         return has_studio_write_access(self._user, context_key)
 
     def can_reuse_content(self, context_key: LibraryLocatorV2) -> bool:
-        """ Does the user have the ability to reuse content from this library? """
+        """Does the user have the ability to reuse content from this library?"""
         return self._check_permission("reuse_content", context_key)
 
     @_course_fallback_check(has_studio_write_access)
     def can_manage_updates(self, context_key: CourseLocator) -> bool:
-        """ Does the user have the ability to manage updates for this course? """
+        """Does the user have the ability to manage updates for this course?"""
         return self._check_permission("manage_updates", context_key)

@@ -1,6 +1,7 @@
 """
 Common utility functions useful throughout the contentstore
 """
+
 from __future__ import annotations
 
 import configparser
@@ -14,6 +15,7 @@ from urllib.parse import quote_plus, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
+from openedx.core.lib.files.services import FileService
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.urls import reverse
@@ -26,7 +28,13 @@ from lti_consumer.models import CourseAllowPIISharingInLTIFlag
 from milestones import api as milestones_api
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey, UsageKeyV2
-from opaque_keys.edx.locator import BlockUsageLocator, LibraryContainerLocator, LibraryLocator
+from opaque_keys.edx.locator import (
+    BlockUsageLocator,
+    LibraryContainerLocator,
+    LibraryLocator,
+    LibraryLocatorV2,
+    LibraryUsageLocatorV2,
+)
 from openedx_events.content_authoring.data import DuplicatedXBlockData
 from openedx_events.content_authoring.signals import XBLOCK_DUPLICATED
 from openedx_events.learning.data import CourseNotificationData
@@ -71,7 +79,6 @@ from common.djangoapps.xblock_django.user_service import DjangoXBlockUserService
 from openedx.core import toggles as core_toggles
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangoapps.content.services import StudioPermissionsService
-from openedx.core.djangoapps.content_libraries.api import get_container
 from openedx.core.djangoapps.content_tagging.toggles import is_tagging_feature_disabled
 from openedx.core.djangoapps.credit.api import get_credit_requirements, is_credit_course
 from openedx.core.djangoapps.discussions.config.waffle import ENABLE_PAGES_AND_RESOURCES_MICROFRONTEND
@@ -1156,7 +1163,7 @@ def duplicate_block(
             # Allow an XBlock to do anything fancy it may need to when duplicated from another block.
             # These blocks may handle their own children or parenting if needed. Let them return booleans to
             # let us know if we need to handle these or not.
-            load_services_for_studio(dest_block.runtime, user)
+            load_services_for_studio(dest_block, user)
             children_handled = dest_block.studio_post_duplicate(store, source_item)
 
         # Children are not automatically copied over (and not all xblocks have a 'children' attribute).
@@ -1270,7 +1277,7 @@ def gather_block_attributes(source_item, display_name=None, is_child=False):
     return duplicate_metadata, asides_to_create
 
 
-def load_services_for_studio(runtime, user):
+def load_services_for_studio(xblock, user):
     """
     Function to set some required services used for XBlock edits and studio_view.
     (i.e. whenever we're not loading _prepare_runtime_for_preview.) This is required to make information
@@ -1279,6 +1286,11 @@ def load_services_for_studio(runtime, user):
     services = {
         "user": DjangoXBlockUserService(user),
         "studio_user_permissions": StudioPermissionsService(user),
+        "files": FileService(
+            user=user,
+            block=xblock,
+            lookup_asset_url=getattr(xblock.runtime, "_lookup_asset_url", None),  # pylint: disable=protected-access
+        ),
         "mako": MakoService(),
         "settings": SettingsService(),
         "lti-configuration": ConfigurationService(CourseAllowPIISharingInLTIFlag),
@@ -1287,7 +1299,7 @@ def load_services_for_studio(runtime, user):
         "video_config": VideoConfigService(),
     }
 
-    runtime._services.update(services)  # pylint: disable=protected-access
+    xblock.runtime._services.update(services)  # pylint: disable=protected-access
 
 
 def update_course_details(request, course_key, payload, course_block):
