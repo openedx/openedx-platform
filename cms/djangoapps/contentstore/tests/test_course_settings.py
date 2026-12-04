@@ -48,6 +48,10 @@ from openedx.core.djangoapps.discussions.config.waffle import (
 )
 from openedx.core.djangoapps.models.course_details import CourseDetails
 from openedx.core.lib.teams_config import TeamsConfig
+from xmodule.course_settings_field_options import (  # pylint: disable=wrong-import-order
+    RERANDOMIZE_FIELD_OPTIONS,
+    SHOWANSWER_FIELD_OPTIONS,
+)
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 from xmodule.modulestore.tests.factories import CourseFactory  # pylint: disable=wrong-import-order
 
@@ -970,6 +974,34 @@ class CourseMetadataEditingTest(CourseTestCase):
         self.assertIn('rerandomize', test_model, 'Missing rerandomize metadata field')  # noqa: PT009
         self.assertIn('showanswer', test_model, 'showanswer field ')  # noqa: PT009
         self.assertIn('xqa_key', test_model, 'xqa_key field ')  # noqa: PT009
+
+    def test_fetch_includes_field_type_and_options(self):
+        """
+        Each fetched setting exposes its XBlock field class name as `type` and
+        its declared choices as `options`.
+        """
+        test_model = CourseMetadata.fetch(self.fullcourse)
+        for field_name, field in test_model.items():
+            assert "type" in field, f"{field_name} is missing 'type'"
+            assert "options" in field, f"{field_name} is missing 'options'"
+
+        assert test_model["display_name"]["type"] == "String"
+        assert test_model["display_name"]["options"] is None
+        assert test_model["max_student_enrollments_allowed"]["type"] == "Integer"
+        assert test_model["advanced_modules"]["type"] == "List"
+
+    @ddt.data(
+        ("showanswer", SHOWANSWER_FIELD_OPTIONS),
+        ("rerandomize", RERANDOMIZE_FIELD_OPTIONS),
+    )
+    @ddt.unpack
+    def test_fetch_enum_settings_options(self, field_name, expected_options):
+        """
+        Enum-like course settings expose their valid choices as `options`.
+        """
+        test_model = CourseMetadata.fetch(self.fullcourse)
+        assert test_model[field_name]["type"] == "String"
+        assert test_model[field_name]["options"] == expected_options
 
     @override_settings(ENABLE_EXPORT_GIT=True)
     def test_fetch_giturl_present(self):
