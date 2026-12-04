@@ -15,7 +15,7 @@ from xmodule import lti_block
 from xmodule.lti_2_util import LTIError as BuiltInLTIError
 from xmodule.tests.helpers import StubUserService
 
-from . import get_test_system
+from . import get_test_system, make_test_scope_ids
 
 
 class _LTI20RESTResultServiceTestBase(TestCase):
@@ -41,7 +41,7 @@ class _LTI20RESTResultServiceTestBase(TestCase):
         self.runtime.publish = Mock()
         self.runtime._services['rebind_user'] = Mock()  # pylint: disable=protected-access
 
-        self.xblock = self.lti_class(self.runtime, DictFieldData({}), Mock())
+        self.xblock = self.lti_class(self.runtime, DictFieldData({}), make_test_scope_ids('lti'))
         self.lti_id = self.xblock.lti_id
         self.xblock.due = None
         self.xblock.graceperiod = None

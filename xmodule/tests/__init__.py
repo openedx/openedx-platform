@@ -241,6 +241,18 @@ def prepare_block_runtime(
     return runtime
 
 
+def make_test_scope_ids(block_type, block_id='test_block', course_key=None, user_id=None):
+    """
+    Return valid ScopeIds for a test block of the given type.
+
+    XBlock validates ScopeIds, so tests can no longer pass a Mock or None for them.
+    """
+    id_generator = CourseLocationManager(course_key or CourseKey.from_string('org/course/run'))
+    def_id = id_generator.create_definition(block_type, block_id)
+    usage_id = id_generator.create_usage(def_id)
+    return ScopeIds(user_id, block_type, def_id, usage_id)
+
+
 def get_test_descriptor_system(render_template=None, **kwargs):
     """
     Construct a test ModuleStoreRuntime instance.

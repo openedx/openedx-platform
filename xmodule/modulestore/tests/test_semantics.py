@@ -276,12 +276,12 @@ class DirectOnlyCategorySemantics(ModuleStoreTestCase):
                 block.fields[test_data.field_name].write_to(block, initial_field_value)
                 asides = []
                 if with_asides:
-                    asides = self._prepare_asides(self.course.scope_ids.usage_id)
+                    asides = self._prepare_asides(self.course.scope_ids)
                 self.store.update_item(block, ModuleStoreEnum.UserID.test, asides=asides, allow_not_found=True)
             else:
                 asides = []
                 if with_asides:
-                    asides = self._prepare_asides(self.course.scope_ids.usage_id)
+                    asides = self._prepare_asides(self.course.scope_ids)
                 self.store.create_child(
                     user_id=ModuleStoreEnum.UserID.test,
                     parent_usage_key=self.course.scope_ids.usage_id,

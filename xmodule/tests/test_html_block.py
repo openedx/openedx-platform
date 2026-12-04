@@ -7,7 +7,7 @@ import ddt
 from django.contrib.auth.models import AnonymousUser
 from django.test import TestCase
 from django.test.utils import override_settings
-from opaque_keys.edx.locator import BlockUsageLocator, CourseLocator
+from opaque_keys.edx.locator import CourseLocator
 from xblock.field_data import DictFieldData
 from xblock.fields import ScopeIds
 
@@ -15,7 +15,7 @@ from xmodule import html_block
 from xmodule.html_block import CourseInfoBlock
 
 from ..x_module import PUBLIC_VIEW, STUDENT_VIEW
-from . import get_test_descriptor_system, get_test_system
+from . import get_test_descriptor_system, get_test_system, make_test_scope_ids
 
 
 @ddt.ddt
@@ -42,7 +42,7 @@ class _HtmlBlockCourseApiTestCaseBase(TestCase):
         """
         field_data = DictFieldData({'data': '<h1>Some HTML</h1>'})
         module_system = get_test_system()
-        block = self.html_class(module_system, field_data, Mock())
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html'))
 
         with override_settings(**settings):
             assert block.student_view_data() ==\
@@ -70,7 +70,7 @@ class _HtmlBlockCourseApiTestCaseBase(TestCase):
         """
         field_data = DictFieldData({'data': html})
         module_system = get_test_system()
-        block = self.html_class(module_system, field_data, Mock())
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html'))
         assert block.student_view_data() == dict(enabled=True, html=html)
 
     @ddt.data(
@@ -84,7 +84,7 @@ class _HtmlBlockCourseApiTestCaseBase(TestCase):
         html = '<p>This is a test</p>'
         field_data = DictFieldData({'data': html})
         module_system = get_test_system()
-        block = self.html_class(module_system, field_data, Mock())
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html'))
         rendered = module_system.render(block, view, {}).content
         assert html in rendered
 
@@ -102,25 +102,19 @@ class _HtmlBlockSubstitutionTestCaseBase(TestCase):  # pylint: disable=missing-c
         sample_xml = '''%%USER_ID%%'''
         field_data = DictFieldData({'data': sample_xml})
         module_system = get_test_system()
-        block = self.html_class(module_system, field_data, Mock())
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html'))
         assert block.get_html() == str(module_system.anonymous_student_id)
 
     def test_substitution_course_id(self):
         sample_xml = '''%%COURSE_ID%%'''
         field_data = DictFieldData({'data': sample_xml})
         module_system = get_test_system()
-        block = self.html_class(module_system, field_data, Mock())
         course_key = CourseLocator(
             org='some_org',
             course='some_course',
             run='some_run'
         )
-        usage_key = BlockUsageLocator(
-            course_key=course_key,
-            block_type='problem',
-            block_id='block_id'
-        )
-        block.scope_ids.usage_id = usage_key
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html', course_key=course_key))
         assert block.get_html() == str(course_key)
 
     def test_substitution_without_magic_string(self):
@@ -131,14 +125,14 @@ class _HtmlBlockSubstitutionTestCaseBase(TestCase):  # pylint: disable=missing-c
         '''
         field_data = DictFieldData({'data': sample_xml})
         module_system = get_test_system()
-        block = self.html_class(module_system, field_data, Mock())
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html'))
         assert block.get_html() == sample_xml
 
     def test_substitution_without_anonymous_student_id(self):
         sample_xml = '''%%USER_ID%%'''
         field_data = DictFieldData({'data': sample_xml})
         module_system = get_test_system(user=AnonymousUser())
-        block = self.html_class(module_system, field_data, Mock())
+        block = self.html_class(module_system, field_data, make_test_scope_ids('html'))
         block.runtime.service(block, 'user')._deprecated_anonymous_user_id = ''  # pylint: disable=protected-access
         assert block.get_html() == sample_xml
 
@@ -164,7 +158,7 @@ class _HtmlBlockIndexingTestCaseBase(TestCase):
         usage_key = course_key.make_usage_key('html', 'SampleHtml')
         return system.construct_xblock_from_class(
             self.html_class,
-            scope_ids=ScopeIds(None, None, usage_key, usage_key),
+            scope_ids=ScopeIds(None, 'html', usage_key, usage_key),
             field_data=DictFieldData(field_data),
         )
 
@@ -271,7 +265,7 @@ class CourseInfoBlockTestCase(unittest.TestCase):
         info_block = CourseInfoBlock(
             get_test_system(),
             DictFieldData({'items': sample_update_data, 'data': ""}),
-            Mock()
+            make_test_scope_ids('course_info')
         )
 
         # Prior to TNL-4115, an exception would be raised when trying to parse invalid dates in this method
@@ -307,7 +301,7 @@ class CourseInfoBlockTestCase(unittest.TestCase):
         info_block = CourseInfoBlock(
             Mock(),
             DictFieldData({'items': sample_update_data, 'data': ""}),
-            Mock()
+            make_test_scope_ids('course_info')
         )
 
         # This is the expected context that should be used by the render function

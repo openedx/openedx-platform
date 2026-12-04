@@ -37,7 +37,7 @@ from xmodule.capa_block import _BuiltInProblemBlock as ProblemBlock
 from xmodule.tests import DATA_DIR
 
 from ..capa_block import RANDOMIZATION, SHOWANSWER
-from . import get_test_system
+from . import get_test_system, make_test_scope_ids
 
 
 class CapaFactory:
@@ -4046,7 +4046,7 @@ class ProblemBlockReportGenerationTest(unittest.TestCase):
 
     def _get_block(self):
         """Create and return a mock ProblemBlock with default test data."""
-        scope_ids = Mock(block_type="problem")
+        scope_ids = make_test_scope_ids('problem')
         block = ProblemBlock(get_test_system(), scope_ids=scope_ids)
         block.runtime = Mock()
         block.data = "<problem/>"
@@ -4054,7 +4054,7 @@ class ProblemBlockReportGenerationTest(unittest.TestCase):
 
     def test_generate_report_data_not_implemented(self):
         """Verify report generation is not supported for non-problem blocks."""
-        scope_ids = Mock(block_type="noproblem")
+        scope_ids = make_test_scope_ids('noproblem')
         block = ProblemBlock(get_test_system(), scope_ids=scope_ids)
         with pytest.raises(NotImplementedError):
             next(block.generate_report_data(iter([])))

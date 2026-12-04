@@ -14,7 +14,7 @@ from xmodule.course_block import CourseBlock
 from xmodule.modulestore.inheritance import InheritanceKeyValueStore, InheritanceMixin, InheritingFieldData
 from xmodule.modulestore.split_mongo.split_mongo_kvs import SplitMongoKVS
 from xmodule.seq_block import SequenceBlock
-from xmodule.tests import get_test_descriptor_system
+from xmodule.tests import get_test_descriptor_system, make_test_scope_ids
 from xmodule.tests.xml import XModuleXmlImportTest
 from xmodule.tests.xml.factories import CourseFactory, ProblemFactory, SequenceFactory
 from xmodule.x_module import XModuleMixin
@@ -107,11 +107,10 @@ class InheritingFieldDataTest(unittest.TestCase):
         """
         Construct an XBlock for testing with.
         """
-        scope_ids = Mock()
         if usage_id is None:
             block_id = f"_auto{len(self.all_blocks)}"
             usage_id = self.get_usage_id("course", block_id)
-        scope_ids.usage_id = usage_id
+        scope_ids = make_test_scope_ids(usage_id.block_type, usage_id.block_id, course_key=usage_id.course_key)
         block = self.system.construct_xblock_from_class(
             self.TestableInheritingXBlock,
             field_data=self.field_data,
@@ -409,7 +408,7 @@ class EditableMetadataFieldsTest(unittest.TestCase):
         runtime = get_test_descriptor_system()
         return runtime.construct_xblock_from_class(
             self.TestableXmlXBlock,
-            scope_ids=Mock(),
+            scope_ids=make_test_scope_ids('test'),
             field_data=field_data,
         ).editable_metadata_fields
 
@@ -426,7 +425,9 @@ class EditableMetadataFieldsTest(unittest.TestCase):
                 return non_editable_fields
 
         system = get_test_descriptor_system(render_template=Mock())
-        return system.construct_xblock_from_class(TestModuleBlock, field_data=field_data, scope_ids=Mock())
+        return system.construct_xblock_from_class(
+            TestModuleBlock, field_data=field_data, scope_ids=make_test_scope_ids('test')
+        )
 
     def assert_field_values(  # pylint: disable=dangerous-default-value,too-many-arguments,too-many-positional-arguments
         self,

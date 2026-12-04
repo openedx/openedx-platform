@@ -17,6 +17,7 @@ from xmodule.modulestore.api import (
     get_root_module_name,
     get_xblock_root_module_name,
 )
+from xmodule.tests import make_test_scope_ids
 from xmodule.video_block import VideoBlock
 
 
@@ -45,7 +46,7 @@ def test_get_xblock_root_module_name():
     })
     runtime = TestRuntime(Mock(), mixins=[TestSimpleMixin], services={'field-data': field_data})
 
-    mixed_done_xblock = runtime.construct_xblock_from_class(DoneXBlock, Mock())
+    mixed_done_xblock = runtime.construct_xblock_from_class(DoneXBlock, make_test_scope_ids('done'))
 
     assert mixed_done_xblock.__module__ == 'xblock.core'
     assert mixed_done_xblock.unmixed_class == DoneXBlock, 'The unmixed_class property retains the original property.'

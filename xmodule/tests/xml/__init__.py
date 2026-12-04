@@ -39,7 +39,7 @@ class InMemoryModuleStoreRuntime(XMLParsingModuleStoreRuntime):  # pylint: disab
             render_template=lambda template, context: pprint.pformat((template, context)),
             services={'field-data': KvsFieldData(DictKeyValueStore())},
         )
-        self.id_generator = Mock()
+        self.id_generator = CourseLocationManager(self.course_id)
 
     def process_xml(self, xml):  # pylint: disable=method-hidden
         """Parse `xml` as an XBlock, and add it to `self._blocks`"""

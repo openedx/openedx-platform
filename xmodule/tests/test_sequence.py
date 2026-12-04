@@ -19,7 +19,7 @@ from web_fragments.fragment import Fragment
 
 from openedx.features.content_type_gating.models import ContentTypeGatingConfig
 from xmodule.seq_block import TIMED_EXAM_GATING_WAFFLE_FLAG, SequenceBlock
-from xmodule.tests import get_test_system, prepare_block_runtime
+from xmodule.tests import get_test_system, make_test_scope_ids, prepare_block_runtime
 from xmodule.tests.helpers import StubUserService
 from xmodule.tests.xml import XModuleXmlImportTest
 from xmodule.tests.xml import factories as xml
@@ -136,7 +136,7 @@ class SequenceBlockTestCase(XModuleXmlImportTest):
     def test_student_view_init(self):
         runtime = get_test_system()
         runtime.position = 2
-        seq_block = SequenceBlock(runtime=runtime, scope_ids=Mock())
+        seq_block = SequenceBlock(runtime=runtime, scope_ids=make_test_scope_ids('sequential'))
         seq_block.bind_for_student(34)
         assert seq_block.position == 2
         # matches position set in the runtime
