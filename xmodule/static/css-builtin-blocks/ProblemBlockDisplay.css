@@ -295,7 +295,7 @@
     clear: both;
     margin-bottom: calc((var(--baseline, 20px) / 2));
     border: 2px solid var(--gray-l4, #e4e4e4);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     padding: calc((var(--baseline, 20px) / 2));
     width: 100%;
 }
@@ -1052,7 +1052,7 @@
     padding: 6px;
     min-width: 30px;
     border: 1px solid var(--border-color-light, #e3e3e3);
-    border-radius: var(--border-radius, 4px);
+    border-radius: var(--border-radius-sm, 4px);
     background: var(--gray-l5, #f1f1f1);
 }
 
@@ -1108,7 +1108,7 @@
 .xmodule_display.xmodule_ProblemBlock div.problem div .grader-status {
     margin: calc(var(--baseline, 20px) / 2) 0;
     padding: calc(var(--baseline, 20px) / 2);
-    border-radius: var(--border-radius, 5px);
+    border-radius: var(--border-radius-md, 5px);
     background: var(--gray-l6, #f8f8f8);
 }
 
@@ -1296,7 +1296,7 @@
     margin: 0 2px;
     padding: 0 5px;
     border: 1px solid var(--border-color-light, #eaeaea);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     background-color: var(--gray-l6, #f8f8f8);
     white-space: nowrap;
     font-size: 0.9em;
@@ -1306,7 +1306,7 @@
     overflow: auto;
     padding: 6px calc(var(--baseline, 20px) / 2);
     border: 1px solid var(--gray-l3, #c8c8c8);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     background-color: var(--gray-l6, #f8f8f8);
     font-size: 0.9em;
     line-height: 1.4;
@@ -1324,7 +1324,7 @@
 .xmodule_display.xmodule_ProblemBlock .problem .inputtype.formulaequationinput input {
     box-sizing: border-box;
     border: 2px solid var(--gray-l4, #e4e4e4);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     min-width: 160px;
     height: 46px;
 }
@@ -1659,7 +1659,7 @@
     margin-top: var(--baseline, 20px);
     padding: 8px 12px;
     border: 1px solid var(--warning-color, #ffc01f);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     background: var(--warning-color-accent, #fffcdd);
     font-size: 0.9em;
 }
@@ -1710,7 +1710,7 @@
 
 .xmodule_display.xmodule_ProblemBlock div.problem .notification.problem-hint {
     border: 1px solid var(--uxpl-gray-background, #d9d9d9);
-    border-radius: var(--border-radius-lg, 6px);
+    border-radius: var(--border-radius-md, 6px);
 }
 
 .xmodule_display.xmodule_ProblemBlock div.problem .notification.problem-hint .icon {
@@ -1803,7 +1803,7 @@
     padding: 25px;
     background-color: var(--error-color-light, #f95861);
     border: 1px solid var(--error-color, #cb0712);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     font-size: 1em;
     margin-top: calc(var(--baseline, 20px) / 2);
     margin-bottom: calc(var(--baseline, 20px) / 2);
@@ -1871,7 +1871,7 @@
     margin-bottom: calc((var(--baseline, 20px) / 2));
     padding: 9px 9px var(--baseline, 20px);
     border: 1px solid var(--border-color-light, #ddd);
-    border-radius: var(--border-radius, 3px);
+    border-radius: var(--border-radius-sm, 3px);
     background: var(--white, #fff);
     box-shadow: inset 0 0 0 1px var(--border-color-light, #eee);
 }
