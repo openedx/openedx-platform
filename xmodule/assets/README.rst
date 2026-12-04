@@ -51,7 +51,7 @@ Currently, edx-platform XBlock JS is defined both here in `xmodule/assets`_ and 
   Example blocks using this setup:
 
   * `ProblemBlock`_
-  * `AnnotatableBlock`_
+  * `SequenceBlock`_
 
 * For other "purer" blocks, the JS is used as a standard XBlock fragment. Example blocks:
 
@@ -63,7 +63,7 @@ As part of an `active build refactoring`_, we will soon consolidate all edx-plat
 .. _xmodule/assets: https://github.com/openedx/edx-platform/tree/master/xmodule/assets
 .. _xmodule/js: https://github.com/openedx/edx-platform/tree/master/xmodule/js
 .. _ProblemBlock: https://github.com/openedx/edx-platform/blob/master/xmodule/capa_block.py
-.. _AnnotatableBlock: https://github.com/openedx/edx-platform/blob/master/xmodule/annotatable_block.py
+.. _SequenceBlock: https://github.com/openedx/edx-platform/blob/master/xmodule/seq_block.py
 .. _VerticalBlock: https://github.com/openedx/edx-platform/blob/master/xmodule/vertical_block.py
 .. _LibraryContentBlock: https://github.com/openedx/edx-platform/blob/master/xmodule/library_content_block.py
 .. _active build refactoring: https://github.com/openedx/edx-platform/issues/31624
