@@ -79,7 +79,7 @@ class _TestLTIBase(TestCase):
         self.xblock = self.lti_class(
             self.runtime,
             DictFieldData({}),
-            ScopeIds(None, None, None, BlockUsageLocator(self.course_id, 'lti', 'name'))
+            ScopeIds(None, 'lti', None, BlockUsageLocator(self.course_id, 'lti', 'name'))
         )
         current_user = self.runtime.service(self.xblock, 'user').get_current_user()
         self.user_id = current_user.opt_attrs.get(ATTR_KEY_ANONYMOUS_USER_ID)

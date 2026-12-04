@@ -1572,7 +1572,7 @@ wrapt==2.5.2
     # via
     #   openedx-platform
     #   xblocks-core
-xblock==6.3.5
+xblock @ git+https://github.com/kdmccormick/XBlock.git@ad65b7255ab68b3f274c048ea8a79a91a129aea3
     # via
     #   acid-xblock
     #   crowdsourcehinter-xblock

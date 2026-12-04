@@ -1,6 +1,5 @@
 """Test for Word Cloud Block functional logic."""
 import json
-from unittest.mock import Mock
 
 from django.test import TestCase
 from fs.memoryfs import MemoryFS
@@ -11,7 +10,9 @@ from xblock.field_data import DictFieldData
 from xblock.fields import ScopeIds
 from xblock_word_cloud import WordCloudBlock
 
-from . import get_test_descriptor_system, get_test_system
+from xmodule.modulestore.xml import CourseLocationManager
+
+from . import get_test_descriptor_system, get_test_system, make_test_scope_ids
 
 
 class _TestWordCloudBase(TestCase):
@@ -48,7 +49,7 @@ class _TestWordCloudBase(TestCase):
         )
 
         olx_element = etree.fromstring(original_xml)
-        runtime.id_generator = Mock()
+        runtime.id_generator = CourseLocationManager(CourseLocator('org', 'course', 'run'))
 
         def_id = runtime.id_generator.create_definition(olx_element.tag, olx_element.get('url_name'))
         keys = ScopeIds(None, olx_element.tag, def_id, runtime.id_generator.create_usage(def_id))
@@ -78,7 +79,9 @@ class _TestWordCloudBase(TestCase):
         Make sure that answer for incorrect request is error json.
         """
         module_system = get_test_system()
-        block = self.word_cloud_class(module_system, DictFieldData(self.raw_field_data), Mock())
+        block = self.word_cloud_class(
+            module_system, DictFieldData(self.raw_field_data), make_test_scope_ids('word_cloud')
+        )
 
         # The extracted Word Cloud XBlock uses @XBlock.json_handler for handling AJAX requests,
         # which requires a different way of method invocation.
@@ -91,7 +94,9 @@ class _TestWordCloudBase(TestCase):
         Make sure that ajax request works correctly.
         """
         module_system = get_test_system()
-        block = self.word_cloud_class(module_system, DictFieldData(self.raw_field_data), Mock())
+        block = self.word_cloud_class(
+            module_system, DictFieldData(self.raw_field_data), make_test_scope_ids('word_cloud')
+        )
 
         # The extracted Word Cloud XBlock uses @XBlock.json_handler for handling AJAX requests.
         # It expects a standard Python dictionary as POST data and returns a JSON object in response.
@@ -121,7 +126,9 @@ class _TestWordCloudBase(TestCase):
         Test indexibility of Word Cloud
         """
         module_system = get_test_system()
-        block = self.word_cloud_class(module_system, DictFieldData(self.raw_field_data), Mock())
+        block = self.word_cloud_class(
+            module_system, DictFieldData(self.raw_field_data), make_test_scope_ids('word_cloud')
+        )
         assert block.index_dictionary() ==\
                {'content_type': 'Word Cloud',
                 'content': {'display_name': 'Word Cloud Block',
@@ -145,7 +152,9 @@ class _TestWordCloudBase(TestCase):
             'values': TEST_SUBMIT_DATA,
         }
         module_system = get_test_system()
-        block = self.word_cloud_class(module_system, DictFieldData(self.raw_field_data), Mock())
+        block = self.word_cloud_class(
+            module_system, DictFieldData(self.raw_field_data), make_test_scope_ids('word_cloud')
+        )
         body = json.dumps(TEST_REQUEST_JSON)
         request = Request.blank('/')
         request.method = 'POST'

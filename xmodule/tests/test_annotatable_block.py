@@ -43,7 +43,9 @@ class _AnnotatableBlockTestCaseBase(TestCase):  # pylint: disable=missing-class-
         self.annotatable = self.annotatable_class(
             get_test_system(),
             DictFieldData({'data': self.sample_xml}),
-            ScopeIds(None, None, None, BlockUsageLocator(CourseLocator('org', 'course', 'run'), 'category', 'name'))
+            ScopeIds(
+                None, 'category', None, BlockUsageLocator(CourseLocator('org', 'course', 'run'), 'category', 'name')
+            )
         )
 
     def test_annotation_data_attr(self):

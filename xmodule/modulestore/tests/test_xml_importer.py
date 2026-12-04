@@ -13,14 +13,14 @@ from django.core.exceptions import ObjectDoesNotExist
 from opaque_keys.edx.keys import CourseKey
 from opaque_keys.edx.locator import BlockUsageLocator, CourseLocator
 from path import Path as path
-from xblock.fields import List, Scope, ScopeIds, String
+from xblock.fields import List, Scope, String
 from xblock.runtime import DictKeyValueStore, KvsFieldData, Runtime
 
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.inheritance import InheritanceMixin
 from xmodule.modulestore.tests.mongo_connection import MONGO_HOST, MONGO_PORT_NUM
 from xmodule.modulestore.xml_importer import StaticContentImporter, _update_and_import_block, _update_block_location
-from xmodule.tests import DATA_DIR
+from xmodule.tests import DATA_DIR, make_test_scope_ids
 from xmodule.x_module import XModuleMixin
 
 OPEN_BUILTIN = 'builtins.open'
@@ -156,7 +156,7 @@ class UpdateLocationTest(ModuleStoreNoSettings):
         """
         self.runtime = mock.MagicMock(Runtime)
         self.field_data = KvsFieldData(kvs=DictKeyValueStore())
-        self.scope_ids = ScopeIds('Bob', 'mutablestubxblock', '123', 'import')
+        self.scope_ids = make_test_scope_ids('mutablestubxblock', 'import', user_id='Bob')
         self.xblock = StubXBlockWithMutableFields(self.runtime, self.field_data, self.scope_ids)
 
         self.fake_children_locations = [

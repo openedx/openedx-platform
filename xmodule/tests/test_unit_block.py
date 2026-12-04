@@ -53,12 +53,12 @@ class UnitBlockTests(XmlTest, unittest.TestCase):
             html = block.runtime.render(block, 'student_view').content
 
         self.assertXmlEqual(html, (
-            '<div class="xblock-v1 xblock-v1-student_view" data-usage="u_1" data-block-type="unit">'
+            '<div class="xblock-v1 xblock-v1-student_view" data-usage="tk:unit$u_1" data-block-type="unit">'
             '<div class="unit-xblock vertical">'
-            '<div class="xblock-v1 xblock-v1-student_view" data-usage="u_3" data-block-type="fake-html">'
+            '<div class="xblock-v1 xblock-v1-student_view" data-usage="tk:fake-html$u_3" data-block-type="fake-html">'
             'This is some HTML.'
             '</div>'
-            '<div class="xblock-v1 xblock-v1-student_view" data-usage="u_5" data-block-type="fake-video">'
+            '<div class="xblock-v1 xblock-v1-student_view" data-usage="tk:fake-video$u_5" data-block-type="fake-video">'
             '<iframe width="560" height="315" src="https://www.youtube.com/embed/B-EFayAA5_0"'
             ' frameborder="0" allow="autoplay; encrypted-media"></iframe>'
             '</div>'

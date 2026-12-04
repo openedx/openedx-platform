@@ -7,7 +7,7 @@ from xblock.field_data import DictFieldData
 
 from xmodule.html_block import CourseInfoBlock
 
-from . import get_test_system
+from . import get_test_system, make_test_scope_ids
 
 
 class CourseInfoBlockTestCase(unittest.TestCase):
@@ -37,7 +37,7 @@ class CourseInfoBlockTestCase(unittest.TestCase):
         info_block = CourseInfoBlock(
             get_test_system(),
             DictFieldData({'items': sample_update_data, 'data': ""}),
-            Mock()
+            make_test_scope_ids('course_info')
         )
 
         # Prior to TNL-4115, an exception would be raised when trying to parse invalid dates in this method
@@ -73,7 +73,7 @@ class CourseInfoBlockTestCase(unittest.TestCase):
         info_block = CourseInfoBlock(
             Mock(),
             DictFieldData({'items': sample_update_data, 'data': ""}),
-            Mock()
+            make_test_scope_ids('course_info')
         )
 
         expected_context = {

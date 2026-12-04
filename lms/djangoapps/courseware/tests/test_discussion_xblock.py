@@ -28,6 +28,7 @@ from openedx.core.djangoapps.discussions.models import DiscussionsConfiguration,
 from openedx.core.djangoapps.discussions.services import DiscussionConfigService
 from xmodule.modulestore.tests.django_utils import TEST_DATA_SPLIT_MODULESTORE, SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, ToyCourseFactory
+from xmodule.tests import make_test_scope_ids
 from xmodule.tests.helpers import mock_render_template
 
 
@@ -52,8 +53,7 @@ class TestDiscussionXBlock(XModuleRenderingTestBase):
         self.data = DictFieldData({
             'discussion_id': self.discussion_id
         })
-        scope_ids = mock.Mock()
-        scope_ids.usage_id.context_key = self.course_id
+        scope_ids = make_test_scope_ids('discussion', 'test_discussion', course_key=self.course_id)
         self.block = DiscussionXBlock(
             self.runtime,
             field_data=self.data,

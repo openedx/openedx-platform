@@ -129,7 +129,7 @@ class ConditionalFactory:
         cond_block = ConditionalBlock(
             system,
             field_data,
-            ScopeIds(None, None, cond_location, cond_location)
+            ScopeIds(None, 'conditional', cond_location, cond_location)
         )
         system.get_block_for_descriptor = lambda desc: desc if visible_to_nonstaff_users(desc) else None
         cond_block.get_required_blocks = [
@@ -281,7 +281,7 @@ class ConditionalBlockXmlTest(unittest.TestCase):
         dummy_system = Mock()
         dummy_location = BlockUsageLocator(CourseLocator("edX", "conditional_test", "test_run"),
                                            "conditional", "SampleConditional")
-        dummy_scope_ids = ScopeIds(None, None, dummy_location, dummy_location)
+        dummy_scope_ids = ScopeIds(None, 'conditional', dummy_location, dummy_location)
         dummy_field_data = DictFieldData({
             'data': '<conditional/>',
             'xml_attributes': {'sources': 'i4x://HarvardX/ER22x/poll_question/T15_poll'},
@@ -301,7 +301,7 @@ class ConditionalBlockXmlTest(unittest.TestCase):
         dummy_system = Mock()
         dummy_location = BlockUsageLocator(CourseLocator("edX", "conditional_test", "test_run"),
                                            "conditional", "SampleConditional")
-        dummy_scope_ids = ScopeIds(None, None, dummy_location, dummy_location)
+        dummy_scope_ids = ScopeIds(None, 'conditional', dummy_location, dummy_location)
         dummy_field_data = DictFieldData({
             'data': '<conditional/>',
             'xml_attributes': {'sources': 'i4x://HarvardX/ER22x/poll_question/T15_poll;i4x://HarvardX/ER22x/poll_question/T16_poll'},  # pylint: disable=line-too-long
