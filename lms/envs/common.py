@@ -45,21 +45,6 @@ import os
 from corsheaders.defaults import default_headers as corsheaders_default_headers
 from django.utils.translation import gettext_lazy as _
 from edx_django_utils.plugins import add_plugins, get_plugin_apps
-from enterprise.constants import (
-    DEFAULT_ENTERPRISE_ENROLLMENT_INTENTIONS_ROLE,
-    ENTERPRISE_ADMIN_ROLE,
-    ENTERPRISE_CATALOG_ADMIN_ROLE,
-    ENTERPRISE_DASHBOARD_ADMIN_ROLE,
-    ENTERPRISE_ENROLLMENT_API_ADMIN_ROLE,
-    ENTERPRISE_FULFILLMENT_OPERATOR_ROLE,
-    ENTERPRISE_LEARNER_ROLE,
-    ENTERPRISE_OPERATOR_ROLE,
-    ENTERPRISE_REPORTING_CONFIG_ADMIN_ROLE,
-    ENTERPRISE_SSO_ORCHESTRATOR_OPERATOR_ROLE,
-    PROVISIONING_ENTERPRISE_CUSTOMER_ADMIN_ROLE,
-    PROVISIONING_PENDING_ENTERPRISE_CUSTOMER_ADMIN_ROLE,
-    SYSTEM_ENTERPRISE_PROVISIONING_ADMIN_ROLE,
-)
 from openedx_content.settings_api import openedx_content_backcompat_apps_to_install
 from path import Path as path
 
@@ -1261,11 +1246,9 @@ MIDDLEWARE = [
     'openedx.core.djangoapps.geoinfo.middleware.CountryMiddleware',
     'openedx.core.djangoapps.embargo.middleware.EmbargoMiddleware',
 
-    # Allows us to use enterprise customer's language as the learner's default language
-    # This middleware must come before `LanguagePreferenceMiddleware` middleware
-    'enterprise.middleware.EnterpriseLanguagePreferenceMiddleware',
-
-    # Allows us to set user preferences
+    # Allows us to set user preferences.
+    # Note: The edx-enterprise plugin, when installed, inserts its
+    # EnterpriseLanguagePreferenceMiddleware immediately before this one.
     'openedx.core.djangoapps.lang_pref.middleware.LanguagePreferenceMiddleware',
 
     # Allows us to dark-launch particular languages.
@@ -2130,22 +2113,6 @@ INSTALLED_APPS = [
     *openedx_content_backcompat_apps_to_install(),
 ]
 
-# Add LMS specific optional apps
-OPTIONAL_APPS += [  # noqa: F405
-    # Channel Integrations Apps
-    ('channel_integrations.integrated_channel', None),
-    ('channel_integrations.degreed2', None),
-    ('channel_integrations.sap_success_factors', None),
-    ('channel_integrations.cornerstone', None),
-    ('channel_integrations.xapi', None),
-    ('channel_integrations.blackboard', None),
-    ('channel_integrations.canvas', None),
-    ('channel_integrations.moodle', None),
-
-    # Required by the Enterprise App
-    ('django_object_actions', None),  # https://github.com/crccheck/django-object-actions
-]
-
 add_optional_apps(OPTIONAL_APPS, INSTALLED_APPS)  # noqa: F405
 
 ###################### drf-spectacular (LMS enrollment schema) ######################
@@ -2779,32 +2746,6 @@ ENTERPRISE_READONLY_ACCOUNT_FIELDS = [
     'country',
 ]
 ENTERPRISE_CUSTOMER_COOKIE_NAME = 'enterprise_customer_uuid'
-
-SYSTEM_TO_FEATURE_ROLE_MAPPING = {
-    ENTERPRISE_LEARNER_ROLE: [
-        DEFAULT_ENTERPRISE_ENROLLMENT_INTENTIONS_ROLE,
-    ],
-    ENTERPRISE_ADMIN_ROLE: [
-        ENTERPRISE_DASHBOARD_ADMIN_ROLE,
-        ENTERPRISE_CATALOG_ADMIN_ROLE,
-        ENTERPRISE_ENROLLMENT_API_ADMIN_ROLE,
-        ENTERPRISE_REPORTING_CONFIG_ADMIN_ROLE,
-        DEFAULT_ENTERPRISE_ENROLLMENT_INTENTIONS_ROLE,
-    ],
-    ENTERPRISE_OPERATOR_ROLE: [
-        ENTERPRISE_DASHBOARD_ADMIN_ROLE,
-        ENTERPRISE_CATALOG_ADMIN_ROLE,
-        ENTERPRISE_ENROLLMENT_API_ADMIN_ROLE,
-        ENTERPRISE_REPORTING_CONFIG_ADMIN_ROLE,
-        ENTERPRISE_FULFILLMENT_OPERATOR_ROLE,
-        ENTERPRISE_SSO_ORCHESTRATOR_OPERATOR_ROLE,
-        DEFAULT_ENTERPRISE_ENROLLMENT_INTENTIONS_ROLE,
-    ],
-    SYSTEM_ENTERPRISE_PROVISIONING_ADMIN_ROLE: [
-        PROVISIONING_ENTERPRISE_CUSTOMER_ADMIN_ROLE,
-        PROVISIONING_PENDING_ENTERPRISE_CUSTOMER_ADMIN_ROLE,
-    ],
-}
 
 DATA_CONSENT_SHARE_CACHE_TIMEOUT = 8 * 60 * 60  # 8 hours
 

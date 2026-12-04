@@ -11,6 +11,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import ddt
+import pytest
 from django.conf import settings
 from django.core.files.storage import FileSystemStorage
 from django.test.testcases import TransactionTestCase
@@ -30,7 +31,7 @@ from common.djangoapps.student.tests.factories import (
     UserFactory,
 )
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
-from openedx.core.djangoapps.user_api.accounts import ACCOUNT_VISIBILITY_PREF_KEY
+from openedx.core.djangoapps.user_api.accounts import ACCOUNT_VISIBILITY_PREF_KEY, views
 from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_storage
 from openedx.core.djangoapps.user_api.accounts.tests.factories import (
     RetirementStateFactory,
@@ -1649,6 +1650,32 @@ class UsernameReplacementViewTests(APITestCase):
         }
         response = self.call_api(self.service_user, data)
         assert response.status_code == 400
+
+    def test_models_of_uninstalled_apps_are_skipped(self):
+        """ Usernames are still replaced when an optional app, whose models we would update, is not installed """
+        user = UserFactory()
+        mapping = {user.username: user.username + '_new'}
+        real_get_model = views.apps.get_model
+
+        def get_model_without_consent(model_path, *args, **kwargs):
+            assert not model_path.startswith('consent.'), 'consent models should not be loaded'
+            return real_get_model(model_path, *args, **kwargs)
+
+        with mock.patch.dict(views.apps.app_configs) as app_configs, \
+                mock.patch.object(views.apps, 'get_model', side_effect=get_model_without_consent):
+            app_configs.pop('consent', None)
+            response = self.call_api(self.service_user, {"username_mappings": [mapping]})
+
+        assert response.status_code == 200
+        assert response.data == {'failed_replacements': [], 'successful_replacements': [mapping]}
+        user.refresh_from_db()
+        assert user.username == mapping[next(iter(mapping))]
+
+    def test_missing_model_of_installed_app_is_an_error(self):
+        """ A model which cannot be found in an installed app is a bug, not something to skip """
+        view = views.UsernameReplacementView()
+        with pytest.raises(LookupError):
+            view._load_models([("auth.NoSuchModel", "username")])  # pylint: disable=protected-access
 
     def test_existing_and_non_existing_users(self):
         """ Tests a mix of existing and non existing users """

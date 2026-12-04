@@ -1332,12 +1332,22 @@ class UsernameReplacementView(APIView):
         )
 
     def _load_models(self, models_with_fields):
-        """Takes tuples that contain a model path and returns the list with a loaded version of the model"""
-        try:
-            replacement_locations = [(apps.get_model(model), column) for (model, column) in models_with_fields]
-        except LookupError:
-            log.exception("Unable to load models for username replacement")
-            raise
+        """
+        Takes tuples that contain a model path and returns the list with a loaded version of the model.
+
+        Models which belong to an app that is not installed are left out. This is how the models of
+        optional plugins, such as edx-enterprise's ``consent`` app, can be listed here.
+        """
+        replacement_locations = []
+        for model, column in models_with_fields:
+            app_label = model.split(".")[0]
+            if app_label not in apps.app_configs:
+                continue
+            try:
+                replacement_locations.append((apps.get_model(model), column))
+            except LookupError:
+                log.exception("Unable to load models for username replacement")
+                raise
         return replacement_locations
 
     def _has_valid_schema(self, post_data):

@@ -769,18 +769,6 @@ OPTIONAL_APPS = [
 
     # edxval
     ('edxval', 'openedx.core.djangoapps.content.course_overviews.apps.CourseOverviewsConfig'),
-
-    # Deprecated apps from the edx-enterprise package. We're working on removing these as part of
-    # pluginifying edx-enterprise (<https://discuss.openedx.org/t/18316>)
-    ('integrated_channels.integrated_channel', None),
-    ('integrated_channels.degreed', None),
-    ('integrated_channels.degreed2', None),
-    ('integrated_channels.sap_success_factors', None),
-    ('integrated_channels.cornerstone', None),
-    ('integrated_channels.xapi', None),
-    ('integrated_channels.blackboard', None),
-    ('integrated_channels.canvas', None),
-    ('integrated_channels.moodle', None),
 ]
 
 
