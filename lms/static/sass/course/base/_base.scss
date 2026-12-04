@@ -52,7 +52,7 @@ p,
 label {
   @include text-align(left);
 
-  font-family: $font-family-sans-serif;
+  font-family: var(--font-family-sans-serif, #{$font-family-sans-serif});
 }
 
 // we want to hide the outline on the focusable <main> element
@@ -105,12 +105,12 @@ textarea,
 input[type="text"],
 input[type="email"],
 input[type="password"] {
-  background: $white;
-  border: 1px solid $border-color-2;
-  border-radius: 0;
+  background: var(--input-background, #{$white});
+  border: 1px solid var(--input-border-color, #{$border-color-2});
+  border-radius: var(--input-border-radius, 0);
   box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.6), inset 0 0 3px 0 $shadow-l1;
   box-sizing: border-box;
-  font: normal 1em $font-family-sans-serif;
+  font: normal 1em var(--font-family-sans-serif, #{$font-family-sans-serif});
   height: 35px;
   padding: ($baseline/4) 12px;
   vertical-align: top;
@@ -121,7 +121,7 @@ input[type="password"] {
   }
 
   &:focus {
-    border-color: lighten($link-color, 20%);
+    border-color: var(--input-focus-border-color, #{lighten($link-color, 20%)});
     box-shadow: 0 0 6px 0 rgba($blue, 0.4), inset 0 0 4px 0 rgba(0, 0, 0, 0.15);
   }
 }

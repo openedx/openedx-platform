@@ -12,13 +12,13 @@
   display: inline-block;
   background-color: transparent;
   background-image: none;
-  border-style: $btn-border-style;
-  border-radius: $btn-border-radius;
-  border-width: $btn-border-size;
+  border-style: var(--btn-border-style, #{$btn-border-style});
+  border-radius: var(--btn-border-radius, #{$btn-border-radius});
+  border-width: var(--btn-border-width, #{$btn-border-size});
   box-shadow: none;
-  padding: 0.625rem 1.25rem;
-  font-size: 16px;
-  font-weight: normal;
+  padding: var(--btn-padding, 0.625rem 1.25rem);
+  font-size: var(--btn-font-size, 16px);
+  font-weight: var(--btn-font-weight, normal);
   text-shadow: none;
   text-transform: capitalize;
 
@@ -55,33 +55,33 @@
 .btn-default {
   @extend %btn-shims;
 
-  border-color: $btn-default-border-color;
-  background: $btn-default-background;
-  color: $btn-default-color;
+  border-color: var(--btn-default-border-color, #{$btn-default-border-color});
+  background: var(--btn-default-background, #{$btn-default-background});
+  color: var(--btn-default-color, #{$btn-default-color});
 
   // STATE: hover and focus
   &:hover,
   &.is-hovered,
   &:focus,
   &.is-focused {
-    border-color: $btn-default-focus-border-color;
-    background-color: $btn-default-background;
-    color: $btn-default-focus-color;
+    border-color: var(--btn-default-focus-border-color, #{$btn-default-focus-border-color});
+    background-color: var(--btn-default-background, #{$btn-default-background});
+    color: var(--btn-default-focus-color, #{$btn-default-focus-color});
   }
 
   // STATE: is pressed or active
   &:active,
   &.is-pressed,
   &.is-active {
-    border-color: $btn-default-active-border-color;
-    color: $btn-default-active-color;
+    border-color: var(--btn-default-active-border-color, #{$btn-default-active-border-color});
+    color: var(--btn-default-active-color, #{$btn-default-active-color});
   }
 
   // STATE: is disabled
   &:disabled,
   &.is-disabled {
-    border-color: $btn-disabled-border-color;
-    color: $btn-disabled-color;
+    border-color: var(--btn-disabled-border-color, #{$btn-disabled-border-color});
+    color: var(--btn-disabled-color, #{$btn-disabled-color});
   }
 }
 
@@ -91,34 +91,34 @@
 .btn-primary {
   @extend %btn-shims;
 
-  border-color: $btn-brand-border-color;
-  background: $btn-brand-background;
-  color: $btn-brand-color;
+  border-color: var(--btn-brand-border-color, #{$btn-brand-border-color});
+  background: var(--btn-brand-background, #{$btn-brand-background});
+  color: var(--btn-brand-color, #{$btn-brand-color});
 
   // STATE: hover and focus
   &:hover,
   &.is-hovered,
   &:focus,
   &.is-focused {
-    border-color: $btn-brand-focus-border-color;
-    background-color: $btn-brand-focus-background;
-    color: $btn-brand-focus-color;
+    border-color: var(--btn-brand-focus-border-color, #{$btn-brand-focus-border-color});
+    background-color: var(--btn-brand-focus-background, #{$btn-brand-focus-background});
+    color: var(--btn-brand-focus-color, #{$btn-brand-focus-color});
   }
 
   // STATE: is pressed or active
   &:active,
   &.is-pressed,
   &.is-active {
-    border-color: $btn-brand-active-border-color;
-    background: $btn-brand-active-background;
+    border-color: var(--btn-brand-active-border-color, #{$btn-brand-active-border-color});
+    background: var(--btn-brand-active-background, #{$btn-brand-active-background});
   }
 
   // STATE: is disabled
   &:disabled,
   &.is-disabled {
-    border-color: $btn-disabled-border-color;
-    background: $btn-brand-disabled-background;
-    color: $btn-brand-disabled-color;
+    border-color: var(--btn-disabled-border-color, #{$btn-disabled-border-color});
+    background: var(--btn-brand-disabled-background, #{$btn-brand-disabled-background});
+    color: var(--btn-brand-disabled-color, #{$btn-brand-disabled-color});
   }
 }
 

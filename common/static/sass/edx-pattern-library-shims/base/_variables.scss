@@ -225,8 +225,8 @@ $btn-small-padding-horizontal: spacing-horizontal(small);
 
 // small
 %btn-small {
-  padding: 0.625rem;
-  font-size: 14px;
+  padding: var(--btn-small-padding, 0.625rem);
+  font-size: var(--btn-small-font-size, 14px);
 }
 
 // ----------------------------

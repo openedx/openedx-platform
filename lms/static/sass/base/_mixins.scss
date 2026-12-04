@@ -206,11 +206,11 @@
 
 // shame-based mixins to centrally override poor styling
 %shame-link-base {
-  color: $link-color;
+  color: var(--link-color, #{$link-color});
 
   &:hover,
   &:focus {
-    color: saturate($link-color, 50%);
+    color: var(--link-hover-color, #{saturate($link-color, 50%)});
   }
 }
 
