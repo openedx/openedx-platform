@@ -20,7 +20,7 @@ from xmodule.course_block import CourseBlock
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.split_mongo.runtime import SplitModuleStoreRuntime
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
-from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory, check_mongo_calls_range
 
 from .. import api, manifest
 from ..data import GeneratedArchive, GenerationResult, PruneResult
@@ -30,6 +30,9 @@ from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import FOR_UPDATE, INCAPABLE_BLOCK_TYPE, OfflineContentTestCase, canonical, row_locks_in_sql
 
 BRANCH, VERSION = "published-branch", "0123456789abcdef01234567"
+#: Leaves whose type has ``content_view``, and the MongoDB reads a pass over them may make: one bulk operation reads
+#: the course a few times, while outside one each leaf's publish time is a read of its own.
+MANY_LEAVES, FEW_READS = 20, 5
 
 
 def publish_after_the_first(read_name, publish):
@@ -350,6 +353,14 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         assert [canonical(call.args[0]) for call in hashed.call_args_list] == [canonical(capable)]
 
+    @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
+    def test_a_pass_makes_few_mongodb_reads_whatever_the_number_of_leaves(self):
+        for _ in range(MANY_LEAVES):
+            BlockFactory.create(parent=self.vertical, category="offline_capable")
+
+        with check_mongo_calls_range(max_finds=FEW_READS):
+            api.generate_course(self.course_key)
+
     def test_a_course_not_available_on_mobile_loads_no_block_below_it(self):
         self.make_unavailable_on_mobile()
         with mock.patch.object(
@@ -357,6 +368,7 @@ class GenerateCourseTest(OfflineContentTestCase):
             side_effect=SplitModuleStoreRuntime.xblock_from_json,
         ) as load:
             api.generate_course(self.course_key)
+            api.prune_course(self.course_key)
 
         assert {call.args[3].type for call in load.call_args_list} <= {"course"}
 
@@ -642,6 +654,15 @@ class PruneCourseTest(OfflineContentTestCase):
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
+    def test_a_prune_makes_few_mongodb_reads_whatever_the_number_of_leaves(self):
+        for _ in range(MANY_LEAVES):
+            BlockFactory.create(parent=self.vertical, category="offline_capable")
+
+        with check_mongo_calls_range(max_finds=FEW_READS):
+            api.prune_course(self.course_key)
+
+    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
+    @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
     def test_a_prune_reads_only_the_keys_of_the_leaves(self):
         BlockFactory.create(parent=self.vertical, category="offline_capable")
         published_on = SplitModuleStoreRuntime.get_published_on
@@ -690,7 +711,7 @@ class PruneCourseTest(OfflineContentTestCase):
             BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
             api.generate_course(self.course_key)
 
-        with publish_after_the_first("_published_course", publish_and_generate), \
+        with publish_after_the_first("_published_keys", publish_and_generate), \
                 self.assertLogs(api.log, "INFO") as logs:
             result = api.prune_course(self.course_key)
 

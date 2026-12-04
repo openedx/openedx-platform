@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import NamedTuple
 
@@ -40,11 +41,20 @@ class _Leaf(NamedTuple):
 
 class _Course(NamedTuple):
     """
-    What a pass needs to know about the published course: whether it is available on mobile, its leaves (for a
-    prune, only their usage keys), and the version of its published branch that was read.
+    What generation needs to know about the published course: whether it is available on mobile, its leaves, and
+    the version of its published branch that was read.
     """
     mobile_available: bool
-    leaves: list[_Leaf] | list[UsageKey]
+    leaves: list[_Leaf]
+    version: str
+
+
+class _CourseKeys(NamedTuple):
+    """
+    What a prune needs to know about the published course: as :class:`_Course`, with only its leaves' keys.
+    """
+    mobile_available: bool
+    keys: set[UsageKey]
     version: str
 
 
@@ -155,7 +165,7 @@ def prune_course(course_key: CourseKey) -> PruneResult:
     enabled = _is_offline_content_enabled(course_key)
 
     if enabled:
-        course = _published_course(course_key, keys_only=True)
+        course = _published_keys(course_key)
         version = course.version if course else ""
     else:  # no course is read, only its published version
         course, version = None, _published_version(course_key)
@@ -175,8 +185,7 @@ def prune_course(course_key: CourseKey) -> PruneResult:
         rows = _manifest.archive_rows(course_id).values()
 
         if course is not None and course.mobile_available:
-            live = set(course.leaves)
-            rows = [row for row in rows if row.usage_key not in live]
+            rows = [row for row in rows if row.usage_key not in course.keys]
 
         removed = _apply_changes(course_key, course_id, removals=rows)
 
@@ -240,34 +249,46 @@ def _pages(
         after = page[-1]
 
 
-def _published_course(course_key: CourseKey, keys_only: bool = False) -> _Course | None:
+@contextmanager
+def _published(course_key: CourseKey) -> Iterator[XBlock | None]:
     """
-    Return the published course ``course_key`` with its leaf blocks in course order, or None when the course
-    has no published branch. A course that is not available on mobile comes without its leaves: no block below
-    the course is loaded. A leaf whose type has no ``content_view`` is never rendered, so it comes without its
-    publish time and settings hash. With ``keys_only``, for a prune, the leaves are their usage keys alone: no leaf's
-    type is checked and no course setting is read.
-
-    The whole read runs in one bulk operation, each leaf's settings hash (:func:`_settings_hash`) included:
-    ``published_on`` is computed per block from the published structure, which outside a bulk operation is one
-    course lookup per block. The course's values in the hash are read once, and each leaf's subsection comes with it.
+    Yield the published course ``course_key`` with every block, or None, in one bulk operation: outside one, each
+    block's ``published_on`` is a course lookup.
     """
     store = modulestore()
     with store.bulk_operations(course_key, emit_signals=False), \
             store.branch_setting(ModuleStoreEnum.Branch.published_only, course_key):
+        yield store.get_course(course_key, depth=None)
 
-        course = store.get_course(course_key, depth=None)
 
+def _published_keys(course_key: CourseKey) -> _CourseKeys | None:
+    """
+    Return the published course ``course_key`` as a prune reads it (no leaf's type, no course setting), or None when
+    it has no published branch. A course that is not available on mobile comes without its keys.
+    """
+    with _published(course_key) as course:
+        if course is None:
+            return None
+
+        leaves = _iter_leaf_blocks(course) if course.mobile_available else ()
+        keys = {_canonical(block.usage_key) for block, _ in leaves}
+
+        return _CourseKeys(course.mobile_available, keys, str(course.course_version))
+
+
+def _published_course(course_key: CourseKey) -> _Course | None:
+    """
+    Return the published course ``course_key`` with its leaf blocks in course order, or None when the course
+    has no published branch. A course that is not available on mobile comes without its leaves: no block below
+    the course is loaded. A leaf whose type has no ``content_view`` is never rendered, so it comes without its
+    publish time and settings hash.
+    """
+    with _published(course_key) as course:
         if course is None:
             return None
 
         if not course.mobile_available:
             return _Course(False, [], str(course.course_version))
-
-        if keys_only:
-            keys = [_canonical(block.usage_key) for block, _ in _iter_leaf_blocks(course)]
-
-            return _Course(True, keys, str(course.course_version))
 
         course_wide = {
             "course_language": course.language,
