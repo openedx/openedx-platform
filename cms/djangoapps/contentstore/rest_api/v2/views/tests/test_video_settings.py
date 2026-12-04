@@ -232,11 +232,12 @@ class CourseVideoSettingsAccessTest(VideoSettingsTestBase):
 class CourseVideoSettingsAuthzEnabledTest(CourseAuthoringAuthzTestMixin, VideoSettingsTestBase):
     """Access when course-authoring policy is enabled: the same callers as legacy, and no others."""
 
-    def test_a_policy_auditor_is_refused_as_on_legacy(self):
+    def test_a_policy_auditor_is_served_as_on_legacy(self):
+        """The auditor role holds the view-files permission, which both endpoints check."""
         user = UserFactory(password=PASSWORD)
         self.add_user_to_role_in_course(user, COURSE_AUDITOR.external_key, self.course.id)
-        assert_error_envelope(self.get(user), expected_status=403, expected_type_slug="authz")
-        assert self.get_legacy(user).status_code == 403
+        assert self.get(user).status_code == 200
+        assert self.get_legacy(user).status_code == 200
 
     def test_a_policy_staff_role_is_served_as_on_legacy(self):
         """Studio read access resolves the course staff role through its policy assignment."""
@@ -358,17 +359,22 @@ class CourseVideoSettingsReadOnlyTest(VideoSettingsTestBase):
 
 
 class CourseVideoSettingsQueryCountTest(VideoSettingsTestBase):
-    """The settings cost a fixed number of queries, however many videos the course has."""
+    """
+    The settings cost a fixed number of queries, however many videos the course has.
+
+    The count includes the two waffle lookups (course and organization override) of
+    the ``authz.enable_course_authoring`` flag that the view-files permission reads.
+    """
 
     @override_settings(ENABLE_VIDEO_UPLOAD_PIPELINE=True)
     def test_the_query_count_does_not_grow_with_uploads(self):
         client = logged_in_client(self.course_staff)
         client.get(self.url())
-        with self.assertNumQueries(13, using="default"):
+        with self.assertNumQueries(15, using="default"):
             assert client.get(self.url()).status_code == 200
         for index in range(3):
             self.add_video(f"video-{index}", "file_complete", hours_old=index + 1)
-        with self.assertNumQueries(13, using="default"):
+        with self.assertNumQueries(15, using="default"):
             assert client.get(self.url()).status_code == 200
 
 

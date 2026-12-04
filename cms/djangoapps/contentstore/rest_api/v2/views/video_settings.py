@@ -5,13 +5,14 @@ from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthenticat
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.errors import ErrorResponseSerializer
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from cms.djangoapps.contentstore.rest_api.v2.serializers.video_settings import CourseVideoSettingsSerializer
 from cms.djangoapps.contentstore.rest_api.v2.video_settings_service import get_course_video_settings
-from cms.djangoapps.contentstore.views.permissions import HasStudioReadAccess
+from cms.djangoapps.contentstore.views.permissions import HasAuthzReadAccess
 
 
 @extend_schema(tags=["openedx-platform-sdk"])
@@ -23,7 +24,7 @@ class CourseVideoSettingsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     v1 embedded as ``previous_uploads``, are listed by their own paginated
     collection at ``/api/authoring/v1/courses/{course_key}/videos/``.
 
-    Callable by anyone with Studio read access to the course. Permission is
+    Callable by anyone who may view the course's files. Permission is
     checked before the course is looked up, so a caller without access is
     refused whether or not the course exists.
 
@@ -34,7 +35,8 @@ class CourseVideoSettingsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     # Studio authors reach this endpoint from the authoring UI while their
     # account is still inactive, which the default session class rejects.
     authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
-    permission_classes = (IsAuthenticated, HasStudioReadAccess)
+    permission_classes = (IsAuthenticated, HasAuthzReadAccess)
+    authz_permission = COURSES_VIEW_FILES
     serializer_class = CourseVideoSettingsSerializer
 
     def get_serializer(self, *args, **kwargs):
@@ -59,7 +61,7 @@ class CourseVideoSettingsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
             ),
             403: OpenApiResponse(
                 response=ErrorResponseSerializer,
-                description="The requester does not have Studio read access to this course.",
+                description="The requester may not view this course's files.",
             ),
             404: OpenApiResponse(
                 response=ErrorResponseSerializer,
