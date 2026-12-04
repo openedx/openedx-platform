@@ -578,6 +578,104 @@ class ViewsTestCase(BaseViewsTestCase):
         assert '#2' in response_content
         assert '#3' not in response_content
 
+    def _submit_attempts(self, user, usage_key, attempts):
+        """
+        Save one history entry per attempt, with state ``{'attempt': n}`` and a score of ``n / attempts``.
+        """
+        state_client = DjangoXBlockUserStateClient(user)
+        for attempt in range(1, attempts + 1):
+            # Only one history entry is written per request: clear the cache to simulate a request per attempt.
+            RequestCache('studentmodulehistory').clear()
+            state_client.set(username=user.username, block_key=usage_key, state={'attempt': attempt})
+            set_score(user.id, usage_key, attempt, attempts)
+
+    def _get_submission_history(self, user, usage_key):
+        """
+        Return the unescaped submission history page for ``user`` and ``usage_key``.
+        """
+        url = reverse('submission_history', kwargs={
+            'course_id': str(self.course_key),
+            'learner_identifier': user.username,
+            'location': str(usage_key),
+        })
+        response = self.client.get(url)
+        assert response.status_code == 200
+        return html.unescape(response.content.decode('utf-8'))
+
+    @override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=2)
+    def test_submission_history_is_limited(self):
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+        self._submit_attempts(admin, usage_key, attempts=4)
+
+        response_content = self._get_submission_history(admin, usage_key)
+
+        assert 'Showing the 2 most recent of 4 submissions.' in response_content
+        # Entries keep their number in the full history.
+        assert '#4' in response_content
+        assert '#3' in response_content
+        assert '#2' not in response_content
+        assert json.dumps({'attempt': 4}, sort_keys=True, indent=2) in response_content
+        assert json.dumps({'attempt': 3}, sort_keys=True, indent=2) in response_content
+        assert json.dumps({'attempt': 2}, sort_keys=True, indent=2) not in response_content
+        assert 'Score: 4.0 / 4.0' in response_content
+        assert 'Score: 3.0 / 4.0' in response_content
+        assert 'Score: 2.0 / 4.0' not in response_content
+
+    @ddt.data(
+        # (states that fit in the size limit, entries shown): the latest entry is shown even if it doesn't fit.
+        (0, 1),
+        (2, 2),
+        (4, 4),
+    )
+    @ddt.unpack
+    def test_submission_history_state_size_is_limited(self, states_in_limit, expected_entries):
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+        self._submit_attempts(admin, usage_key, attempts=4)
+        state_size = len(json.dumps({'attempt': 1}))
+
+        with override_settings(SUBMISSION_HISTORY_MAX_STATE_SIZE=states_in_limit * state_size):
+            response_content = self._get_submission_history(admin, usage_key)
+
+        assert response_content.count('<hr/>') == expected_entries
+        assert json.dumps({'attempt': 4}, sort_keys=True, indent=2) in response_content
+        if expected_entries < 4:
+            assert f'Showing the {expected_entries} most recent of 4 submissions.' in response_content
+        else:
+            assert 'most recent of' not in response_content
+
+    @override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=2)
+    def test_submission_history_scores_match_entries(self):
+        """
+        A submission saved between reading the scores and reading the history doesn't give
+        the history entries the wrong scores.
+        """
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+        self._submit_attempts(admin, usage_key, attempts=3)
+        get_history = DjangoXBlockUserStateClient.get_history
+
+        def submit_then_get_history(state_client, *args, **kwargs):
+            RequestCache('studentmodulehistory').clear()
+            state_client.set(username=admin.username, block_key=usage_key, state={'attempt': 4})
+            set_score(admin.id, usage_key, 0, 3)
+            return get_history(state_client, *args, **kwargs)
+
+        with patch.object(DjangoXBlockUserStateClient, 'get_history', submit_then_get_history):
+            response_content = self._get_submission_history(admin, usage_key)
+
+        assert json.dumps({'attempt': 4}, sort_keys=True, indent=2) in response_content
+        assert json.dumps({'attempt': 3}, sort_keys=True, indent=2) in response_content
+        # Attempt 3 keeps its own score rather than attempt 2's. Attempt 4's score wasn't
+        # read, so no score is shown for it.
+        assert 'Score: 3.0 / 3.0' in response_content
+        assert 'Score: 2.0 / 3.0' not in response_content
+        assert response_content.count('Score:') == 1
+
     @ddt.data(('America/New_York', -5),  # UTC - 5
               ('Asia/Pyongyang', 9),  # UTC + 9
               ('Europe/London', 0),  # UTC

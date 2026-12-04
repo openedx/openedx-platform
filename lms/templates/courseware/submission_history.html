@@ -1,14 +1,21 @@
 <%page expression_filter="h"/>
+<%! from django.utils.translation import gettext as _ %>
 <% import json, pytz  %>
 <h3>${username} > ${course_id} > ${location}</h3>
+
+% if total_entries > len(history_entries):
+<p>${_("Showing the {count} most recent of {total} submissions.").format(count=len(history_entries), total=total_entries)}</p>
+% endif
 
 % for i, (entry, score) in enumerate(zip(history_entries, scores)):
 <hr/>
 <div>
     <% timedate = entry.updated.astimezone(pytz.timezone(settings.TIME_ZONE))%>
     <% timedate_str = timedate.strftime('%Y-%m-%d %H:%M:%S %Z') %>
-<b>#${len(history_entries) - i}</b>: ${timedate_str}</br>
+<b>#${total_entries - i}</b>: ${timedate_str}</br>
+% if score is not None:
 Score: ${score.grade} / ${score.max_grade}
+% endif
 <pre>
 ${json.dumps(entry.state, indent=2, sort_keys=True)}
 </pre>

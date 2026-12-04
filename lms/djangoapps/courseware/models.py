@@ -22,6 +22,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.db import models
+from django.db.models.functions import Length
 from django.db.models.signals import post_save
 from django.utils.translation import gettext_lazy as _
 from edx_django_utils.cache.utils import RequestCache
@@ -208,30 +209,60 @@ class BaseStudentModuleHistory(models.Model):
         return StudentModule.objects.get(pk=self.student_module_id)
 
     @staticmethod
-    def get_history(student_modules):
+    def _history_querysets(student_modules):
         """
-        Find history objects across multiple backend stores for a given StudentModule
+        Return a queryset per enabled history table for the given StudentModules, newest table first.
         """
-
-        history_entries = []
+        querysets = []
 
         if settings.ENABLE_CSMH_EXTENDED:
             from lms.djangoapps.coursewarehistoryextended.models import StudentModuleHistoryExtended
-            history_entries += StudentModuleHistoryExtended.objects.filter(
+            querysets.append(StudentModuleHistoryExtended.objects.filter(
                 # Django will sometimes try to join to courseware_studentmodule
                 # so just do an in query
                 student_module__in=[module.id for module in student_modules]
-            ).order_by('-id')
+            ).order_by('-id'))
 
         # If we turn off reading from multiple history tables, then we don't want to read from
         # StudentModuleHistory anymore, we believe that all history is in the Extended table.
         if settings.ENABLE_READING_FROM_MULTIPLE_HISTORY_TABLES:
             # we want to save later SQL queries on the model which allows us to prefetch
-            history_entries += StudentModuleHistory.objects.prefetch_related('student_module').filter(
+            querysets.append(StudentModuleHistory.objects.prefetch_related('student_module').filter(
                 student_module__in=student_modules
-            ).order_by('-id')
+            ).order_by('-id'))
+
+        return querysets
+
+    @staticmethod
+    def get_history(student_modules, limit=None, include_state=True):
+        """
+        Find history objects across multiple backend stores for the given StudentModules, most recent first.
+
+        Arguments:
+            student_modules: the StudentModules to find history for.
+            limit (int): if set, return at most this many of the most recent entries. The limit is applied
+                in the database, so older entries are never fetched.
+            include_state (bool): if False, don't fetch the ``state`` column, which can be large. Each entry
+                gets a ``state_size`` attribute instead: the length of its state, in characters.
+        """
+        history_entries = []
+
+        for queryset in BaseStudentModuleHistory._history_querysets(student_modules):
+            if not include_state:
+                queryset = queryset.defer('state').annotate(state_size=Length('state'))
+            if limit is None:
+                history_entries += queryset
+            elif len(history_entries) < limit:
+                history_entries += queryset[:limit - len(history_entries)]
 
         return history_entries
+
+    @staticmethod
+    def get_history_count(student_modules):
+        """
+        Return the number of history entries across multiple backend stores for the given StudentModules.
+        """
+        return sum(queryset.count() for queryset in BaseStudentModuleHistory._history_querysets(student_modules))
 
     @staticmethod
     def save_history_entry(student_module, history_model_cls, request_cache_key):

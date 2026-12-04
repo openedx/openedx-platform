@@ -1246,15 +1246,6 @@ def submission_history(request, course_id, learner_identifier, location):
     if (found_user_name != request.user.username) and (not staff_access):
         raise PermissionDenied
 
-    user_state_client = DjangoXBlockUserStateClient()
-    try:
-        history_entries = list(user_state_client.get_history(found_user_name, usage_key))
-    except DjangoXBlockUserStateClient.DoesNotExist:
-        return HttpResponse(escape(_('User {username} has never accessed problem {location}').format(
-            username=found_user_name,
-            location=location
-        )))
-
     # This is ugly, but until we have a proper submissions API that we can use to provide
     # the scores instead, it will have to do.
     csm = StudentModule.objects.filter(
@@ -1262,9 +1253,36 @@ def submission_history(request, course_id, learner_identifier, location):
         student__username=found_user_name,
         course_id=course_key)
 
-    scores = BaseStudentModuleHistory.get_history(csm)
+    # Each entry holds the learner's whole state for the problem, and a long history of a large state
+    # doesn't fit in a web worker's memory. Read the scores and the size of each state first, then load
+    # only the most recent states that fit within the limits (always at least the latest one).
+    scores = BaseStudentModuleHistory.get_history(
+        csm, limit=settings.SUBMISSION_HISTORY_MAX_ENTRIES, include_state=False
+    )
+    num_entries, state_size = 0, 0
+    for score in scores:
+        state_size += score.state_size or 0
+        if num_entries and state_size > settings.SUBMISSION_HISTORY_MAX_STATE_SIZE:
+            break
+        num_entries += 1
+    scores = scores[:num_entries]
 
-    if len(scores) != len(history_entries):
+    user_state_client = DjangoXBlockUserStateClient()
+    try:
+        history_entries = list(
+            user_state_client.get_history(found_user_name, usage_key, limit=max(num_entries, 1))
+        )
+    except DjangoXBlockUserStateClient.DoesNotExist:
+        return HttpResponse(escape(_('User {username} has never accessed problem {location}').format(
+            username=found_user_name,
+            location=location
+        )))
+
+    total_entries = BaseStudentModuleHistory.get_history_count(csm)
+
+    # A submission made between the two reads shifts one list against the other, so compare
+    # the dates rather than only the lengths.
+    if [score.created for score in scores] != [history.updated for history in history_entries]:
         log.warning(
             "Mismatch when fetching scores for student "
             "history for course %s, user %s, xblock %s. "
@@ -1281,13 +1299,14 @@ def submission_history(request, course_id, learner_identifier, location):
             for score in scores
         }
         scores = [
-            scores_by_date[history.updated]
+            scores_by_date.get(history.updated)
             for history in history_entries
         ]
 
     context = {
         'history_entries': history_entries,
         'scores': scores,
+        'total_entries': total_entries,
         'username': found_user_name,
         'location': location,
         'course_id': str(course_key)
