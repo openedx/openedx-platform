@@ -175,7 +175,7 @@ defusedxml==0.7.1
     #   python3-openid
     #   social-auth-core
     #   xblocks-core
-django==5.2.19
+django==5.2.20
     # via
     #   casbin-django-orm-adapter
     #   django-appconf
