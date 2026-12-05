@@ -89,7 +89,6 @@ from lms.djangoapps.courseware.model_data import FieldDataCache
 from lms.djangoapps.courseware.models import BaseStudentModuleHistory, StudentModule
 from lms.djangoapps.courseware.permissions import MASQUERADE_AS_STUDENT, VIEW_COURSE_HOME, VIEW_COURSEWARE
 from lms.djangoapps.courseware.toggles import course_is_invitation_only, courseware_mfe_search_is_enabled
-from lms.djangoapps.courseware.user_state_client import DjangoXBlockUserStateClient
 from lms.djangoapps.courseware.utils import (
     _use_new_financial_assistance_flow,
     create_financial_assistance_application,
@@ -1246,48 +1245,59 @@ def submission_history(request, course_id, learner_identifier, location):
     if (found_user_name != request.user.username) and (not staff_access):
         raise PermissionDenied
 
-    user_state_client = DjangoXBlockUserStateClient()
-    try:
-        history_entries = list(user_state_client.get_history(found_user_name, usage_key))
-    except DjangoXBlockUserStateClient.DoesNotExist:
-        return HttpResponse(escape(_('User {username} has never accessed problem {location}').format(
-            username=found_user_name,
-            location=location
-        )))
-
-    # This is ugly, but until we have a proper submissions API that we can use to provide
-    # the scores instead, it will have to do.
     csm = StudentModule.objects.filter(
         module_state_key=usage_key,
         student__username=found_user_name,
         course_id=course_key)
 
-    scores = BaseStudentModuleHistory.get_history(csm)
-
-    if len(scores) != len(history_entries):
-        log.warning(
-            "Mismatch when fetching scores for student "
-            "history for course %s, user %s, xblock %s. "
-            "%d scores were found, and %d history entries were found. "
-            "Matching scores to history entries by date for display.",
-            course_id,
-            found_user_name,
-            location,
-            len(scores),
-            len(history_entries),
+    # Each entry holds the learner's whole state for the problem, and a long history of a large state
+    # doesn't fit in a web worker's memory, so show it a page at a time. A page holds the most recent
+    # entries older than the ``before`` cursor (or of all): read their scores and state sizes first,
+    # then load the states of only as many entries as fit within the limits (always at least one).
+    before = request.GET.get('before')
+    try:
+        history_entries = BaseStudentModuleHistory.get_history(
+            csm, limit=settings.SUBMISSION_HISTORY_MAX_ENTRIES, include_state=False, before=before
         )
-        scores_by_date = {
-            score.created: score
-            for score in scores
-        }
-        scores = [
-            scores_by_date[history.updated]
-            for history in history_entries
-        ]
+    except ValueError:
+        history_entries = []
+    if not history_entries:
+        if before is not None:
+            return HttpResponse(escape(_('Invalid page.')))
+        return HttpResponse(escape(_('User {username} has never accessed problem {location}').format(
+            username=found_user_name,
+            location=location
+        )))
+
+    num_entries, state_size = 0, 0
+    for entry in history_entries:
+        state_size += entry.state_size or 0
+        if num_entries and state_size > settings.SUBMISSION_HISTORY_MAX_STATE_SIZE:
+            break
+        num_entries += 1
+    history_entries = history_entries[:num_entries]
+    BaseStudentModuleHistory.load_states(history_entries)
+
+    total_entries = BaseStudentModuleHistory.get_history_count(csm)
+    # The number of the first entry of this page in the whole history.
+    first_number = total_entries if before is None else BaseStudentModuleHistory.get_history_count(csm, before)
+
+    page_url = reverse('submission_history', kwargs={
+        'course_id': course_id,
+        'learner_identifier': learner_identifier,
+        'location': location,
+    })
+    older_url = None
+    if first_number > len(history_entries):
+        older_url = f"{page_url}?{urlencode({'before': history_entries[-1].cursor})}"
 
     context = {
-        'history_entries': history_entries,
-        'scores': scores,
+        # An empty state means that the state was deleted: show it as None.
+        'history_entries': [(entry, json.loads(entry.state or 'null') or None) for entry in history_entries],
+        'total_entries': total_entries,
+        'first_number': first_number,
+        'older_url': older_url,
+        'newest_url': page_url if before is not None else None,
         'username': found_user_name,
         'location': location,
         'course_id': str(course_key)
