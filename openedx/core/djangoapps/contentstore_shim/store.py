@@ -19,7 +19,6 @@ import crum
 from django.db.models import BooleanField, Case, CharField, F, QuerySet, Value, When
 from django.db.models.functions import Concat
 from django.db.transaction import atomic
-from fs.osfs import OSFS
 from opaque_keys.edx.keys import AssetKey, CourseKey
 from openedx_content import api as content_api
 from openedx_content.api import AssetPermissions
@@ -28,7 +27,6 @@ from openedx_content.models_api import Asset, AssetVersion, Draft, LearningPacka
 from xmodule.contentstore.content import ContentStore, ContentstoreAsset, StaticContent, StaticContentStream
 from xmodule.exceptions import NotFoundError
 from xmodule.modulestore.django import ASSET_IGNORE_REGEX
-from xmodule.util.misc import escape_invalid_characters
 from xmodule.util.sandboxing import course_code_library_asset_name
 
 from .models import MediaHashShim
@@ -92,9 +90,15 @@ class VersionedContentStoreShim(ContentStore):
     * ``legacy_flat_path`` is exactly the ``AssetKey`` name, and never changes.
     * ``title`` is exactly the ``displayname``, with no Unicode normalization.
       Each save can change it.
-    * ``path`` is the ``import_path`` that the asset was first saved with, if it
-      had a usable one (see below), or else the ``AssetKey`` name. Unlike
-      ``import_path``, it's never empty and never changes.
+    * ``path`` is set when the asset is first saved, and never changes. It's the
+      first of these which is a valid ``Asset.path`` and corresponds to the
+      ``AssetKey``:
+
+      1. the ``import_path``, e.g. ``images/photo.png``. Files uploaded to the
+         "Files" page don't have one.
+      2. the ``displayname``, which is usually the original filename, e.g.
+         ``My Photo.png``
+      3. the ``AssetKey`` name, e.g. ``My_Photo.png``
 
     The MD5 hash of each asset's data is stored in
     :class:`~.models.MediaHashShim`. The shim ignores any Assets that don't have
@@ -124,21 +128,24 @@ class VersionedContentStoreShim(ContentStore):
       the ``title`` column. On MySQL, that ignores case, accents, and Unicode
       normalization, so ``Photo.png`` also matches ``photo.png``. See the
       warning below.
-    * The legacy ``import_path`` of an asset is only kept if it's a valid
-      ``Asset.path`` that corresponds to the ``AssetKey``. Otherwise, the
-      ``AssetKey`` name is used as the path, and ``import_path`` will be
-      ``None``. For example, a path that is not NFC-normalized is not valid, so
-      ``"cafe\\u0301.txt"`` gets the path ``"cafe_.txt"``.
+    * The ``import_path`` of an asset is its ``path``, or ``None`` if that's the
+      same as the ``AssetKey`` name. So an ``import_path`` that can't be used as
+      the ``path`` (see above) is not kept. For example, a path that is not
+      NFC-normalized is not valid, so ``"cafe\\u0301.txt"`` gets the path
+      ``"cafe_.txt"``. On the other hand, a file that was uploaded as
+      ``My Photo.png`` has that as its ``import_path``, instead of ``None``.
     * Saving an existing asset again doesn't change its ``import_path``, but
       ``MongoContentStore`` replaces it (or clears it, if the new file was
-      uploaded to the "Files" page). This affects exports: both stores export
-      each file to the folder of its ``import_path``, with its ``displayname``
-      as the filename. So if ``images/photo.png`` is imported, and then replaced
-      by uploading ``images_photo.png`` (which has the same ``AssetKey``),
-      ``MongoContentStore`` exports it as ``images_photo.png``, but the shim
-      exports it as ``images/images_photo.png``. Importing that creates an asset
-      with the wrong ``AssetKey`` name, ``images_images_photo.png``, so
-      references to the original one will break if it's a different course.
+      uploaded to the "Files" page).
+    * Files are exported to their ``path``, so that importing the export creates
+      assets with the same ``AssetKey`` names. ``MongoContentStore``
+      uses the folder of the ``import_path``, and the ``displayname`` as the
+      filename. That's usually the same, but if the ``displayname`` doesn't
+      correspond to the ``AssetKey``, importing the export creates an asset with
+      a different ``AssetKey``, and if two assets in the same folder have the
+      same ``displayname``, one overwrites the other. In both stores, the
+      ``displayname`` itself is preserved by the policy file
+      (``policies/assets.json``).
 
     .. warning::
         Because ``displayname`` filters are not exact, the Authoring MFE's
@@ -168,17 +175,6 @@ class VersionedContentStoreShim(ContentStore):
            ``displayname``, so that it matches exactly like MongoDB does.
 
         We plan to fix this using option 2.
-
-    Both stores have these problems with exports, because they use the
-    ``displayname`` as the filename:
-
-    * If the ``displayname`` doesn't correspond to the ``AssetKey``, importing
-      the export creates an asset with a different ``AssetKey``. For example, an
-      asset ``moon.svg`` with the ``displayname`` ``"Moon Orbit.svg"`` is
-      exported as ``Moon Orbit.svg``, and imported as ``Moon_Orbit.svg``. Keep
-      this in mind before allowing users to edit the ``title`` of an asset.
-    * If two assets in the same folder have the same ``displayname``, one
-      overwrites the other in the export.
     """
 
     # Methods that act on a single asset
@@ -314,15 +310,11 @@ class VersionedContentStoreShim(ContentStore):
         asset, version = self._get_published_asset(location)
         if asset is None or version is None:
             raise NotFoundError(location)
-        # Like MongoContentStore, put the file in the subdirectory it was imported from (if any), but name it using
-        # its display name.
-        import_path = _get_import_path(asset, location.path)  # e.g. "images/photo.png" or None
-        if import_path is not None:
-            output_directory = output_directory + "/" + os.path.dirname(import_path)
-        os.makedirs(output_directory, exist_ok=True)
-        # e.g. "photo.png" or "My Photo.png"
-        export_name = escape_invalid_characters(name=version.title, invalid_char_list=["/", "\\"])
-        with _open_media(version.media) as source, OSFS(output_directory).open(export_name, "wb") as dest:
+        # Unlike MongoContentStore, don't use the display name as the filename, because it may not correspond to the
+        # AssetKey. The path does, so importing this file will create an asset with the same AssetKey name.
+        export_path = os.path.join(output_directory, asset.path)  # e.g. "/tmp/abc/static/images/photo.png"
+        os.makedirs(os.path.dirname(export_path), exist_ok=True)
+        with _open_media(version.media) as source, open(export_path, "wb") as dest:
             shutil.copyfileobj(source, dest)
 
     def generate_thumbnail(
@@ -531,22 +523,27 @@ class VersionedContentStoreShim(ContentStore):
         """
         Create the Asset for a new ``AssetKey`` (or restore a deleted one).
 
-        The Asset's path is the ``import_path`` if possible, so that the Asset
-        has the file's real path, or else the ``AssetKey`` name.
+        The Asset's path is the file's real path if possible: the
+        ``import_path``, or else the ``title``. If neither of them is a valid
+        path that corresponds to the ``AssetKey``, it's the ``AssetKey`` name.
 
         ``import_path`` is the path that the file was imported from, e.g.
         ``"images/photo.png"``, or ``None`` if it was uploaded (e.g. to the
-        "Files" page).
+        "Files" page). In that case, the ``title`` is the original filename,
+        e.g. ``"My Photo.png"``.
         """
-        name = location.path  # e.g. "photo.png" or "images_photo.png"
+        name = location.path  # e.g. "photo.png", "images_photo.png", or "My_Photo.png"
         path = name
-        if import_path and import_path != name:  # e.g. "images/photo.png"
-            if StaticContent.compute_location(location.course_key, import_path).path != name:
-                log.warning("Ignoring import_path %r which does not match the asset key %s", import_path, location)
-            elif not content_api.is_valid_asset_path(import_path):
-                log.info("Ignoring import_path %r which is not a valid asset path, for %s", import_path, location)
+        for candidate in (import_path, title):
+            if not candidate:
+                continue
+            if StaticContent.compute_location(location.course_key, candidate).path != name:
+                log.info("Not using %r as the path of %s, because it doesn't match the asset key", candidate, location)
+            elif not content_api.is_valid_asset_path(candidate):
+                log.info("Not using %r as the path of %s, because it's not a valid asset path", candidate, location)
             else:
-                path = import_path
+                path = candidate
+                break
         if not content_api.is_valid_asset_path(path):
             raise ValueError(f"Cannot store {location}: its name is not a valid asset path")
 
@@ -702,6 +699,10 @@ def _get_import_path(asset: Asset, name: str) -> str | None:
     Get the legacy ``import_path`` of the given asset. That's its path, unless
     it's the same as its ``AssetKey`` name (in which case, it was not imported
     from a subdirectory, or its import path was not valid).
+
+    This includes paths that came from the ``displayname`` of an uploaded file,
+    e.g. ``"My Photo.png"``, so that copying an asset to another course keeps
+    its path.
 
     For example, if ``asset.path`` is ``"images/photo.png"`` and ``name`` is
     ``"images_photo.png"``, this returns ``"images/photo.png"``. If both are

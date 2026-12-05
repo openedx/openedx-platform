@@ -276,7 +276,8 @@ class ContentStoreContractTestMixin:
         assert doc["locked"] is True
         assert isinstance(doc["uploadDate"], datetime)
         assert not doc.get("thumbnail_location")
-        assert not doc.get("import_path")
+        # It wasn't imported, but the shim uses the original filename as the path:
+        assert doc.get("import_path") in (None, "A Document.pdf")
 
     def test_listing_default_order(self):
         """With no sort, assets are listed in the order they were saved."""

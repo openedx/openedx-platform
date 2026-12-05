@@ -4,6 +4,10 @@ Tests for the parts of ``VersionedContentStoreShim`` that are specific to it
 """
 
 import hashlib
+import json
+import shutil
+from pathlib import Path
+from tempfile import mkdtemp
 from unittest import mock
 
 import ddt
@@ -157,6 +161,90 @@ class VersionedContentStoreShimTest(TestCase):
         self.store.save(StaticContent(location, "photo.png", "image/png", b"data", import_path="other/file.png"))
         assert self.get_asset("photo.png")
         assert self.store.find(location).import_path is None
+
+    @ddt.data(
+        # (uploaded filename, asset key name, expected Asset.path)
+        ("photo.png", "photo.png", "photo.png"),
+        ("My Photo (1).png", "My_Photo__1_.png", "My Photo (1).png"),
+        ("caf\u00e9.png", "caf\u00e9.png", "caf\u00e9.png"),
+        # Not a valid Asset.path, because it's not NFC-normalized. (The normalized path has a different asset key.)
+        ("cafe\u0301.png", "cafe_.png", "cafe_.png"),
+    )
+    @ddt.unpack
+    def test_uploaded_asset_path(self, filename, expected_name, expected_path):
+        """Uploaded files have no import_path, so the path is the filename."""
+        content = self.save(filename)
+        assert content.location.block_id == expected_name
+        asset = self.get_asset(expected_path)
+        assert asset.legacy_flat_path == expected_name
+        assert asset.versioning.published.title == filename
+
+    def test_displayname_not_matching_asset_key(self):
+        """
+        A displayname that doesn't correspond to the AssetKey is not used as the
+        path.
+        """
+        location = COURSE_KEY.make_asset_key("asset", "moon.svg")
+        self.store.save(StaticContent(location, "Orbit of the Moon", "image/svg+xml", b"data"))
+        assert self.get_asset("moon.svg").versioning.published.title == "Orbit of the Moon"
+
+    def test_copy_keeps_path(self):
+        """Copying an asset keeps its path, even if its displayname has changed."""
+        content = self.save("My Photo.png")
+        self.store.set_attr(content.location, "displayname", "New name")
+        self.store.copy_all_course_assets(COURSE_KEY, OTHER_COURSE_KEY)
+        copy = self.get_asset("My Photo.png", course_key=OTHER_COURSE_KEY)
+        assert copy.legacy_flat_path == "My_Photo.png"
+        assert copy.versioning.published.title == "New name"
+
+    def export(self):
+        """
+        Export the course's assets. Returns a dict with the data of each file,
+        and the policy.
+
+        Also checks that importing each file would create an asset with the same
+        AssetKey as the original.
+        """
+        output_dir = Path(mkdtemp())
+        self.addCleanup(shutil.rmtree, output_dir)
+        static_dir = output_dir / "static"
+        self.store.export_all_for_course(COURSE_KEY, str(static_dir), str(output_dir / "assets.json"))
+        files = {str(f.relative_to(static_dir)): f.read_bytes() for f in static_dir.rglob("*") if f.is_file()}
+        policy = json.loads((output_dir / "assets.json").read_text())
+        assert {StaticContent.compute_location(COURSE_KEY, path).path for path in files} == set(policy)
+        assert len(files) == len(policy)
+        return files, policy
+
+    def test_export_uploaded(self):
+        self.save("My Photo.png", b"photo")
+        self.save("caf\u00e9.png", b"NFC")
+        self.save("cafe\u0301.png", b"NFD")
+        files, policy = self.export()
+        assert files == {"My Photo.png": b"photo", "caf\u00e9.png": b"NFC", "cafe_.png": b"NFD"}
+        assert policy["cafe_.png"]["displayname"] == "cafe\u0301.png"
+
+    def test_export_replaced(self):
+        """
+        An imported file that's replaced by uploading a file with the same
+        AssetKey is exported to its original path.
+        """
+        self.save("photo.png", b"old", import_path="images/photo.png")
+        self.save("images_photo.png", b"new")
+        files, policy = self.export()
+        assert files == {"images/photo.png": b"new"}
+        assert policy["images_photo.png"]["displayname"] == "images_photo.png"
+
+    def test_export_unrelated_displaynames(self):
+        """
+        The displayname doesn't affect the exported filename, even if it's not a
+        valid filename or not unique.
+        """
+        for filename, displayname in [("a.svg", "The Moon"), ("b.svg", "The Moon"), ("c.svg", "../Sun/Moon"), ("d", "")]:
+            content = self.save(filename, filename.encode())
+            self.store.set_attr(content.location, "displayname", displayname)
+        files, policy = self.export()
+        assert files == {"a.svg": b"a.svg", "b.svg": b"b.svg", "c.svg": b"c.svg", "d": b"d"}
+        assert policy["a.svg"]["displayname"] == policy["b.svg"]["displayname"] == "The Moon"
 
     def test_invalid_name(self):
         location = COURSE_KEY.make_asset_key("asset", "..")
