@@ -81,13 +81,17 @@ def _get_cached_dynamic_partitions(course: "CourseBlock") -> list[UserPartition]
     Generating them takes database queries, and Studio's course outline asks for a course's
     partitions over a thousand times per request on a large course.
 
-    The built-in generators read only two things from the course: its ID, and the IDs of its
-    static user_partitions, which they check so they don't create a partition with an ID that's
-    already taken. Everything else they use comes from the database or settings. The key is built
-    from those two things, so it changes if a static partition is added or removed during a
-    request, which Studio's group configuration handlers do. (Don't key on the course object
-    itself: XBlock.__repr__ renders every field on the course, which cost more than the work
-    being cached.)
+    The built-in generators read only two things from the course object: its ID, and the IDs of
+    its static user_partitions, which they check so they don't create a partition with an ID
+    that's already taken. The key is built from those two things, so it changes if a static
+    partition is added or removed during a request, which Studio's group configuration handlers
+    do. (Don't key on the course object itself: XBlock.__repr__ renders every field on the
+    course, which cost more than the work being cached.)
+
+    The teams generator also reads the course's teams_configuration, but loads it from the
+    modulestore by course key. That isn't part of the key, so a change to the team sets during a
+    request won't be picked up until the next one. Everything else the generators use comes from
+    the database or settings.
     """
     cache_key = (course.id, frozenset(partition.id for partition in course.user_partitions))
     request_cache = RequestCache(_DYNAMIC_PARTITIONS_CACHE_NAMESPACE)
