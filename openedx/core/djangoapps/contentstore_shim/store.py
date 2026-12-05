@@ -77,13 +77,29 @@ class VersionedContentStoreShim(ContentStore):
       history is kept, and saving an asset with the same ``AssetKey`` later will
       restore it with a new version.
 
-    Each asset's legacy ``AssetKey`` name (``AssetKey.path``, a.k.a.
-    ``AssetLocator.block_id``, e.g. ``images_photo.png``) is stored in
-    ``Asset.legacy_flat_path``, while ``Asset.path`` holds the file's real path
-    (e.g. ``images/photo.png``) when it's known. The MD5 hash of each asset's
-    data is stored in :class:`~.models.MediaHashShim`. The shim ignores any
-    Assets that don't have a ``legacy_flat_path`` (e.g. which were created
-    without using the shim), until it saves an asset with the same path.
+    The legacy names of each asset are stored as follows:
+
+    ================================ ========================== ====================
+    Legacy                           ``openedx_content``        Example
+    ================================ ========================== ====================
+    ``AssetKey`` name [1]_           ``Asset.legacy_flat_path`` ``images_photo.png``
+    ``displayname`` (``.name``)      ``AssetVersion.title``     ``photo.png``
+    ``import_path`` (approximately)  ``Asset.path``             ``images/photo.png``
+    ================================ ========================== ====================
+
+    .. [1] ``AssetKey.path``, a.k.a. ``AssetLocator.block_id``
+
+    * ``legacy_flat_path`` is exactly the ``AssetKey`` name, and never changes.
+    * ``title`` is exactly the ``displayname``, with no Unicode normalization.
+      Each save can change it.
+    * ``path`` is the ``import_path`` that the asset was first saved with, if it
+      had a usable one (see below), or else the ``AssetKey`` name. Unlike
+      ``import_path``, it's never empty and never changes.
+
+    The MD5 hash of each asset's data is stored in
+    :class:`~.models.MediaHashShim`. The shim ignores any Assets that don't have
+    a ``legacy_flat_path`` (e.g. which were created without using the shim),
+    until it saves an asset with the same path.
 
     Differences from ``MongoContentStore``:
 
@@ -104,10 +120,65 @@ class VersionedContentStoreShim(ContentStore):
     * ``get_all_content_for_course()`` only supports the subset of MongoDB query
       syntax described in :mod:`.mongo_query`, and ignores the ``user_language``
       filter param.
+    * Filtering by ``displayname`` is not exact, because it uses the collation of
+      the ``title`` column. On MySQL, that ignores case, accents, and Unicode
+      normalization, so ``Photo.png`` also matches ``photo.png``. See the
+      warning below.
     * The legacy ``import_path`` of an asset is only kept if it's a valid
       ``Asset.path`` that corresponds to the ``AssetKey``. Otherwise, the
       ``AssetKey`` name is used as the path, and ``import_path`` will be
-      ``None``.
+      ``None``. For example, a path that is not NFC-normalized is not valid, so
+      ``"cafe\\u0301.txt"`` gets the path ``"cafe_.txt"``.
+    * Saving an existing asset again doesn't change its ``import_path``, but
+      ``MongoContentStore`` replaces it (or clears it, if the new file was
+      uploaded to the "Files" page). This affects exports: both stores export
+      each file to the folder of its ``import_path``, with its ``displayname``
+      as the filename. So if ``images/photo.png`` is imported, and then replaced
+      by uploading ``images_photo.png`` (which has the same ``AssetKey``),
+      ``MongoContentStore`` exports it as ``images_photo.png``, but the shim
+      exports it as ``images/images_photo.png``. Importing that creates an asset
+      with the wrong ``AssetKey`` name, ``images_images_photo.png``, so
+      references to the original one will break if it's a different course.
+
+    .. warning::
+        Because ``displayname`` filters are not exact, the Authoring MFE's
+        "Files" page can overwrite a file without asking for confirmation.
+
+        Before uploading N files, the MFE requests the assets with those names
+        (``?display_name=...&page_size=N``), and only asks for confirmation if
+        the ``displayname`` of a returned asset is exactly the same as the name
+        of a new file. If ``Photo.png`` and ``photo.png`` both exist, and the
+        user uploads ``photo.png``, the only result may be ``Photo.png``. Then
+        the MFE finds no conflict, and the upload replaces ``photo.png``. (The
+        old version is still in the asset's history.)
+
+        Options for fixing this:
+
+        1. In the MFE, don't limit the results to the number of files (and load
+           all the pages, if there's more than one). It already ignores any
+           results that aren't an exact match. This is the simplest fix, and it
+           works with both stores.
+        2. Check for conflicts using the ``AssetKey`` instead of the
+           ``displayname``, since that's what determines which file is replaced.
+           This also fixes a problem that both stores have: uploading
+           ``My_Photo.png`` replaces ``My Photo.png`` without confirmation. The
+           MFE doesn't know what ``AssetKey`` a new file will get, so this needs
+           a change to the REST API too.
+        3. In the shim, use a case-sensitive collation to compare the
+           ``displayname``, so that it matches exactly like MongoDB does.
+
+        We plan to fix this using option 2.
+
+    Both stores have these problems with exports, because they use the
+    ``displayname`` as the filename:
+
+    * If the ``displayname`` doesn't correspond to the ``AssetKey``, importing
+      the export creates an asset with a different ``AssetKey``. For example, an
+      asset ``moon.svg`` with the ``displayname`` ``"Moon Orbit.svg"`` is
+      exported as ``Moon Orbit.svg``, and imported as ``Moon_Orbit.svg``. Keep
+      this in mind before allowing users to edit the ``title`` of an asset.
+    * If two assets in the same folder have the same ``displayname``, one
+      overwrites the other in the export.
     """
 
     # Methods that act on a single asset
