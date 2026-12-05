@@ -23,7 +23,7 @@ from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory, check_mongo_calls_range
 
 from .. import api, manifest
-from ..data import GeneratedArchive, GenerationResult, PruneResult
+from ..data import GeneratedArchive, Outcome, PassResult
 from ..models import OfflineArchive, OfflineCourse
 from ..storage import get_archive_storage
 from ..toggles import ENABLE_OFFLINE_CONTENT
@@ -134,7 +134,7 @@ class GenerateCourseTest(OfflineContentTestCase):
     def test_records_leaf_blocks_of_the_published_branch(self):
         result = api.generate_course(self.course_key)
 
-        assert result == GenerationResult(self.course_key, enabled=True, mobile_available=True, unsupported=3)
+        assert result == PassResult(self.course_key, Outcome.DONE, unsupported=3)
         rows = self.rows()
         assert set(rows) == {canonical(leaf) for leaf in self.leaves}
         assert self.version() is not None
@@ -168,13 +168,13 @@ class GenerateCourseTest(OfflineContentTestCase):
             api.prune_course(self.course_key),
         ]
 
-        assert [type(result) for result in results] == [str, GeneratedArchive, GenerationResult, PruneResult]
+        assert [type(result) for result in results] == [str, GeneratedArchive, PassResult, PassResult]
 
     def test_disabled_course_is_left_alone(self):
         with override_waffle_flag(ENABLE_OFFLINE_CONTENT, False), self.assertLogs(api.log, "INFO") as logs:
             result = api.generate_course(self.course_key)
 
-        assert result == GenerationResult(self.course_key, enabled=False)
+        assert result == PassResult(self.course_key, Outcome.DISABLED)
         assert logs.records[-1].getMessage() == f"Offline content for {self.course_key}: disabled; nothing generated."
         assert not OfflineArchive.objects.exists()
 
@@ -188,7 +188,7 @@ class GenerateCourseTest(OfflineContentTestCase):
         with self.assertLogs(api.log, "INFO") as logs:
             result = api.generate_course(self.course_key)
 
-        assert result == GenerationResult(self.course_key, enabled=True, mobile_available=False)
+        assert result == PassResult(self.course_key, Outcome.NOT_AVAILABLE_ON_MOBILE)
         assert logs.records[-1].getMessage() == (
             f"Offline content for {self.course_key}: not available on mobile; nothing generated."
         )
@@ -209,22 +209,23 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         assert [call.kwargs.get("depth", 0) for call in get_course.call_args_list] == [None]
         version.assert_called_once_with(self.course_key)
-        assert not result.published_again  # the version read with the course is the course index's
+        assert result.outcome == Outcome.DONE  # the version read with the course is the course index's
 
     def test_the_published_version_is_read_under_the_course_lock(self):
         assert locks_and_version_reads(api.generate_course, self.course_key) == ["lock", "version"]
 
-    def test_a_first_pass_over_a_course_published_again_since_it_was_read_writes_nothing(self):
+    def test_a_first_pass_over_a_course_published_again_since_it_was_read_writes_only_its_course_row(self):
         publish = partial(BlockFactory.create, parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
 
         with publish_after_the_first("_published_course", publish), self.assertLogs(api.log, "INFO") as logs:
             result = api.generate_course(self.course_key)
 
-        assert result == GenerationResult(self.course_key, enabled=True, published_again=True)
+        assert result == PassResult(self.course_key, Outcome.PUBLISHED_AGAIN)
         assert logs.records[-1].getMessage() == (
             f"Offline content for {self.course_key}: published again since this pass read it; left to the next pass."
         )
-        assert not OfflineCourse.objects.exists()
+        assert self.version() is not None
+        assert not OfflineArchive.objects.exists()
 
     def test_a_key_with_a_branch_reads_the_published_course(self):
         BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE, publish_item=False)
@@ -238,7 +239,7 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         result = api.generate_course(self.course_key.replace(org=self.course_key.org.upper()))
 
-        assert (result.found, result.removed) == (False, 0)
+        assert (result.outcome, result.removed) == (Outcome.NOT_FOUND, 0)
         assert len(self.rows()) == 3
 
     def test_a_pass_reads_no_diagnostics_of_the_rows(self):
@@ -372,7 +373,7 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         assert {call.args[3].type for call in load.call_args_list} <= {"course"}
 
-    def test_a_row_that_exists_already_fails_the_pass(self):
+    def test_a_row_that_exists_already_fails_the_pass_and_leaves_only_the_course_row(self):
         bulk_create = OfflineArchive.objects.bulk_create
 
         def insert_first(rows, **kwargs):
@@ -383,7 +384,8 @@ class GenerateCourseTest(OfflineContentTestCase):
                 pytest.raises(IntegrityError):
             api.generate_course(self.course_key)
 
-        assert not OfflineCourse.objects.exists()
+        assert self.version() is not None
+        assert not OfflineArchive.objects.exists()
 
     def test_a_leaf_in_two_units_is_recorded_once(self):
         sequential = self.store.get_item(self.store.get_parent_location(self.vertical.location))
@@ -437,7 +439,7 @@ class GenerateCourseTest(OfflineContentTestCase):
         with self.assertLogs(api.log, "INFO") as logs:
             result = api.generate_course(self.course_key)
 
-        assert result == GenerationResult(self.course_key, enabled=True, found=False, removed=3)
+        assert result == PassResult(self.course_key, Outcome.NOT_FOUND, removed=3)
         assert logs.records[-1].getMessage() == (
             f"Offline content for {self.course_key}: course not found; 3 row(s) removed."
         )
@@ -620,7 +622,7 @@ class PruneCourseTest(OfflineContentTestCase):
 
         result = self.commit(api.prune_course, self.course_key)
 
-        assert result == PruneResult(self.course_key, enabled=False, removed=3)
+        assert result == PassResult(self.course_key, Outcome.DISABLED, removed=3)
         assert not self.rows()
         assert not get_archive_storage().exists(path)
         assert self.version() not in (None, version)
@@ -649,7 +651,7 @@ class PruneCourseTest(OfflineContentTestCase):
 
         result = api.prune_course(self.course_key)
 
-        assert result == PruneResult(self.course_key, enabled=True, mobile_available=True, removed=1)
+        assert result == PassResult(self.course_key, Outcome.DONE, removed=1)
         assert set(self.rows()) == {canonical(self.first), canonical(self.second)}
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
@@ -679,7 +681,7 @@ class PruneCourseTest(OfflineContentTestCase):
             result = api.prune_course(self.course_key)
 
         assert [read.call_count for read in reads] == [0] * len(spies)
-        assert result == PruneResult(self.course_key, enabled=True, mobile_available=True)
+        assert result == PassResult(self.course_key, Outcome.DONE)
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_course_that_is_not_found_loses_everything(self):
@@ -688,7 +690,7 @@ class PruneCourseTest(OfflineContentTestCase):
 
         result = self.commit(api.prune_course, self.course_key)
 
-        assert result == PruneResult(self.course_key, enabled=True, found=False, removed=3)
+        assert result == PassResult(self.course_key, Outcome.NOT_FOUND, removed=3)
         assert not self.rows()
         assert not get_archive_storage().exists(path)
 
@@ -700,7 +702,7 @@ class PruneCourseTest(OfflineContentTestCase):
 
         result = self.commit(api.prune_course, self.course_key)
 
-        assert result == PruneResult(self.course_key, enabled=True, mobile_available=False, removed=3)
+        assert result == PassResult(self.course_key, Outcome.NOT_AVAILABLE_ON_MOBILE, removed=3)
         assert not self.rows()
         assert not get_archive_storage().exists(path)
         assert self.version() not in (None, version)
@@ -715,7 +717,7 @@ class PruneCourseTest(OfflineContentTestCase):
                 self.assertLogs(api.log, "INFO") as logs:
             result = api.prune_course(self.course_key)
 
-        assert result == PruneResult(self.course_key, enabled=True, published_again=True)
+        assert result == PassResult(self.course_key, Outcome.PUBLISHED_AGAIN)
         assert logs.records[-1].getMessage().endswith("since this pass read it; nothing removed, run the prune again.")
         assert len(self.rows()) == 4
 
@@ -730,7 +732,7 @@ class PruneCourseTest(OfflineContentTestCase):
         with publish_after_the_first("_published_version", publish), self.assertLogs(api.log, "INFO") as logs:
             result = api.prune_course(self.course_key)
 
-        assert result == PruneResult(self.course_key, enabled=False, published_again=True)
+        assert result == PassResult(self.course_key, Outcome.PUBLISHED_AGAIN)
         assert logs.records[-1].getMessage() == (
             f"Offline content for {self.course_key}: published again since this pass read it; nothing removed, "
             "run the prune again."
@@ -751,7 +753,10 @@ class PruneCourseTest(OfflineContentTestCase):
                 with row_locks_in_sql(), CaptureQueriesContext(connection) as queries:
                     function(self.course_key)
 
-                manifest_sql = [query["sql"] for query in queries if "offline_content_" in query["sql"]]
+                manifest_sql = [  # the course table where it is locked: generation ensures its row beforehand
+                    query["sql"] for query in queries
+                    if "offline_content_offlinearchive" in query["sql"] or query["sql"].endswith(FOR_UPDATE)
+                ]
                 assert '"offline_content_offlinecourse"' in manifest_sql[0]
                 assert [sql for sql in manifest_sql if sql.endswith(FOR_UPDATE)] == manifest_sql[:1]  # its only lock
                 assert any('"offline_content_offlinearchive"' in sql for sql in manifest_sql[1:])

@@ -59,7 +59,7 @@ Operating it
 course gone, block no longer published). ``--all`` takes the courses of the split modulestore's course index in
 key order, a page at a time, and ``--start-after <key>`` resumes an interrupted run after the last course it
 printed; with ``--prune`` it takes the courses of the manifest. Passes over one course run one at a time; a pass
-that finds the course published again since it read it writes nothing and leaves the work to the next one,
+that finds the course published again since it read it writes no archive row and leaves the work to the next one,
 except a prune, which says that it removed nothing and can be run again: a publish queues no pass with the flag
 off, and one that removes nothing for a course not available on mobile.
 

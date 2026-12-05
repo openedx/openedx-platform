@@ -21,7 +21,7 @@ from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.inheritance import InheritanceMixin
 
 from . import manifest as _manifest
-from .data import GeneratedArchive, GenerationResult, PruneResult
+from .data import GeneratedArchive, Outcome, PassResult
 from .models import OfflineArchive as _OfflineArchive
 from .storage import delete_archive as _delete_archive
 from .toggles import is_offline_content_enabled as _is_offline_content_enabled
@@ -75,40 +75,44 @@ def get_generated_archives(usage_keys: Iterable[UsageKey]) -> dict[UsageKey, Gen
     return {archive.usage_key: archive for archive in _manifest.generated_archives(usage_keys)}
 
 
-def generate_course(course_key: CourseKey) -> GenerationResult:
+def generate_course(course_key: CourseKey) -> PassResult:
     """
     Bring the manifest of ``course_key`` in line with its published branch and return what the pass did.
 
     Nothing happens while offline content is disabled for the course or it is not available on mobile, and nothing
-    is written when it was published again since the pass read it; a course not found loses its rows. A leaf whose
-    type has ``content_view`` gets a ``pending`` row when it has none or a bare one (``unsupported``, no reason, no
-    build) and keeps any other; any other leaf gets a bare row. Rows of blocks no longer published go, their
-    archives after the outermost commit; the version moves once when a ``generated`` row goes or turns bare. Leaves
-    to render are counted, not changed: an out-of-date archive is served until rebuilt (ADR-003, decision 5).
+    but a first pass's course row is written when it was published again since the pass read it; a course not found
+    loses its rows. A leaf whose type has ``content_view`` gets a ``pending`` row when it has none or a bare one
+    (``unsupported``, no reason, no build) and keeps any other; any other leaf gets a bare row. Rows of blocks no
+    longer published go, their archives after the outermost commit; the version moves once when a ``generated`` row
+    goes or turns bare. Leaves to render are counted, not changed: an out-of-date archive is served until rebuilt
+    (ADR-003, decision 5).
     """
     course_key = _canonical(course_key)
 
     if not _is_offline_content_enabled(course_key):
         log.info("Offline content for %s: disabled; nothing generated.", course_key)
-        return GenerationResult(course_key, enabled=False)
+        return PassResult(course_key, Outcome.DISABLED)
 
     course = _published_course(course_key)
 
     if course is not None and not course.mobile_available:
         log.info("Offline content for %s: not available on mobile; nothing generated.", course_key)
 
-        return GenerationResult(course_key, enabled=True, mobile_available=False)
+        return PassResult(course_key, Outcome.NOT_AVAILABLE_ON_MOBILE)
+
+    if course is not None:  # the course's row, committed before the pass's transaction
+        _manifest.ensure_course(course_key)
 
     with transaction.atomic():
-        course_id = _manifest.lock_course(course_key, create=course is not None)
+        course_id = _manifest.lock_course(course_key)
 
         if _published_version(course_key) != (course.version if course else ""):  # read under the course's lock
-            transaction.set_rollback(True)  # writes nothing, not even the course row of a first pass
+            transaction.set_rollback(True)
             log.info(
                 "Offline content for %s: published again since this pass read it; left to the next pass.", course_key
             )
 
-            return GenerationResult(course_key, enabled=True, published_again=True)
+            return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
 
         rows = _manifest.archive_rows(course_id)
 
@@ -116,7 +120,7 @@ def generate_course(course_key: CourseKey) -> GenerationResult:
             removed = _apply_changes(course_key, course_id, removals=rows.values())
             log.info("Offline content for %s: course not found; %d row(s) removed.", course_key, removed)
 
-            return GenerationResult(course_key, enabled=True, found=False, removed=removed)
+            return PassResult(course_key, Outcome.NOT_FOUND, removed=removed)
 
         new, promote, demote, to_render = [], [], [], 0
 
@@ -128,12 +132,9 @@ def generate_course(course_key: CourseKey) -> GenerationResult:
                 new.append((leaf.usage_key, leaf.supported))
                 continue
 
-            # A bare row (unsupported, no reason, no build) is what a type without content_view gets.
-            bare = (row.status, row.detail, row.built_on) == (_OfflineArchive.Status.UNSUPPORTED, "", None)
-
-            if leaf.supported and bare:  # the type gained content_view
+            if leaf.supported and row.bare:  # the type gained content_view
                 promote.append(row.pk)
-            elif not leaf.supported and not bare:  # the type lost it
+            elif not leaf.supported and not row.bare:  # the type lost it
                 demote.append(row)
 
         removed = _apply_changes(course_key, course_id, removals=rows.values(), new=new, promote=promote, demote=demote)
@@ -146,13 +147,12 @@ def generate_course(course_key: CourseKey) -> GenerationResult:
         course_key, supported, unsupported, removed, to_render,
     )
 
-    return GenerationResult(
-        course_key, enabled=True, mobile_available=True, supported=supported, unsupported=unsupported, removed=removed,
-        to_render=to_render,
+    return PassResult(
+        course_key, Outcome.DONE, supported=supported, unsupported=unsupported, removed=removed, to_render=to_render
     )
 
 
-def prune_course(course_key: CourseKey) -> PruneResult:
+def prune_course(course_key: CourseKey) -> PassResult:
     """
     Remove what must no longer exist for ``course_key`` and return what the prune did.
 
@@ -162,16 +162,17 @@ def prune_course(course_key: CourseKey) -> PruneResult:
     pass is sure to follow that publish (ADR-003, decisions 2 and 9).
     """
     course_key = _canonical(course_key)
-    enabled = _is_offline_content_enabled(course_key)
 
-    if enabled:
-        course = _published_keys(course_key)
-        version = course.version if course else ""
-    else:  # no course is read, only its published version
-        course, version = None, _published_version(course_key)
+    if not _is_offline_content_enabled(course_key):  # no course is read, only its published version
+        course, version, outcome = None, _published_version(course_key), Outcome.DISABLED
+    elif (course := _published_keys(course_key)) is None:
+        version, outcome = "", Outcome.NOT_FOUND
+    else:
+        version = course.version
+        outcome = Outcome.DONE if course.mobile_available else Outcome.NOT_AVAILABLE_ON_MOBILE
 
     with transaction.atomic():
-        course_id = _manifest.lock_course(course_key, create=False)
+        course_id = _manifest.lock_course(course_key)
 
         if _published_version(course_key) != version:  # read under the course's lock
             transaction.set_rollback(True)
@@ -180,22 +181,16 @@ def prune_course(course_key: CourseKey) -> PruneResult:
                 "again.", course_key,
             )
 
-            return PruneResult(course_key, enabled=enabled, published_again=True)
+            return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
 
         rows = _manifest.archive_rows(course_id).values()
 
-        if course is not None and course.mobile_available:
+        if outcome == Outcome.DONE:
             rows = [row for row in rows if row.usage_key not in course.keys]
 
         removed = _apply_changes(course_key, course_id, removals=rows)
 
-    if not enabled:
-        return PruneResult(course_key, enabled=False, removed=removed)
-
-    return PruneResult(
-        course_key, enabled=True, found=course is not None, mobile_available=course and course.mobile_available,
-        removed=removed,
-    )
+    return PassResult(course_key, outcome, removed=removed)
 
 
 def iter_course_keys(start_after: CourseKey | None = None) -> Iterator[CourseKey]:
@@ -396,12 +391,16 @@ def _apply_changes(
     demote: Collection[_manifest.ArchiveRow] = (),
 ) -> int:
     """
-    Apply a pass's changes to the manifest (:func:`manifest.apply_changes`), have the archives that no row points at
-    any more deleted after the outermost transaction commits, and return how many rows were removed.
+    Apply a pass's changes to the manifest (:func:`manifest.apply_changes`) and return how many rows were removed.
+
+    A ``generated`` row that goes or turns bare moves the course's version, once, and its archive, which no row
+    points at any more, is deleted after the outermost transaction commits (ADR-003, decision 5).
     """
-    paths = _manifest.apply_changes(course_id, new=new, promote=promote, demote=demote, removals=removals)
+    _manifest.apply_changes(course_id, new=new, promote=promote, demote=demote, removals=removals)
+    paths = [row.path for row in (*demote, *removals) if row.status == _OfflineArchive.Status.GENERATED]
 
     if paths:
+        _manifest.move_version(course_id)
         transaction.on_commit(lambda: _delete_archives(course_key, paths))
 
     return len(removals)

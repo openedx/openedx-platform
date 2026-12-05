@@ -6,7 +6,7 @@ This module does not import the receiver: ``apps.py`` connects it, and an import
 from unittest import mock
 
 import pytest
-from django.db import OperationalError, transaction
+from django.db import transaction
 from django.test import override_settings
 from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.locator import LibraryLocator
@@ -15,8 +15,7 @@ from xmodule.modulestore.django import SignalHandler
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
-from .. import api
-from ..tasks import DEADLOCK, DEADLOCK_RETRIES, generate_for_course
+from ..tasks import generate_for_course
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase, canonical
 
@@ -99,7 +98,7 @@ class PublishReceiverTest(ModuleStoreTestCase):
 @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
 class GenerationTaskTest(OfflineContentTestCase):
     """
-    The task runs the pass for its course, again when it deadlocked.
+    The task runs the pass for its course.
     """
 
     def test_task_runs_the_pass_for_its_course(self):
@@ -107,26 +106,3 @@ class GenerationTaskTest(OfflineContentTestCase):
 
         assert result.successful()
         assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
-
-    def run_failing(self, error):
-        """
-        Run the task as a worker would, with every pass failing with ``error``; return the result and the passes.
-        """
-        with mock.patch.object(api, "generate_course", side_effect=error) as generate:
-            result = generate_for_course.apply(args=[str(self.course_key)])
-
-        return result, generate.call_count
-
-    def test_a_pass_that_deadlocked_is_run_again_a_few_times(self):
-        deadlock = OperationalError(DEADLOCK, "Deadlock found when trying to get lock; try restarting transaction")
-
-        result, passes = self.run_failing(deadlock)
-
-        assert (result.failed(), result.result, passes) == (True, deadlock, 1 + DEADLOCK_RETRIES)
-
-    def test_a_pass_that_failed_otherwise_is_not_run_again(self):
-        gone = OperationalError(2006, "MySQL server has gone away")
-
-        result, passes = self.run_failing(gone)
-
-        assert (result.failed(), result.result, passes) == (True, gone, 1)

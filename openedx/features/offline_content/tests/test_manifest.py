@@ -27,7 +27,7 @@ class MoveVersionTest(TestCase):
         versions = []
 
         for _ in range(2):  # the second time, after the course's row was removed and created again
-            course_id = manifest.lock_course(self.course_key, create=True)
+            course_id = manifest.ensure_course(self.course_key)
             versions.append(OfflineCourse.objects.get(pk=course_id).version)
             manifest.move_version(course_id)
             versions.append(OfflineCourse.objects.get(pk=course_id).version)
@@ -69,18 +69,15 @@ class ApplyChangesTest(OfflineContentTestCase):
         demote, removals = [rows[key] for key in keys[:3]], [rows[key] for key in keys[3:]]
 
         with mock.patch.object(manifest, "BATCH_SIZE", 2), CaptureQueriesContext(connection) as queries:
-            paths = manifest.apply_changes(self.course_id, promote=promote, demote=demote, removals=removals)
+            manifest.apply_changes(self.course_id, promote=promote, demote=demote, removals=removals)
 
         statements = [query["sql"] for query in queries]
         archive_writes = [  # each statement's verb and the number of rows it names
-            (sql.split()[0], sql.split(" IN (")[1].count(",") + 1) for sql in statements[:-1]
+            (sql.split()[0], sql.split(" IN (")[1].count(",") + 1) for sql in statements
             if '"offline_content_offlinearchive"' in sql
         ]
         assert archive_writes == [("UPDATE", 2), ("UPDATE", 1)] * 2 + [("DELETE", 2), ("DELETE", 1)]
-        assert len(statements) == 7
-        assert statements[-1].startswith('UPDATE "offline_content_offlinecourse" SET "version"')
-        assert statements[-1].endswith(f'"id" = {self.course_id}')
-        assert sorted(paths) == [f"{key.block_id}.zip" for key in keys]
+        assert len(statements) == 6
 
     def test_the_transitions_set_exactly_their_fields(self):
         promoted, demoted, untouched = (canonical(leaf) for leaf in self.leaves)

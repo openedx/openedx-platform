@@ -2,6 +2,7 @@
 Public data classes of the offline content application, which ``api.py`` returns.
 """
 from datetime import datetime
+from enum import StrEnum
 
 from attrs import frozen
 from opaque_keys.edx.keys import CourseKey, UsageKey
@@ -21,45 +22,32 @@ class GeneratedArchive:
     last_modified: datetime
 
 
-@frozen
-class GenerationResult:
+class Outcome(StrEnum):
     """
-    An offline content generation result over a course.
+    How a pass over a course ended: ``done``, or why it did not do all of its work.
 
-    It did nothing when:
-        - offline content is disabled for the course - ``enabled``
-        - the course was ``published_again`` since the pass read it (the next pass does the work)
-        - it is not available on mobile - ``mobile_available``
+    ``published again``: the course was published again since the pass read it, so nothing was removed; the next
+    generation pass does the work, and a prune must be run again.
+    """
+    DONE = "done"
+    DISABLED = "disabled"  # offline content is disabled for the course
+    NOT_FOUND = "not found"
+    NOT_AVAILABLE_ON_MOBILE = "not available on mobile"
+    PUBLISHED_AGAIN = "published again"
 
-    A course that is not ``found`` loses its rows.
 
-    ``supported`` and ``unsupported`` count the published blocks whose type has or lacks ``content_view``
-    ``removed`` count the rows removed.
-    ``to_render`` counts the supported blocks that a later step renders.
+@frozen
+class PassResult:
+    """
+    What a generation pass or a prune did over a course.
+
+    ``removed`` counts the rows removed. A generation pass that is done also counts the published leaf blocks whose
+    type has or lacks ``content_view`` (``supported``, ``unsupported``) and the supported ones a later step renders
+    (``to_render``).
     """
     course_key: CourseKey
-    enabled: bool
-    published_again: bool = False
-    found: bool = True
-    mobile_available: bool | None = None
+    outcome: Outcome
     supported: int = 0
     unsupported: int = 0
     removed: int = 0
     to_render: int = 0
-
-
-@frozen
-class PruneResult:
-    """
-    What one prune of a course did.
-
-    ``published_again``: the course was published again since the prune read it, so nothing was removed; run the
-    prune again. ``mobile_available`` is None when the prune did not read the course (offline content disabled),
-    found none, or the course was published again.
-    """
-    course_key: CourseKey
-    enabled: bool
-    published_again: bool = False
-    found: bool = True
-    mobile_available: bool | None = None
-    removed: int = 0

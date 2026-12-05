@@ -15,7 +15,7 @@ from xmodule.modulestore.mixed import MixedModuleStore
 from xmodule.modulestore.tests.factories import CourseFactory
 
 from .. import api, manifest
-from ..data import GenerationResult, PruneResult
+from ..data import Outcome, PassResult
 from ..models import OfflineArchive, OfflineCourse
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase
@@ -150,31 +150,25 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
 
         assert f"{self.course_key}: not available on mobile, removed 3 row(s)" in output
 
-    def test_reports_what_a_pass_counted(self):
-        result = GenerationResult(
-            self.course_key, enabled=True, mobile_available=True, supported=4, unsupported=3, removed=2, to_render=1
-        )
-        with mock.patch.object(api, "generate_course", return_value=result):
-            output = self.run_command("--course", str(self.course_key))
+    def test_prints_one_line_per_outcome_of_a_pass_and_of_a_prune(self):
+        lines = [
+            (Outcome.DONE, "4 supported, 3 unsupported, 2 removed, 1 to render", "removed 2 row(s)"),
+            (Outcome.DISABLED, "offline content is disabled, skipped", "offline content is disabled, removed 2 row(s)"),
+            (Outcome.NOT_FOUND, "not found, removed 2 row(s)", "not found, removed 2 row(s)"),
+            (Outcome.NOT_AVAILABLE_ON_MOBILE, "not available on mobile, skipped",
+             "not available on mobile, removed 2 row(s)"),
+            (Outcome.PUBLISHED_AGAIN, "published again since this pass read it; left to the next pass",
+             "published again since this prune read it; nothing removed, run the prune again"),
+        ]
+        for outcome, generated, pruned in lines:
+            with self.subTest(outcome):
+                result = PassResult(self.course_key, outcome, supported=4, unsupported=3, removed=2, to_render=1)
+                with mock.patch.object(api, "generate_course", return_value=result), \
+                        mock.patch.object(api, "prune_course", return_value=result):
+                    output = self.run_command("--course", str(self.course_key))
+                    output += self.run_command("--course", str(self.course_key), "--prune")
 
-        assert f"{self.course_key}: 4 supported, 3 unsupported, 2 removed, 1 to render" in output
-
-    def test_reports_a_course_published_again_during_the_pass(self):
-        result = GenerationResult(self.course_key, enabled=True, published_again=True)
-        with mock.patch.object(api, "generate_course", return_value=result):
-            output = self.run_command("--course", str(self.course_key))
-
-        assert f"{self.course_key}: published again since this pass read it; left to the next pass" in output
-
-    def test_a_prune_says_to_run_it_again_when_the_course_was_published_meanwhile(self):
-        output = "published again since this prune read it; nothing removed, run the prune again"
-        for enabled in (True, False):
-            with self.subTest(enabled=enabled):
-                result = PruneResult(self.course_key, enabled=enabled, published_again=True)
-                with mock.patch.object(api, "prune_course", return_value=result):
-                    printed = self.run_command("--course", str(self.course_key), "--prune")
-
-                assert f"{self.course_key}: {output}" in printed
+                assert output == f"{self.course_key}: {generated}\n{self.course_key}: {pruned}\n"
 
     @override_settings(SERVICE_VARIANT="lms")
     def test_refuses_to_run_outside_the_cms(self):

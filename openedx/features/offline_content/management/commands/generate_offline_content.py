@@ -26,6 +26,7 @@ from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
 
 from ... import api
+from ...data import Outcome
 
 log = logging.getLogger(__name__)
 
@@ -87,30 +88,22 @@ class Command(BaseCommand):
         Generate or prune ``course_key`` and return what to print for it.
         """
         result = api.prune_course(course_key) if prune else api.generate_course(course_key)
+        removed = f"removed {result.removed} row(s)"
+        skipped = removed if prune else "skipped"  # what a prune removes, a generation pass skips
 
-        if result.published_again and prune:
-            return "published again since this prune read it; nothing removed, run the prune again"
-
-        if result.published_again:
-            return "published again since this pass read it; left to the next pass"
-
-        reason = ""
-        if not result.enabled:
-            reason = "offline content is disabled"
-        elif not result.found:
-            reason = "not found"
-        elif not result.mobile_available:
-            reason = "not available on mobile"
-
-        if prune or not result.found:
-            return ", ".join(filter(None, [reason, f"removed {result.removed} row(s)"]))
-
-        if reason:
-            return f"{reason}, skipped"
-
-        counts = f"{result.supported} supported, {result.unsupported} unsupported, {result.removed} removed"
-
-        return f"{counts}, {result.to_render} to render"
+        return {
+            Outcome.DONE: removed if prune else (
+                f"{result.supported} supported, {result.unsupported} unsupported, {result.removed} removed, "
+                f"{result.to_render} to render"
+            ),
+            Outcome.DISABLED: f"offline content is disabled, {skipped}",
+            Outcome.NOT_FOUND: f"not found, {removed}",
+            Outcome.NOT_AVAILABLE_ON_MOBILE: f"not available on mobile, {skipped}",
+            Outcome.PUBLISHED_AGAIN: (
+                "published again since this prune read it; nothing removed, run the prune again" if prune
+                else "published again since this pass read it; left to the next pass"
+            ),
+        }[result.outcome]
 
     @staticmethod
     def _course_keys(options: dict):
