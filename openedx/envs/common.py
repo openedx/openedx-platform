@@ -896,6 +896,23 @@ CELERY_DEFAULT_EXCHANGE = Derived(lambda settings: f'edx.{settings.SERVICE_VARIA
 CELERY_DEFAULT_QUEUE = Derived(lambda settings: settings.DEFAULT_PRIORITY_QUEUE)
 CELERY_DEFAULT_ROUTING_KEY = CELERY_DEFAULT_QUEUE = Derived(lambda settings: settings.DEFAULT_PRIORITY_QUEUE)
 
+# .. toggle_name: CELERY_WORKER_WARM_UP_AND_FREEZE_GC
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: True
+# .. toggle_description: When True, a Celery worker's main process builds the URL reverse-lookup
+#   table and loads the modulestore classes once it has loaded the application, then freezes every
+#   object created so far (gc.freeze()) so that later garbage collections skip them. It does this
+#   before it starts its pool, so every pool process forked from it inherits it, and keeps sharing
+#   the frozen objects' memory with it instead of copying it. Set this to False to skip all of that.
+#   See openedx/core/lib/celery/worker_warmup.py for the details.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-11-30
+# .. toggle_warning: This only applies to ``celery worker`` processes. It has no effect on web
+#   servers, management commands, ``celery beat``, or tasks run eagerly. Pool processes that
+#   aren't forked from the main process (worker_pool_start_method = "spawn") don't inherit it.
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/pull/39462
+CELERY_WORKER_WARM_UP_AND_FREEZE_GC = True
+
 # Checks run in normal mode by the heartbeat djangoapp
 HEARTBEAT_CHECKS = [
     'openedx.core.djangoapps.heartbeat.default_checks.check_modulestore',
