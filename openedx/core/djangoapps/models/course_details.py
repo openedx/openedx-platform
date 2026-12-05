@@ -384,10 +384,10 @@ class CourseDetails:
         """
         # "early_no_info" will always show regardless of settings
         if certificates_display_behavior == CertificatesDisplayBehaviors.EARLY_NO_INFO:
-            return (None, CertificatesDisplayBehaviors.EARLY_NO_INFO)
+            return (None, CertificatesDisplayBehaviors.EARLY_NO_INFO.value)
 
         # If the date is set and "early_no_info" isn't
         if certificate_available_date:
-            return (certificate_available_date, CertificatesDisplayBehaviors.END_WITH_DATE)
+            return (certificate_available_date, CertificatesDisplayBehaviors.END_WITH_DATE.value)
 
-        return (None, CertificatesDisplayBehaviors.END)
+        return (None, CertificatesDisplayBehaviors.END.value)
