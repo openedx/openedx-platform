@@ -1,11 +1,10 @@
 """
 Helpers shared by the tests of the offline content application.
 """
-import shutil
-import tempfile
 from contextlib import contextmanager
 from unittest import mock
 
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.db import connection
 from django.test import override_settings
@@ -15,7 +14,7 @@ from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
 from .. import api
 from ..models import OfflineArchive
-from ..storage import archive_path, get_archive_storage
+from ..storage import get_archive_storage
 
 #: A leaf block type that has no ``content_view`` and never will: the applications download videos themselves
 #: (ADR-003, decision 3), so the fixtures do not depend on what the block packages implement.
@@ -49,17 +48,9 @@ class OfflineContentTestCase(ModuleStoreTestCase):
 
     def setUp(self):
         super().setUp()
-        storage_dir = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, storage_dir, ignore_errors=True)
-        settings_override = override_settings(STORAGES={
-            "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
-            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
-            "offline_content": {
-                "BACKEND": "django.core.files.storage.FileSystemStorage", "OPTIONS": {"location": storage_dir},
-            },
-        })
-        settings_override.enable()
-        self.addCleanup(settings_override.disable)
+        self.enterContext(override_settings(STORAGES={
+            **settings.STORAGES, "offline_content": {"BACKEND": "django.core.files.storage.InMemoryStorage"},
+        }))
 
         self.course = CourseFactory.create(mobile_available=True)
         self.course_key = self.course.id
@@ -86,8 +77,7 @@ class OfflineContentTestCase(ModuleStoreTestCase):
         """
         Store a file for ``row`` and mark it generated; return the storage name.
         """
-        path = archive_path(row.usage_key, "0" * 64)
-        get_archive_storage().save(path, ContentFile(b"zip"))
+        path = get_archive_storage().save("archive.zip", ContentFile(b"zip"))
         row.status = OfflineArchive.Status.GENERATED
         row.path = path
         row.save()

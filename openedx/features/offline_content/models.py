@@ -22,7 +22,6 @@ class OfflineCourse(models.Model):
     ``version`` is an opaque string that moves whenever an archive of the course changes or goes away,
     so the mobile applications can tell from one value whether to look again. A course got its row from
     the first generation pass, since passes lock this row to run one at a time.
-    The version moves only when an archive changes.
 
     .. no_pii:
     """

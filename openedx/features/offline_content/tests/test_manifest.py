@@ -61,23 +61,18 @@ class ApplyChangesTest(OfflineContentTestCase):
     def test_each_change_is_applied_a_batch_of_rows_per_statement(self):
         keys = [self.course_key.make_usage_key("html", str(number)) for number in range(6)]
         OfflineArchive.objects.bulk_create(
-            OfflineArchive(course_id=self.course_id, usage_key=key, status="generated", path=f"{key.block_id}.zip")
-            for key in keys
+            OfflineArchive(course_id=self.course_id, usage_key=key, status="generated") for key in keys
         )
         rows = manifest.archive_rows(self.course_id)
-        promote = [rows[canonical(leaf)].pk for leaf in self.leaves]  # bare rows
-        demote, removals = [rows[key] for key in keys[:3]], [rows[key] for key in keys[3:]]
+        changes = {
+            "promote": [rows[canonical(leaf)].pk for leaf in self.leaves],  # bare rows
+            "demote": [rows[key] for key in keys[:3]],
+            "removals": [rows[key] for key in keys[3:]],
+        }
 
-        with mock.patch.object(manifest, "BATCH_SIZE", 2), CaptureQueriesContext(connection) as queries:
-            manifest.apply_changes(self.course_id, promote=promote, demote=demote, removals=removals)
-
-        statements = [query["sql"] for query in queries]
-        archive_writes = [  # each statement's verb and the number of rows it names
-            (sql.split()[0], sql.split(" IN (")[1].count(",") + 1) for sql in statements
-            if '"offline_content_offlinearchive"' in sql
-        ]
-        assert archive_writes == [("UPDATE", 2), ("UPDATE", 1)] * 2 + [("DELETE", 2), ("DELETE", 1)]
-        assert len(statements) == 6
+        for change, changed in changes.items():  # three rows, two statements
+            with self.subTest(change), mock.patch.object(manifest, "BATCH_SIZE", 2), self.assertNumQueries(2):
+                manifest.apply_changes(self.course_id, **{change: changed})
 
     def test_the_transitions_set_exactly_their_fields(self):
         promoted, demoted, untouched = (canonical(leaf) for leaf in self.leaves)

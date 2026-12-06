@@ -101,20 +101,17 @@ def lock_course(course_key: CourseKey) -> int | None:
     return OfflineCourse.objects.select_for_update().filter(course_key=course_key).values_list("pk", flat=True).first()
 
 
-def archive_rows(course_id: int | None) -> dict[UsageKey, ArchiveRow]:
+def archive_rows(course_id: int) -> dict[UsageKey, ArchiveRow]:
     """
-    Return the archive rows of the course ``course_id`` by usage key; a course without a row (None) has none.
+    Return the archive rows of the course ``course_id`` by usage key.
     """
-    if course_id is None:
-        return {}
-
     rows = OfflineArchive.objects.filter(course_id=course_id).values_list(*ArchiveRow._fields)
 
     return {row.usage_key: row for row in map(ArchiveRow._make, rows.iterator())}
 
 
 def apply_changes(
-    course_id: int | None, *, new: Iterable[tuple[UsageKey, bool]] = (), promote: Iterable[int] = (),
+    course_id: int, *, new: Iterable[tuple[UsageKey, bool]] = (), promote: Iterable[int] = (),
     demote: Collection[ArchiveRow] = (), removals: Collection[ArchiveRow] = (),
 ) -> None:
     """

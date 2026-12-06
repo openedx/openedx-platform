@@ -6,7 +6,9 @@ Generate or prune offline content from the command line. Invoke from the Studio 
     python manage.py cms generate_offline_content --all --prune
 
 Generation runs in this process and prints one line per course. Courses with offline content disabled or not
-available on mobile are skipped.
+available on mobile are skipped. Generation does not go through the platform's ``simulate_publish``, which only
+sends the publish signal for tasks to pick up: this command reports each course and exits with an error when one
+fails, resumes with ``--start-after``, and never lists the whole catalogue with ``get_course_summaries``.
 
 ``--prune`` removes manifest rows and archives instead of generating: all of a course's rows when offline
 content is disabled for it, it is not available on mobile or it no longer exists, otherwise those of blocks
@@ -22,8 +24,9 @@ import logging
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from edx_django_utils.cache import RequestCache
-from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
+
+from openedx.core.lib.command_utils import parse_course_keys
 
 from ... import api
 from ...data import Outcome
@@ -110,14 +113,10 @@ class Command(BaseCommand):
         """
         Return the course keys to process: the ones given, else all of them, lazily and in key order.
         """
-        try:
-            if options["courses"]:
-                return [CourseKey.from_string(course) for course in options["courses"]]
+        if options["courses"]:
+            return parse_course_keys(options["courses"])
 
-            start_after = CourseKey.from_string(options["start_after"]) if options["start_after"] else None
-
-        except InvalidKeyError as exc:
-            raise CommandError(f"Invalid course key: {exc}") from exc
+        start_after = parse_course_keys([options["start_after"]])[0] if options["start_after"] else None
 
         if options["prune"]:
             return api.iter_offline_course_keys(start_after)

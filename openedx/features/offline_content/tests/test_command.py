@@ -134,11 +134,11 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
         assert f"{self.course_key}: offline content is disabled, removed 3 row(s)" in output
 
     def test_prune_of_a_course_never_generated_leaves_no_course_row(self):
-        for enabled in (True, False):
+        for enabled, line in ((True, "removed 0 row(s)"), (False, "offline content is disabled, removed 0 row(s)")):
             with self.subTest(enabled=enabled), override_waffle_flag(ENABLE_OFFLINE_CONTENT, enabled):
                 output = self.run_command("--course", str(self.course_key), "--prune")
 
-            assert "removed 0 row(s)" in output
+            assert output == f"{self.course_key}: {line}\n"
             assert not OfflineCourse.objects.exists()
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
@@ -176,9 +176,9 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
             self.run_command("--all")
 
     def test_rejects_an_invalid_course_key(self):
-        with pytest.raises(CommandError, match="Invalid course key"):
+        with pytest.raises(CommandError, match="Invalid key specified"):
             self.run_command("--course", "not-a-key")
-        with pytest.raises(CommandError, match="Invalid course key"):
+        with pytest.raises(CommandError, match="Invalid key specified"):
             self.run_command("--all", "--start-after", "not-a-key")
 
     def test_start_after_goes_with_all(self):

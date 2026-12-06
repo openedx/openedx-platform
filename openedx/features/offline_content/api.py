@@ -79,13 +79,8 @@ def generate_course(course_key: CourseKey) -> PassResult:
     """
     Bring the manifest of ``course_key`` in line with its published branch and return what the pass did.
 
-    Nothing happens while offline content is disabled for the course or it is not available on mobile, and nothing
-    but a first pass's course row is written when it was published again since the pass read it; a course not found
-    loses its rows. A leaf whose type has ``content_view`` gets a ``pending`` row when it has none or a bare one
-    (``unsupported``, no reason, no build) and keeps any other; any other leaf gets a bare row. Rows of blocks no
-    longer published go, their archives after the outermost commit; the version moves once when a ``generated`` row
-    goes or turns bare. Leaves to render are counted, not changed: an out-of-date archive is served until rebuilt
-    (ADR-003, decision 5).
+    A course not found loses its rows. Leaves to render are counted, not changed: an out-of-date archive is served
+    until rebuilt (ADR-003, decision 5).
     """
     course_key = _canonical(course_key)
 
@@ -114,14 +109,15 @@ def generate_course(course_key: CourseKey) -> PassResult:
 
             return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
 
-        rows = _manifest.archive_rows(course_id)
-
-        if course is None:
-            removed = _apply_changes(course_key, course_id, removals=rows.values())
+        if course is None:  # its rows go; without a row (None) it has none
+            removed = 0 if course_id is None else _apply_changes(
+                course_key, course_id, removals=_manifest.archive_rows(course_id).values()
+            )
             log.info("Offline content for %s: course not found; %d row(s) removed.", course_key, removed)
 
             return PassResult(course_key, Outcome.NOT_FOUND, removed=removed)
 
+        rows = _manifest.archive_rows(course_id)
         new, promote, demote, to_render = [], [], [], 0
 
         for leaf in course.leaves:
@@ -182,6 +178,9 @@ def prune_course(course_key: CourseKey) -> PassResult:
             )
 
             return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
+
+        if course_id is None:  # no row, so no archive rows to remove
+            return PassResult(course_key, outcome)
 
         rows = _manifest.archive_rows(course_id).values()
 
@@ -328,10 +327,9 @@ def _settings_hash(block: XBlock, course_wide: dict, subsection: XBlock | None) 
 
 def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
     """
-    Return whether a later step renders ``leaf``, a leaf whose type has ``content_view``, given its row as the pass
-    read it (None when it has none): when the row is new, ``pending`` (as a bare row becomes) or ``failed``, or when
-    it was built (or declined) from an older publish of the block or with other settings than the leaf's; a row
-    without ``built_on`` or a leaf without a publish time counts as older (ADR-003, decisions 2 and 5).
+    Return whether a later step renders ``leaf``, a leaf whose type has ``content_view``.
+
+    ``row`` is the leaf's row as the pass read it, None when it has none (ADR-003, decisions 2 and 5).
     """
     if row is None or row.status in (_OfflineArchive.Status.PENDING, _OfflineArchive.Status.FAILED):
         return True
@@ -386,7 +384,7 @@ def _canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:
 
 
 def _apply_changes(
-    course_key: CourseKey, course_id: int | None, *, removals: Collection[_manifest.ArchiveRow],
+    course_key: CourseKey, course_id: int, *, removals: Collection[_manifest.ArchiveRow],
     new: Iterable[tuple[UsageKey, bool]] = (), promote: Iterable[int] = (),
     demote: Collection[_manifest.ArchiveRow] = (),
 ) -> int:
