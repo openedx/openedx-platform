@@ -93,6 +93,7 @@ from xmodule.modulestore.exceptions import (
     VersionConflictError,
 )
 from xmodule.modulestore.split_mongo import CourseEnvelope
+from xmodule.modulestore.split_mongo.flat_structure import FlatBlocks
 from xmodule.modulestore.split_mongo.mongo_connection import DjangoFlexPersistenceBackend, DuplicateKeyError
 from xmodule.modulestore.store_utilities import DETACHED_XBLOCK_TYPES
 from xmodule.partitions.partitions_service import PartitionService
@@ -1232,7 +1233,8 @@ class SplitMongoModuleStore(SplitBulkWriteMixin, ModuleStoreWriteBase):
             # odd case where we don't search just confirm
             block_name = qualifiers.pop('name')
             block_ids = []
-            for block_id, block in course.structure['blocks'].items():
+            blocks = course.structure['blocks']
+            for block_id in blocks:
                 # Don't do an in comparison blindly; first check to make sure
                 # that the name qualifier we're looking at isn't a plain string;
                 # if it is a string, then it should match exactly. If it's other
@@ -1243,7 +1245,7 @@ class SplitMongoModuleStore(SplitBulkWriteMixin, ModuleStoreWriteBase):
                     name_matches = block_id.id == block_name
                 else:
                     name_matches = block_id.id in block_name
-                if name_matches and _block_matches_all(block):
+                if name_matches and _block_matches_all(blocks[block_id]):
                     block_ids.append(block_id)
 
             return self._load_items(course, block_ids, **kwargs)
@@ -1263,7 +1265,13 @@ class SplitMongoModuleStore(SplitBulkWriteMixin, ModuleStoreWriteBase):
             path_cache = {}
             parents_cache = self.build_block_key_to_parents_mapping(course.structure)
 
-        for block_id, value in course.structure['blocks'].items():
+        blocks = course.structure['blocks']
+        block_type = qualifiers.get('block_type')
+        if isinstance(block_type, str) and isinstance(blocks, FlatBlocks) and blocks.tidy:
+            candidates = ((block_id, blocks[block_id]) for block_id in blocks.keys_of_type(block_type))
+        else:
+            candidates = blocks.items()
+        for block_id, value in candidates:
             if _block_matches_all(value):
                 if not include_orphans:
                     if (
@@ -1288,8 +1296,12 @@ class SplitMongoModuleStore(SplitBulkWriteMixin, ModuleStoreWriteBase):
 
         :return dict: a dictionary containing mapping of block_keys against their parents.
         """
+        blocks = structure['blocks']
+        if isinstance(blocks, FlatBlocks) and blocks.tidy:
+            return blocks.parents_mapping()
+
         children_to_parents = defaultdict(list)
-        for parent_key, value in structure['blocks'].items():
+        for parent_key, value in blocks.items():
             for child_key in value.fields.get('children', []):
                 children_to_parents[child_key].append(parent_key)
 
@@ -3089,9 +3101,14 @@ class SplitMongoModuleStore(SplitBulkWriteMixin, ModuleStoreWriteBase):
         Given a structure, find block_key's parent in that structure. Note returns
         the encoded format for parent
         """
+        blocks = structure['blocks']
+        if isinstance(blocks, FlatBlocks) and blocks.tidy:
+            parent = blocks.parent_of(block_key)
+            return [] if parent is None else [parent]
+
         return [
             parent_block_key
-            for parent_block_key, value in structure['blocks'].items()
+            for parent_block_key, value in blocks.items()
             if block_key in value.fields.get('children', [])
         ]
 
