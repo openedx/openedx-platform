@@ -2358,6 +2358,21 @@ class TestRenderXBlock(RenderXBlockTestMixin, ModuleStoreTestCase, CompletionWaf
         response = self.get_response(usage_key='some_invalid_usage_key')
         self.assertContains(response, 'Page not found', status_code=404)
 
+    def test_render_xblock_with_uninstalled_block_type(self):
+        """
+        Test that a block whose XBlock type isn't installed renders with the
+        modulestore's fallback class, instead of raising PluginMissingError.
+        """
+        self.setup_course(ModuleStoreEnum.Type.split)
+        uninstalled_block = BlockFactory.create(
+            parent=self.vertical_block,
+            category='uninstalled_xblock_type',
+        )
+        self.setup_user(admin=False, enroll=True, login=True)
+
+        response = self.get_response(usage_key=uninstalled_block.location)
+        assert response.status_code == 200
+
     def get_response(self, usage_key, url_encoded_params=None):
         """
         Overridable method to get the response from the endpoint that is being tested.
