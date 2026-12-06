@@ -46,7 +46,7 @@ class _HtmlBlockCourseApiTestCaseBase(TestCase):
 
         with override_settings(**settings):
             assert block.student_view_data() ==\
-                   dict(enabled=False, message='To enable, set FEATURES["ENABLE_HTML_XBLOCK_STUDENT_VIEW_DATA"]')
+                   dict(enabled=False, message='To enable, set the ENABLE_HTML_XBLOCK_STUDENT_VIEW_DATA setting')
 
     @ddt.data(
         '<h1>Some content</h1>',  # Valid HTML

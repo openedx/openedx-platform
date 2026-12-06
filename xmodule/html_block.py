@@ -121,7 +121,7 @@ class _BuiltinHtmlBlockMixin(  # pylint: disable=abstract-method
         else:
             return {
                 'enabled': False,
-                'message': f'To enable, set FEATURES["{self.ENABLE_HTML_XBLOCK_STUDENT_VIEW_DATA}"]'
+                'message': f'To enable, set the {self.ENABLE_HTML_XBLOCK_STUDENT_VIEW_DATA} setting'
             }
 
     def get_html(self):
