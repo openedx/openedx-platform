@@ -3,11 +3,16 @@ Tests for the modulestore.django module
 """
 
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import django.utils.translation
+import pytest
 
+from xmodule.modulestore.api import get_javascript_i18n_file_path
 from xmodule.modulestore.django import XBlockI18nService
+from xmodule.modulestore.tests.conftest import create_mock_xblock
+
+JS_XBLOCK = 'my_js_xblock'
 
 
 def test_get_python_locale_with_atlas_oep58_translations(mock_modern_xblock):
@@ -53,3 +58,54 @@ def test_i18n_service_translator_with_modern_xblock(mock_modern_xblock):
     with django.utils.translation.override('tr'):
         i18n_service = XBlockI18nService(block)
         assert i18n_service.translator is not django.utils.translation, 'Turkish is pulled by `mock_modern_xblock`.'
+
+
+@pytest.fixture
+def js_catalogs(tmp_translations_dir):
+    """
+    Yield a function that writes compiled JavaScript catalogs for the given locales and returns the XBlock.
+    """
+    with tmp_translations_dir(xblocks=[(JS_XBLOCK, Mock())]):
+        def _write_catalogs(*locales):
+            for locale in locales:
+                catalog_path = get_javascript_i18n_file_path(JS_XBLOCK, locale)
+                catalog_path.parent.makedirs_p()
+                catalog_path.write_text('// compiled catalog')
+            return create_mock_xblock(JS_XBLOCK)
+
+        with patch('xmodule.modulestore.django.staticfiles_storage.url', side_effect=lambda path: f'/static/{path}'):
+            yield _write_catalogs
+
+
+@pytest.mark.parametrize(('language', 'available_locales', 'expected_locale'), [
+    ('ko', ['ko'], 'ko'),
+    ('es-419', ['es_419'], 'es_419'),
+    ('ko-kr', ['ko'], 'ko'),  # Regional language with only a base catalog, the case from the bug report.
+    ('ja-jp', ['ja'], 'ja'),
+    ('pt-br', ['pt_BR', 'pt'], 'pt_BR'),  # The exact regional catalog wins over the base one.
+])
+def test_get_javascript_i18n_catalog_url(js_catalogs, language, available_locales, expected_locale):
+    """
+    Ensure the JavaScript catalog of the active language is used, falling back to its base language.
+    """
+    block = js_catalogs(*available_locales)
+
+    with django.utils.translation.override(language):
+        url = XBlockI18nService().get_javascript_i18n_catalog_url(block)
+
+    assert url == f'/static/js/xblock.v1-i18n/{JS_XBLOCK}/{expected_locale}.js'
+
+
+@pytest.mark.parametrize(('language', 'available_locales'), [
+    ('ko-kr', []),
+    ('ko-kr', ['ja']),
+    ('ko', ['ko_KR']),  # The fallback only goes from regional to base, never the other way.
+])
+def test_get_javascript_i18n_catalog_url_missing(js_catalogs, language, available_locales):
+    """
+    Ensure no catalog url is returned when neither the exact nor the base language catalog exists.
+    """
+    block = js_catalogs(*available_locales)
+
+    with django.utils.translation.override(language):
+        assert XBlockI18nService().get_javascript_i18n_catalog_url(block) is None
