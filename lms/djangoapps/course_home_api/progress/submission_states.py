@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 
 from django.contrib.auth import get_user_model
@@ -858,7 +858,7 @@ def get_subsection_submission_states(
     if not subsection_keys:
         return {}
     course_key = subsection_keys[0].course_key
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     block_structure = get_course_blocks(
         user,
         modulestore().make_course_usage_key(course_key),

@@ -4,7 +4,7 @@ Tests for the subsection submission states check.
 
 import json
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -133,7 +133,7 @@ class SubmissionStatesTestBase(ModuleStoreTestCase):
 
     def setUp(self):
         super().setUp()
-        self.now = datetime.now(timezone.utc)
+        self.now = datetime.now(UTC)
         self.learner = UserFactory()
         self.course = None
         self._verticals = {}
