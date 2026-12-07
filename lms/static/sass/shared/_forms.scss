@@ -3,7 +3,7 @@ form {
 }
 
 label {
-  color: $body-color;
+  color: var(--body-color, #{$body-color});
   font: italic 300 1rem/1.6rem $serif;
   margin-bottom: ($baseline/4);
   text-shadow: 0 1px rgba(255, 255, 255, 0.4);
