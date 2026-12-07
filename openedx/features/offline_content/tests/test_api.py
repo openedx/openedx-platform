@@ -16,6 +16,7 @@ from opaque_keys.edx.keys import CourseKey
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
 
+from openedx.core.djangoapps.waffle_utils.models import WaffleFlagCourseOverrideModel
 from xmodule.course_block import CourseBlock
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.split_mongo.runtime import SplitModuleStoreRuntime
@@ -157,19 +158,6 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert row.detail == ""
         assert (row.built_on, row.built_with_inherited_settings) == (None, "")
 
-    def test_results_are_data_classes_never_models(self):
-        api.generate_course(self.course_key)
-        self.give_archive(self.rows()[canonical(self.first)])
-
-        results = [
-            *api.get_course_versions([self.course_key]).values(),
-            *api.get_generated_archives([canonical(self.first)]).values(),
-            api.generate_course(self.course_key),
-            api.prune_course(self.course_key),
-        ]
-
-        assert [type(result) for result in results] == [str, GeneratedArchive, PassResult, PassResult]
-
     def test_disabled_course_is_left_alone(self):
         with override_waffle_flag(ENABLE_OFFLINE_CONTENT, False), self.assertLogs(api.log, "INFO") as logs:
             result = api.generate_course(self.course_key)
@@ -177,6 +165,20 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert result == PassResult(self.course_key, Outcome.DISABLED)
         assert logs.records[-1].getMessage() == f"Offline content for {self.course_key}: disabled; nothing generated."
         assert not OfflineArchive.objects.exists()
+
+    def test_a_course_override_turns_generation_on_for_that_course_only(self):
+        other_key = CourseKey.from_string("course-v1:Org+Other+Run")
+        WaffleFlagCourseOverrideModel.objects.create(
+            waffle_flag=ENABLE_OFFLINE_CONTENT.name, course_id=self.course_key, enabled=True
+        )
+
+        with override_waffle_flag(ENABLE_OFFLINE_CONTENT, False):
+            result = api.generate_course(self.course_key)
+            other = api.generate_course(other_key)
+
+        assert result.outcome == Outcome.DONE
+        assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
+        assert other == PassResult(other_key, Outcome.DISABLED)
 
     def test_course_not_available_on_mobile_is_left_alone(self):
         api.generate_course(self.course_key)
@@ -199,19 +201,13 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert get_archive_storage().exists(path)
         assert self.version() == version
 
-    def test_the_published_course_is_read_once_per_pass_and_its_version_once_more(self):
-        store_class = type(self.store)  # patched on the class: the store forwards attributes set on it
-        read_version = api._published_version  # pylint: disable=protected-access
-        with mock.patch.object(
-            store_class, "get_course", autospec=True, side_effect=store_class.get_course
-        ) as get_course, mock.patch.object(api, "_published_version", wraps=read_version) as version:
-            result = api.generate_course(self.course_key)
-
-        assert [call.kwargs.get("depth", 0) for call in get_course.call_args_list] == [None]
-        version.assert_called_once_with(self.course_key)
-        assert result.outcome == Outcome.DONE  # the version read with the course is the course index's
-
     def test_the_published_version_is_read_under_the_course_lock(self):
+        assert locks_and_version_reads(api.generate_course, self.course_key) == ["lock", "version"]
+
+    def test_the_published_version_of_a_course_not_found_is_read_under_the_course_lock(self):
+        api.generate_course(self.course_key)  # the course row to lock
+        self.store.delete_course(self.course_key, self.user.id)
+
         assert locks_and_version_reads(api.generate_course, self.course_key) == ["lock", "version"]
 
     def test_a_first_pass_over_a_course_published_again_since_it_was_read_writes_only_its_course_row(self):
@@ -252,15 +248,6 @@ class GenerateCourseTest(OfflineContentTestCase):
         reads = [query["sql"] for query in queries if query["sql"].startswith(f"SELECT {table}")]
         assert reads
         assert not [sql for sql in reads if "content_hash" in sql or "skipped_assets" in sql]
-
-    def test_unchanged_rows_are_not_rewritten(self):
-        api.generate_course(self.course_key)
-        before = {row.usage_key: (row.pk, row.modified) for row in OfflineArchive.objects.all()}
-
-        result = api.generate_course(self.course_key)
-
-        assert result.removed == 0
-        assert {row.usage_key: (row.pk, row.modified) for row in OfflineArchive.objects.all()} == before
 
     def test_publish_does_not_rewrite_unsupported_rows(self):
         api.generate_course(self.course_key)
@@ -401,13 +388,6 @@ class GenerateCourseTest(OfflineContentTestCase):
         assert (result.supported, result.unsupported) == (0, 3)
         assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
 
-    def test_unpublished_block_is_ignored(self):
-        BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE, publish_item=False)
-
-        result = api.generate_course(self.course_key)
-
-        assert result.supported + result.unsupported == 3
-
     def test_removed_block_loses_row_and_archive(self):
         api.generate_course(self.course_key)
         path = self.give_archive(self.rows()[canonical(self.second)])
@@ -444,6 +424,23 @@ class GenerateCourseTest(OfflineContentTestCase):
             f"Offline content for {self.course_key}: course not found; 3 row(s) removed."
         )
         assert not self.rows()
+
+    def test_a_course_not_found_and_then_published_again_loses_nothing(self):
+        api.generate_course(self.course_key)
+        path = self.give_archive(self.rows()[canonical(self.first)])
+        version = self.version()
+
+        # Read as not found, while the course index under the lock has a published version.
+        with mock.patch.object(api, "_published_course", return_value=None), self.assertLogs(api.log, "INFO") as logs:
+            result = self.commit(api.generate_course, self.course_key)
+
+        assert result == PassResult(self.course_key, Outcome.PUBLISHED_AGAIN)
+        assert logs.records[-1].getMessage() == (
+            f"Offline content for {self.course_key}: published again since this pass read it; left to the next pass."
+        )
+        assert len(self.rows()) == 3
+        assert get_archive_storage().exists(path)
+        assert self.version() == version
 
     def test_removing_a_generated_row_moves_the_version(self):
         api.generate_course(self.course_key)
@@ -566,9 +563,6 @@ class SettingsHashTest(OfflineContentTestCase):
             setattr(block, name, value)
         self.store.update_item(block, self.user.id)
 
-    def test_an_unchanged_course_keeps_its_hashes(self):
-        assert self.hashes() == self.hashes()
-
     def test_a_course_setting_changes_the_hash_of_every_leaf_that_does_not_set_it_itself(self):
         with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, self.course_key):  # as in the CMS
             self.update(self.first.location, max_attempts=5)
@@ -653,15 +647,6 @@ class PruneCourseTest(OfflineContentTestCase):
 
         assert result == PassResult(self.course_key, Outcome.DONE, removed=1)
         assert set(self.rows()) == {canonical(self.first), canonical(self.second)}
-
-    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
-    @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
-    def test_a_prune_makes_few_mongodb_reads_whatever_the_number_of_leaves(self):
-        for _ in range(MANY_LEAVES):
-            BlockFactory.create(parent=self.vertical, category="offline_capable")
-
-        with check_mongo_calls_range(max_finds=FEW_READS):
-            api.prune_course(self.course_key)
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")

@@ -34,7 +34,6 @@ class OfflineArchiveAdmin(ReadOnlyAdmin):
     so a course's rows are found by ``block-v1:<org>+<course>+<run>``.
     """
     list_display = ("usage_key", "course", "block_type", "status", "size", "generated_at", "built_on")
-    list_select_related = ("course",)
     list_filter = ("status",)
     search_fields = ("^usage_key",)
 

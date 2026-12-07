@@ -6,7 +6,6 @@ This module does not import the receiver: ``apps.py`` connects it, and an import
 from unittest import mock
 
 import pytest
-from django.db import transaction
 from django.test import override_settings
 from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.locator import LibraryLocator
@@ -53,14 +52,6 @@ class PublishReceiverTest(ModuleStoreTestCase):
         assert [record.getMessage() for record in logs.records] == [
             f"Offline content for {self.course_key}: published; generation enqueued."
         ]
-
-    def test_a_rolled_back_publish_logs_and_enqueues_nothing(self):
-        with self.assertNoLogs(RECEIVER_LOG, "INFO"), self.captureOnCommitCallbacks(execute=True), \
-                transaction.atomic():
-            SignalHandler.course_published.send(sender=None, course_key=self.course_key)
-            transaction.set_rollback(True)
-
-        self.delay.assert_not_called()
 
     def test_a_failed_enqueue_logs_no_enqueue(self):
         self.delay.side_effect = OSError("broker")

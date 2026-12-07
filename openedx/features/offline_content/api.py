@@ -86,43 +86,35 @@ def generate_course(course_key: CourseKey) -> PassResult:
 
     if not _is_offline_content_enabled(course_key):
         log.info("Offline content for %s: disabled; nothing generated.", course_key)
+
         return PassResult(course_key, Outcome.DISABLED)
 
     course = _published_course(course_key)
 
-    if course is not None and not course.mobile_available:
+    if course is None:
+        return _remove_course_not_found(course_key)
+
+    if not course.mobile_available:
         log.info("Offline content for %s: not available on mobile; nothing generated.", course_key)
 
         return PassResult(course_key, Outcome.NOT_AVAILABLE_ON_MOBILE)
 
-    if course is not None:  # the course's row, committed before the pass's transaction
-        _manifest.ensure_course(course_key)
+    _manifest.ensure_course(course_key)  # the course's row, committed before the pass's transaction
 
     with transaction.atomic():
         course_id = _manifest.lock_course(course_key)
 
-        if _published_version(course_key) != (course.version if course else ""):  # read under the course's lock
-            transaction.set_rollback(True)
-            log.info(
-                "Offline content for %s: published again since this pass read it; left to the next pass.", course_key
-            )
-
-            return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
-
-        if course is None:  # its rows go; without a row (None) it has none
-            removed = 0 if course_id is None else _apply_changes(
-                course_key, course_id, removals=_manifest.archive_rows(course_id).values()
-            )
-            log.info("Offline content for %s: course not found; %d row(s) removed.", course_key, removed)
-
-            return PassResult(course_key, Outcome.NOT_FOUND, removed=removed)
+        if _published_version(course_key) != course.version:  # read under the course's lock
+            return _left_published_again(course_key, "left to the next pass")
 
         rows = _manifest.archive_rows(course_id)
         new, promote, demote, to_render = [], [], [], 0
 
         for leaf in course.leaves:
             row = rows.pop(leaf.usage_key, None)
-            to_render += leaf.supported and _needs_render(leaf, row)
+
+            if leaf.supported and _needs_render(leaf, row):
+                to_render += 1
 
             if row is None:
                 new.append((leaf.usage_key, leaf.supported))
@@ -160,34 +152,20 @@ def prune_course(course_key: CourseKey) -> PassResult:
     course_key = _canonical(course_key)
 
     if not _is_offline_content_enabled(course_key):  # no course is read, only its published version
-        course, version, outcome = None, _published_version(course_key), Outcome.DISABLED
+        outcome, version, keep = Outcome.DISABLED, _published_version(course_key), ()
     elif (course := _published_keys(course_key)) is None:
-        version, outcome = "", Outcome.NOT_FOUND
-    else:
-        version = course.version
+        outcome, version, keep = Outcome.NOT_FOUND, "", ()
+    else:  # a course not available on mobile comes without its keys
         outcome = Outcome.DONE if course.mobile_available else Outcome.NOT_AVAILABLE_ON_MOBILE
+        version, keep = course.version, course.keys
 
     with transaction.atomic():
         course_id = _manifest.lock_course(course_key)
 
         if _published_version(course_key) != version:  # read under the course's lock
-            transaction.set_rollback(True)
-            log.info(
-                "Offline content for %s: published again since this pass read it; nothing removed, run the prune "
-                "again.", course_key,
-            )
+            return _left_published_again(course_key, "nothing removed, run the prune again")
 
-            return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
-
-        if course_id is None:  # no row, so no archive rows to remove
-            return PassResult(course_key, outcome)
-
-        rows = _manifest.archive_rows(course_id).values()
-
-        if outcome == Outcome.DONE:
-            rows = [row for row in rows if row.usage_key not in course.keys]
-
-        removed = _apply_changes(course_key, course_id, removals=rows)
+        removed = _remove_rows(course_key, course_id, keep)
 
     return PassResult(course_key, outcome, removed=removed)
 
@@ -199,7 +177,7 @@ def iter_course_keys(start_after: CourseKey | None = None) -> Iterator[CourseKey
     The keys come from the split modulestore's course index, the platform's record of which courses exist, a page
     at a time along its unique key: no course structure is loaded and the catalogue is never held whole.
     """
-    return _pages(_course_index_page, start_after)
+    return _page_through(_course_index_keys_after, start_after)
 
 
 def iter_offline_course_keys(start_after: CourseKey | None = None) -> Iterator[CourseKey]:
@@ -207,10 +185,10 @@ def iter_offline_course_keys(start_after: CourseKey | None = None) -> Iterator[C
     Yield the key of every course that has a row in the manifest, in key order, after ``start_after`` when given, a
     page at a time.
     """
-    return _pages(_manifest.course_keys_after, start_after)
+    return _page_through(_manifest.course_keys_after, start_after)
 
 
-def _course_index_page(after: CourseKey | None) -> list[CourseKey]:
+def _course_index_keys_after(after: CourseKey | None) -> list[CourseKey]:
     """
     Return the next ``BATCH_SIZE`` keys of courses with a published branch in the course index after ``after`` (from
     the first when None), in the order of the key column. Libraries have no published branch.
@@ -223,14 +201,13 @@ def _course_index_page(after: CourseKey | None) -> list[CourseKey]:
     return list(courses.values_list("course_id", flat=True)[:_manifest.BATCH_SIZE])
 
 
-def _pages(
-    read_page: Callable[[CourseKey | None], list[CourseKey]],
-    after: CourseKey | None
+def _page_through(
+    read_page: Callable[[CourseKey | None], list[CourseKey]], after: CourseKey | None
 ) -> Iterator[CourseKey]:
     """
-    Yield the keys of the pages ``read_page`` returns.
+    Yield the keys of the pages ``read_page`` returns, a page at a time.
 
-    Each page after the last key of the one before, until a page is not full.
+    Each page starts after the last key of the one before (keyset paging); the first page that is not full is the last.
     """
     while True:
         page = read_page(after)
@@ -333,8 +310,10 @@ def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
     """
     if row is None or row.status in (_OfflineArchive.Status.PENDING, _OfflineArchive.Status.FAILED):
         return True
+
     if row.built_on is None or leaf.published_on is None:
         return True
+
     return row.built_on < leaf.published_on or row.built_with_inherited_settings != leaf.settings_hash
 
 
@@ -381,6 +360,50 @@ def _canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:
     Return the course or usage ``key`` without branch and version, the form the manifest stores and compares.
     """
     return key.for_branch(None).version_agnostic()
+
+
+def _remove_course_not_found(course_key: CourseKey) -> PassResult:
+    """
+    Remove the rows of ``course_key``, which generation did not find, and return what the pass did.
+
+    The course gets no row: one that never had a row has nothing to remove.
+    """
+    with transaction.atomic():
+        course_id = _manifest.lock_course(course_key)
+
+        if _published_version(course_key) != "":  # read under the course's lock
+            return _left_published_again(course_key, "left to the next pass")
+
+        removed = _remove_rows(course_key, course_id)
+        log.info("Offline content for %s: course not found; %d row(s) removed.", course_key, removed)
+
+    return PassResult(course_key, Outcome.NOT_FOUND, removed=removed)
+
+
+def _left_published_again(course_key: CourseKey, left: str) -> PassResult:
+    """
+    Log that a pass found its course published again since it read it, and return the pass's result.
+
+    A pass checks the published version before any write, so there is nothing to undo. ``left`` ends the log line:
+    what becomes of the work the pass leaves undone.
+    """
+    log.info("Offline content for %s: published again since this pass read it; %s.", course_key, left)
+
+    return PassResult(course_key, Outcome.PUBLISHED_AGAIN)
+
+
+def _remove_rows(course_key: CourseKey, course_id: int | None, keep: Collection[UsageKey] = ()) -> int:
+    """
+    Remove the archive rows of the course whose blocks are not in ``keep`` and return how many went.
+
+    It runs under the course's lock. A course without a row (``course_id`` None) has no archive rows.
+    """
+    if course_id is None:
+        return 0
+
+    removals = [row for row in _manifest.archive_rows(course_id).values() if row.usage_key not in keep]
+
+    return _apply_changes(course_key, course_id, removals=removals)
 
 
 def _apply_changes(

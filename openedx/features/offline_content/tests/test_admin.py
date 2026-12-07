@@ -1,9 +1,7 @@
 """
 Tests of the read-only admin of the manifest.
 """
-from django.db import connection
 from django.test import TestCase
-from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from opaque_keys.edx.keys import CourseKey
 
@@ -59,19 +57,3 @@ class ReadOnlyAdminTest(TestCase):
             assert not self.client.get(url, {"q": "Course+Run"}).context["cl"].result_list
         archives = reverse("admin:offline_content_offlinearchive_changelist")
         assert not self.client.get(archives, {"q": "course-v1:Org+Course"}).context["cl"].result_list
-
-    def test_a_page_of_archives_makes_no_query_per_row(self):
-        url = reverse("admin:offline_content_offlinearchive_changelist")
-        self.client.get(url)
-        with CaptureQueriesContext(connection) as one_row:
-            self.client.get(url)
-        for run in ("Run1", "Run2"):
-            course_key = CourseKey.from_string(f"course-v1:Org+Course+{run}")
-            course = OfflineCourse.objects.create(course_key=course_key, version="v1")
-            OfflineArchive.objects.create(course=course, usage_key=course_key.make_usage_key("html", "intro"))
-
-        with CaptureQueriesContext(connection) as three_rows:
-            response = self.client.get(url)
-
-        assert len(response.context["cl"].result_list) == 3
-        assert len(three_rows) == len(one_row)

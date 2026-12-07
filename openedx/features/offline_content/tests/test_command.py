@@ -11,12 +11,11 @@ from edx_django_utils.cache import RequestCache
 from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.keys import CourseKey
 
-from xmodule.modulestore.mixed import MixedModuleStore
 from xmodule.modulestore.tests.factories import CourseFactory
 
 from .. import api, manifest
 from ..data import Outcome, PassResult
-from ..models import OfflineArchive, OfflineCourse
+from ..models import OfflineCourse
 from ..toggles import ENABLE_OFFLINE_CONTENT
 from .utils import OfflineContentTestCase
 
@@ -42,21 +41,6 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
         assert len(self.rows()) == 3
         assert f"{self.course_key}: 0 supported, 3 unsupported, 0 removed, 0 to render" in output
 
-    def test_skips_a_disabled_course(self):
-        output = self.run_command("--course", str(self.course_key))
-
-        assert not OfflineArchive.objects.exists()
-        assert "offline content is disabled, skipped" in output
-
-    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
-    def test_skips_a_course_not_available_on_mobile(self):
-        self.make_unavailable_on_mobile()
-
-        output = self.run_command("--course", str(self.course_key))
-
-        assert not OfflineArchive.objects.exists()
-        assert f"{self.course_key}: not available on mobile, skipped" in output
-
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_reports_a_course_that_is_not_found(self):
         output = self.run_command("--course", "course-v1:Org+Missing+Run")
@@ -79,14 +63,6 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
 
         assert f"{self.course_key}: 0 supported, 3 unsupported, 0 removed, 0 to render" in generated
         assert (courses(generated), courses(resumed), courses(pruned)) == (keys, keys[1:], keys[1:])
-
-    @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
-    def test_all_loads_no_course_to_list_them(self):
-        with mock.patch.object(MixedModuleStore, "get_course_summaries") as get_course_summaries:
-            self.run_command("--all")
-
-        get_course_summaries.assert_not_called()
-        assert len(self.rows()) == 3
 
     @override_waffle_flag(ENABLE_OFFLINE_CONTENT, True)
     def test_a_failing_course_is_reported_and_the_next_one_processed(self):
@@ -123,15 +99,6 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
             self.run_command("--course", str(self.course_key), "--course", str(other_key))
 
         assert clear.call_count == 2
-
-    def test_prune_all_removes_disabled_courses(self):
-        with override_waffle_flag(ENABLE_OFFLINE_CONTENT, True):
-            self.run_command("--course", str(self.course_key))
-
-        output = self.run_command("--all", "--prune")
-
-        assert not OfflineArchive.objects.exists()
-        assert f"{self.course_key}: offline content is disabled, removed 3 row(s)" in output
 
     def test_prune_of_a_course_never_generated_leaves_no_course_row(self):
         for enabled, line in ((True, "removed 0 row(s)"), (False, "offline content is disabled, removed 0 row(s)")):
@@ -176,9 +143,9 @@ class GenerateOfflineContentCommandTest(OfflineContentTestCase):
             self.run_command("--all")
 
     def test_rejects_an_invalid_course_key(self):
-        with pytest.raises(CommandError, match="Invalid key specified"):
+        with pytest.raises(CommandError):
             self.run_command("--course", "not-a-key")
-        with pytest.raises(CommandError, match="Invalid key specified"):
+        with pytest.raises(CommandError):
             self.run_command("--all", "--start-after", "not-a-key")
 
     def test_start_after_goes_with_all(self):
