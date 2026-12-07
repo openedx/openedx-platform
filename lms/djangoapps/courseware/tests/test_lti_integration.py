@@ -108,6 +108,7 @@ class _TestLTIBase(BaseTestXmodule):
             'module_score': None,
             'comment': '',
             'weight': 1.0,
+            'score_text': '1.0 points possible',
             'ask_to_send_username': self.block.ask_to_send_username,
             'ask_to_send_email': self.block.ask_to_send_email,
             'description': self.block.description,
