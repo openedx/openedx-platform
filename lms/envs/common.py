@@ -1703,7 +1703,6 @@ REQUIRE_JS_PATH_OVERRIDES = {
     'js/groups/discussions_management/discussions_dashboard_factory':
         'js/discussions_management/views/discussions_dashboard_factory.js',
     'draggabilly': 'js/vendor/draggabilly.js',
-    'hls': 'common/js/vendor/hls.js'
 }
 
 ############################ SERVICE_VARIANT ##################################

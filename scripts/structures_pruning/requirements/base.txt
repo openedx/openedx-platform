@@ -13,7 +13,7 @@ dnspython==2.9.2
     # via pymongo
 edx-opaque-keys==5.0.0
     # via edx-platform-structures-pruning-scripts
-pymongo==4.20.1
+pymongo==4.20.2
     # via
     #   edx-opaque-keys
     #   edx-platform-structures-pruning-scripts

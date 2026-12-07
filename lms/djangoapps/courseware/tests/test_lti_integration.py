@@ -114,6 +114,9 @@ class _TestLTIBase(BaseTestXmodule):
             'button_text': self.block.button_text,
             'accept_grades_past_due': self.block.accept_grades_past_due,
         }
+        if settings.USE_EXTRACTED_LTI_BLOCK:
+            # xblocks-core 4.0.5 passes the translated score label to the templates.
+            self.expected_context['score_text'] = '1.0 points possible'
 
         def mocked_sign(self, *args, **kwargs):
             """
