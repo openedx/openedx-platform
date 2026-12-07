@@ -3,8 +3,6 @@ Python API of the offline content application: the only module other code import
 
 The read functions make one query each; a key with a branch or a version stands for the key without them.
 """
-import hashlib
-import json
 import logging
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
@@ -16,10 +14,11 @@ from opaque_keys.edx.keys import CourseKey, UsageKey
 from xblock.core import XBlock
 
 from common.djangoapps.split_modulestore_django.models import SplitModulestoreCourseIndex
+from openedx.core.lib.graph_traversals import get_children, traverse_pre_order
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
-from xmodule.modulestore.inheritance import InheritanceMixin
 
+from . import blocks as _blocks
 from . import manifest as _manifest
 from .data import GeneratedArchive, Outcome, PassResult
 from .models import OfflineArchive as _OfflineArchive
@@ -37,7 +36,7 @@ class _Leaf(NamedTuple):
         usage_key: the block's key, without branch and version.
         supported: whether its type has ``content_view``.
         published_on: its publish time.
-        settings_hash: the hash of the settings its archive is built with (:func:`_settings_hash`).
+        settings_hash: the hash of the settings its archive is built with (:func:`.blocks.settings_hash`).
     """
     usage_key: UsageKey
     supported: bool
@@ -101,7 +100,7 @@ def generate_course(course_key: CourseKey) -> PassResult:
     A course not found loses its rows. Leaves to render are counted, not changed: an out-of-date archive is served
     until rebuilt.
     """
-    course_key = _canonical(course_key)
+    course_key = _blocks.canonical(course_key)
 
     if not _is_offline_content_enabled(course_key):
         log.info("Offline content for %s: disabled; nothing generated.", course_key)
@@ -166,7 +165,7 @@ def prune_course(course_key: CourseKey) -> PassResult:
     All of its rows go when offline content is disabled for the course, it is not found or it is not available on
     mobile, and otherwise the rows of blocks no longer published.
     """
-    course_key = _canonical(course_key)
+    course_key = _blocks.canonical(course_key)
 
     if not _is_offline_content_enabled(course_key):  # no course is read, only its published version
         outcome, version, keep = Outcome.DISABLED, _published_version(course_key), ()
@@ -274,7 +273,7 @@ def _published_keys(course_key: CourseKey) -> _CourseKeys | None:
             return None
 
         leaves = _iter_leaf_blocks(course) if course.mobile_available else ()
-        keys = {_canonical(block.usage_key) for block, _ in leaves}
+        keys = {_blocks.canonical(block.usage_key) for block in leaves}
 
         return _CourseKeys(course.mobile_available, keys, str(course.course_version))
 
@@ -295,50 +294,19 @@ def _published_course(course_key: CourseKey) -> _Course | None:
         if not course.mobile_available:
             return _Course(False, [], str(course.course_version))
 
-        course_wide = {
-            "course_language": course.language,
-            "course_wide_css": course.course_wide_css, "course_wide_js": course.course_wide_js,
-        }
-
         leaves = []
 
-        for block, subsection in _iter_leaf_blocks(course):
-            supported = _supports_offline_content(block)
+        for block in _iter_leaf_blocks(course):
+            supported = _blocks.supports_offline_content(block)
 
             leaves.append(_Leaf(
-                _canonical(block.usage_key),
+                _blocks.canonical(block.usage_key),
                 supported,
                 block.published_on if supported else None,
-                _settings_hash(block, course_wide, subsection) if supported else "",
+                _blocks.settings_hash(block, course) if supported else "",
             ))
 
         return _Course(True, leaves, str(course.course_version))
-
-
-def _settings_hash(block: XBlock, course_wide: dict, subsection: XBlock | None) -> str:
-    """
-    Return the hash of the settings an archive of ``block`` is built with.
-
-    They are every inheritable field's value as the block sees it, ``course_wide`` and whether ``subsection`` is
-    timed or proctored.
-
-    Arguments:
-        course_wide: the course's language, in which archives are rendered, and its custom CSS and JavaScript lists
-            (Advanced Settings), which the packager adds to the archive page.
-        subsection: the block's subsection, which makes the block unsupported when it is timed or proctored; None
-            (left out of the hash) when the block has none.
-    """
-    values = {name: field.to_json(field.read_from(block)) for name, field in block.fields.items()
-              if name in InheritanceMixin.fields}  # pylint: disable=unsupported-membership-test
-    values.update(course_wide)
-
-    if subsection is not None:
-        values.update(
-            is_time_limited=subsection.is_time_limited,
-            is_proctored_enabled=subsection.is_proctored_enabled
-        )
-
-    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
 def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
@@ -367,42 +335,14 @@ def _published_version(course_key: CourseKey) -> str:
     return index.values_list("published_version", flat=True).first() or ""
 
 
-def _supports_offline_content(block: XBlock) -> bool:
+def _iter_leaf_blocks(course: XBlock) -> Iterator[XBlock]:
     """
-    Return whether ``block`` can have an offline archive, which is when its class implements ``content_view``.
+    Yield the blocks of the course tree whose type cannot have children, in course order.
 
-    Blocks opt in by implementing the view.
+    A block that is the child of two units is yielded once, at its first place: inside a bulk operation the store
+    gives one object per block.
     """
-    return callable(getattr(block, "content_view", None))
-
-
-def _iter_leaf_blocks(course: XBlock) -> Iterator[tuple[XBlock, XBlock | None]]:
-    """
-    Yield the blocks of the course tree that have no children, in course order.
-
-    A block that is the child of two units is yielded once, at its first place.
-
-    Yields:
-        Each block with its subsection (its nearest ``sequential`` ancestor), or None when it has none.
-    """
-    stack, seen = [(course, None)], set()
-
-    while stack:
-        block, subsection = stack.pop()
-
-        if block.has_children:
-            subsection = block if block.scope_ids.block_type == "sequential" else subsection
-            stack.extend((child, subsection) for child in reversed(block.get_children()))
-        elif block.usage_key not in seen:
-            seen.add(block.usage_key)
-            yield block, subsection
-
-
-def _canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:
-    """
-    Return the course or usage ``key`` without branch and version, the form the manifest stores and compares.
-    """
-    return key.for_branch(None).version_agnostic()
+    return traverse_pre_order(course, get_children, filter_func=lambda block: not block.has_children)
 
 
 def _remove_course_not_found(course_key: CourseKey) -> PassResult:

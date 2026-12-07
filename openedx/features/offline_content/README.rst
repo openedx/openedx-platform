@@ -7,7 +7,9 @@ What exists today is the manifest of the archives and its lifecycle; rendering, 
 
 Other code imports only ``api.py`` and the data classes of ``data.py``. The manifest's models are in ``models.py``,
 every read and write of them is in ``manifest.py``, and the Django admin shows them read-only under *Offline
-Content* (``admin.py``). ``storage.py`` says where the archives are kept.
+Content* (``admin.py``). ``storage.py`` says where the archives are kept. ``blocks.py`` holds the rules about one
+block of the published course: whether its type has ``content_view``, whether every learner may see it, and the hash
+of the settings its archive is built with.
 
 Enabling it
 -----------

@@ -23,7 +23,7 @@ from xmodule.modulestore.split_mongo.runtime import SplitModuleStoreRuntime
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory, check_mongo_calls_range
 
-from .. import api, manifest
+from .. import api, blocks, manifest
 from ..data import GeneratedArchive, Outcome, PassResult
 from ..models import OfflineArchive, OfflineCourse
 from ..storage import get_archive_storage
@@ -334,9 +334,8 @@ class GenerateCourseTest(OfflineContentTestCase):
     @XBlock.register_temp_plugin(OfflineCapableBlock, "offline_capable")
     def test_only_the_leaves_whose_type_has_content_view_are_hashed(self):
         capable = BlockFactory.create(parent=self.vertical, category="offline_capable")
-        settings_hash = api._settings_hash  # pylint: disable=protected-access
 
-        with mock.patch.object(api, "_settings_hash", wraps=settings_hash) as hashed:
+        with mock.patch.object(blocks, "settings_hash", wraps=blocks.settings_hash) as hashed:
             api.generate_course(self.course_key)
 
         assert [canonical(call.args[0]) for call in hashed.call_args_list] == [canonical(capable)]
@@ -387,6 +386,14 @@ class GenerateCourseTest(OfflineContentTestCase):
 
         assert (result.supported, result.unsupported) == (0, 3)
         assert set(self.rows()) == {canonical(leaf) for leaf in self.leaves}
+
+    def test_the_leaves_are_the_blocks_whose_type_cannot_have_children_in_course_order(self):
+        BlockFactory.create(parent=self.vertical, category="split_test")  # a container without children
+        last = BlockFactory.create(parent=self.vertical, category=INCAPABLE_BLOCK_TYPE)
+
+        leaves = api._published_course(self.course_key).leaves  # pylint: disable=protected-access
+
+        assert [leaf.usage_key for leaf in leaves] == [canonical(leaf) for leaf in (*self.leaves, last)]
 
     def test_removed_block_loses_row_and_archive(self):
         api.generate_course(self.course_key)
@@ -541,8 +548,8 @@ class GenerateCourseTest(OfflineContentTestCase):
 
 class SettingsHashTest(OfflineContentTestCase):
     """
-    A leaf's settings hash moves with the settings it inherits, the course's language and custom CSS and JavaScript,
-    and its subsection's exam settings, and with nothing else.
+    A leaf's settings hash moves with the settings it inherits, whether every learner may see it, and the course's
+    language and custom CSS and JavaScript, and with nothing else.
     """
 
     def hashes(self):
@@ -550,13 +557,13 @@ class SettingsHashTest(OfflineContentTestCase):
         The settings hash of every leaf of the published course, by usage key, as if every leaf's type had
         ``content_view``.
         """
-        with mock.patch.object(api, "_supports_offline_content", return_value=True):
+        with mock.patch.object(blocks, "supports_offline_content", return_value=True):
             course = api._published_course(self.course_key)  # pylint: disable=protected-access
         return {leaf.usage_key: leaf.settings_hash for leaf in course.leaves}
 
     def update(self, location, **fields):
         """
-        Give the block at ``location`` the values of ``fields``; a course and a subsection publish at once.
+        Give the block at ``location`` the values of ``fields``; a course, a section and a subsection publish at once.
         """
         block = self.store.get_item(location)
         for name, value in fields.items():
@@ -590,14 +597,27 @@ class SettingsHashTest(OfflineContentTestCase):
                                          category="sequential")
         BlockFactory.create(parent=BlockFactory.create(parent=sequential, category="vertical"),
                             category=INCAPABLE_BLOCK_TYPE)
+        subsection = self.store.get_parent_location(self.vertical.location)
         for name, value in (("show_correctness", "never"), ("is_time_limited", True), ("is_proctored_enabled", True)):
             with self.subTest(name):
-                before = self.hashes()
+                before, was = self.hashes(), getattr(self.store.get_item(subsection), name)
 
-                self.update(self.store.get_parent_location(self.vertical.location), **{name: value})
+                self.update(subsection, **{name: value})
 
                 after = self.hashes()
+                self.update(subsection, **{name: was})  # each on its own: timed or proctored is one reason
                 assert {key for key in before if after[key] != before[key]} == {canonical(leaf) for leaf in self.leaves}
+
+    def test_a_section_hidden_above_a_unit_with_its_own_value_changes_the_hashes_of_its_leaves(self):
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, self.course_key):
+            self.update(self.vertical.location, visible_to_staff_only=False)  # what the leaves inherit
+        self.store.publish(self.vertical.location, self.user.id)
+        before = self.hashes()
+
+        self.update(self.vertical.get_parent().get_parent().location, visible_to_staff_only=True)
+
+        after = self.hashes()
+        assert {key for key in before if after[key] != before[key]} == {canonical(leaf) for leaf in self.leaves}
 
 
 class PruneCourseTest(OfflineContentTestCase):
@@ -654,8 +674,8 @@ class PruneCourseTest(OfflineContentTestCase):
         BlockFactory.create(parent=self.vertical, category="offline_capable")
         published_on = SplitModuleStoreRuntime.get_published_on
         spies = [
-            mock.patch.object(api, "_supports_offline_content"),
-            mock.patch.object(api, "_settings_hash"),
+            mock.patch.object(blocks, "supports_offline_content"),
+            mock.patch.object(blocks, "settings_hash"),
             mock.patch.object(SplitModuleStoreRuntime, "get_published_on", autospec=True, side_effect=published_on),
             *(mock.patch.object(CourseBlock, name, new_callable=mock.PropertyMock)
               for name in ("language", "course_wide_css", "course_wide_js")),
