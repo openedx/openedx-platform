@@ -92,7 +92,7 @@ MINIMAL_FIELDS = {
     "about_page_editable", "can_show_certificate_available_date_field", "content_experiments_enabled",
     "course_display_name", "course_display_name_with_default", "credit_eligibility_enabled",
     "enable_extended_course_details", "enrollment_end_editable", "is_credit_course", "is_entrance_exams_enabled",
-    "is_prerequisite_courses_enabled", "licensing_enabled", "lms_link_for_about_page", "marketing_enabled",
+    "is_prerequisite_courses_enabled", "licensing_enabled", "lms_link_for_about_page",
     "mfe_proctored_exam_settings_url", "platform_name", "short_description_editable", "show_min_grade_warning",
     "sidebar_html_enabled", "upgrade_deadline",
 }
@@ -624,6 +624,7 @@ class SettingsResponseDifferencesTest(ModuleStoreTestCase):
 INTENTIONAL_DIFFERENCES = [
     ("content_experiments_enabled", "added: whether content experiments apply to the course, which the v1 "
                                     "group configurations read reports as should_show_experiment_groups"),
+    ("marketing_enabled", "v1 member not returned; it is always true"),
     ("language_options", "returned only with view=full"),
     ("possible_pre_requisite_courses", "returned only with view=full"),
     ("credit_requirements", "returned only with view=full"),
@@ -636,13 +637,19 @@ INTENTIONAL_DIFFERENCES = [
 ]
 
 
+# Members v2 adds or no longer returns, whatever the view.
+REWORKED_MEMBERS = {"content_experiments_enabled", "marketing_enabled"}
+
+
 def _undeclared(changed):
     """The changed paths no declared intentional difference covers."""
     return undeclared_paths(changed, INTENTIONAL_DIFFERENCES)
 
 
 def test_only_declared_differences_are_tolerated():
-    assert _undeclared({"content_experiments_enabled", "possible_pre_requisite_courses[0].url", "detail"}) == set()
+    assert _undeclared({
+        "content_experiments_enabled", "marketing_enabled", "possible_pre_requisite_courses[0].url", "detail",
+    }) == set()
     assert _undeclared({"is_credit_course", "upgrade_deadline", "language"}) == {
         "is_credit_course", "upgrade_deadline", "language",
     }
@@ -655,8 +662,9 @@ def test_roots_are_the_top_level_members():
 class _ParityMixin:
     """
     v2 against v1 for the same course and caller: the full view is the v1
-    body plus content_experiments_enabled, the minimal view is that without
-    the heavy members, and errors differ only by the declared differences.
+    body plus content_experiments_enabled and without marketing_enabled, the
+    minimal view is that without the heavy members, and errors differ only by
+    the declared differences.
     """
 
     def reader_for(self, courses):
@@ -689,11 +697,10 @@ class _ParityMixin:
         client = api_client(reader or self.reader)
         legacy = client.get(legacy_url(self.course.id))
         legacy_body, full = self.compare(legacy, client.get(url(self.course.id), FULL), 200)
-        assert changed_paths(legacy_body, full) == {"content_experiments_enabled"}
+        assert legacy_body["marketing_enabled"] is True
+        assert changed_paths(legacy_body, full) == REWORKED_MEMBERS
         _, minimal = self.compare(legacy, client.get(url(self.course.id)), 200)
-        assert roots(changed_paths(legacy_body, minimal)) == {"content_experiments_enabled"} | (
-            HEAVY_FIELDS & set(legacy_body)
-        )
+        assert roots(changed_paths(legacy_body, minimal)) == REWORKED_MEMBERS | (HEAVY_FIELDS & set(legacy_body))
         assert minimal == {name: value for name, value in full.items() if name not in HEAVY_FIELDS}
         return legacy_body
 

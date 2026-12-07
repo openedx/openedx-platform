@@ -67,7 +67,7 @@ LEGACY_URL_NAME = "cms.djangoapps.contentstore:v1:course_rerun"
 LEGACY_VIEW = ("cms.djangoapps.contentstore.rest_api.v1.views.course_rerun", "CourseRerunView")
 SERVICE_LOGGER = "cms.djangoapps.contentstore.rest_api.v2.rerun_defaults_service"
 COURSE_KEY = "course-v1:edX+DemoX+Demo_Course"
-FIELDS = {"allow_unicode_course_id", "course_creator_status", "display_name", "number", "org", "run"}
+FIELDS = {"allow_unicode_course_id", "display_name", "number", "org", "run"}
 
 
 def url(course_key):
@@ -99,7 +99,6 @@ def expected_body(course, allow_unicode_course_id=False):
     """The rerun defaults of ``course`` as global staff reads them."""
     return {
         "allow_unicode_course_id": allow_unicode_course_id,
-        "course_creator_status": "granted",
         "display_name": course.display_name,
         "number": course.id.course,
         "org": course.id.org,
@@ -385,8 +384,8 @@ class RerunDefaultsReadTest(ModuleStoreTestCase):
 class RerunDefaultsCourseCreatorTest(ModuleStoreTestCase):
     """
     Looking up whether the caller may create courses records a course creator
-    request for a caller who is not global staff. Such a caller is refused
-    before the lookup runs, so a read records nothing.
+    request for a caller who is not global staff. v1 refuses such a caller
+    before the lookup runs; v2 never makes the lookup, so a read records nothing.
     """
 
     def setUp(self):
@@ -411,14 +410,14 @@ class RerunDefaultsCourseCreatorTest(ModuleStoreTestCase):
         spy.assert_not_called()
         assert not CourseCreator.objects.filter(user=self.instructor).exists()
 
-    def test_global_staff_are_granted_without_a_request_being_recorded(self):
+    def test_a_read_by_global_staff_does_not_look_up_course_creation(self):
         staff = UserFactory(is_staff=True)
         lookup = course_views._get_course_creator_status  # pylint: disable=protected-access
         with patch.object(course_views, "_get_course_creator_status", wraps=lookup) as spy:
             response = api_client(staff).get(url(self.course.id))
         assert response.status_code == 200, response.content
-        assert response.json()["course_creator_status"] == "granted"
-        spy.assert_called_once_with(staff)
+        assert set(response.json()) == FIELDS
+        spy.assert_not_called()
         assert not CourseCreator.objects.filter(user=staff).exists()
 
 
@@ -475,8 +474,10 @@ class RerunDefaultsResponseDifferencesTest(ModuleStoreTestCase):
 
 # Members of a response body that differ between v1 and v2 for the same
 # request. The comparison asserts nothing else differs, and that each of these
-# occurs in the error cases below.
+# occurs in the read or the error cases below.
 INTENTIONAL_DIFFERENCES = [
+    ("course_creator_status", "v1 member not returned; it is always 'granted' here because only global staff "
+                              "may read"),
     ("type", "errors use the standardized envelope"),
     ("title", "errors use the standardized envelope"),
     ("status", "errors use the standardized envelope"),
@@ -492,16 +493,17 @@ def _undeclared(changed):
 
 
 def test_only_declared_differences_are_tolerated():
-    assert _undeclared({"type", "detail", "developer_message", "error_code"}) == set()
-    assert _undeclared({"display_name", "course_creator_status", "typed"}) == {
-        "display_name", "course_creator_status", "typed",
+    assert _undeclared({"course_creator_status", "type", "detail", "developer_message", "error_code"}) == set()
+    assert _undeclared({"display_name", "allow_unicode_course_id", "typed"}) == {
+        "display_name", "allow_unicode_course_id", "typed",
     }
 
 
 class _ParityMixin:
     """
-    v2 against v1 for the same course and caller: a read returns an identical
-    body, and errors differ only by the declared differences.
+    v2 against v1 for the same course and caller: a read returns the v1 body
+    without course_creator_status, and errors differ only by the declared
+    differences.
     """
 
     def outsider(self):
@@ -524,13 +526,16 @@ class _ParityMixin:
         self.observed |= changed
         return legacy_body, new_body
 
-    def test_a_read_returns_an_identical_body(self):
+    def _read(self):
+        """Compare one read by global staff; return both bodies."""
         client = api_client(self.reader)
-        legacy_body, new_body = self.compare(
-            client.get(legacy_url(self.course.id)), client.get(url(self.course.id)), 200,
-        )
-        assert changed_paths(legacy_body, new_body) == set()
-        assert list(new_body) == list(legacy_body)
+        return self.compare(client.get(legacy_url(self.course.id)), client.get(url(self.course.id)), 200)
+
+    def test_a_read_returns_the_v1_body_without_the_creator_status(self):
+        legacy_body, new_body = self._read()
+        assert changed_paths(legacy_body, new_body) == {"course_creator_status"}
+        assert legacy_body["course_creator_status"] == "granted"
+        assert list(new_body) == [name for name in legacy_body if name != "course_creator_status"]
         assert new_body == expected_body(self.course)
 
     def _error_pairs(self):
@@ -547,6 +552,7 @@ class _ParityMixin:
             self.compare(legacy, new, status)
 
     def test_every_declared_difference_occurs(self):
+        self._read()
         for legacy, new, status in self._error_pairs():
             self.compare(legacy, new, status)
         missing = [
