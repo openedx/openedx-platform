@@ -31,11 +31,13 @@ from openedx_authz.models.engine import PolicyCacheControl
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 from rest_framework.utils.encoders import JSONEncoder
+from xblock.fields import Boolean, Date, DateTime, Dict, Float, Integer, List, Reference, ReferenceList, String
 
 from cms.djangoapps.contentstore.rest_api.v1.advanced_settings_service import (
     INVALID_SETTING_MESSAGE,
     SETTINGS_NOT_SAVED_MESSAGE,
     is_rule_message,
+    type_message,
 )
 from cms.djangoapps.contentstore.rest_api.v1.views.advanced_settings import CourseAdvancedSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v1.views.tests.helpers import (
@@ -74,6 +76,7 @@ from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import AccessTokenFactory, ApplicationFactory
+from xmodule.course_block import EmailString
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.exceptions import InvalidProctoringProvider
 from xmodule.modulestore.mixed import MixedModuleStore
@@ -89,6 +92,9 @@ FULL = {"view": "full"}
 LEGACY_DEFAULT = {"fetch_all": "0"}
 # An integer setting authors edit, so a non-numeric value is refused by its field.
 INTEGER_SETTING = "max_student_enrollments_allowed"
+INTEGER_MESSAGE = "The value must be an integer."
+NUMBER_MESSAGE = "The value must be a number."
+TEXT_MESSAGE = "The value must be text."
 SETTING_MEMBERS = {"value", "display_name", "help", "deprecated", "hide_on_enabled_publisher"}
 ACTIONS = ("read", "update")
 
@@ -600,6 +606,7 @@ class AdvancedSettingsReadTest(SharedModuleStoreTestCase):
 # Updates
 # ---------------------------------------------------------------------------
 
+@ddt.ddt
 class AdvancedSettingsUpdateTest(ModuleStoreTestCase):
     """What an update stores, returns and refuses."""
 
@@ -646,33 +653,72 @@ class AdvancedSettingsUpdateTest(ModuleStoreTestCase):
         assert response.status_code == 200, response.content
         assert modulestore().get_course(self.course.id).days_early_for_beta is None
 
-    def test_a_refused_value_is_reported_with_a_fixed_message_and_nothing_is_stored(self):
-        body = {INTEGER_SETTING: {"value": "lots"}, "display_name": {"value": "Not stored"}}
+    @ddt.data(
+        ("max_attempts", Integer, "lots", INTEGER_MESSAGE),
+        (INTEGER_SETTING, Integer, [3], INTEGER_MESSAGE),
+        ("days_early_for_beta", Float, "soon", NUMBER_MESSAGE),
+        ("announcement", Date, "next spring",
+         "The value must be a date and time in ISO 8601 format, such as 2026-01-31T00:00:00Z."),
+        ("advanced_modules", List, "poll", "The value must be a list."),
+        ("discussion_topics", Dict, ["General"], "The value must be an object."),
+        ("display_name", String, 5, TEXT_MESSAGE),
+    )
+    @ddt.unpack
+    def test_a_value_its_field_cannot_convert_is_reported_with_the_type_the_setting_takes(
+        self, setting, field_class, value, message,
+    ):
+        """The message names the kind of value the setting takes; the converter's text is only logged."""
+        assert stored_course(self.course.id).fields[setting].__class__ is field_class
+        assert setting not in CourseMetadata.get_exclude_list_of_fields(self.course.id)
+        body = {setting: {"value": value}}
+        if setting != "display_name":
+            body["display_name"] = {"value": "Not stored"}
         with self.assertLogs(SERVICE_LOGGER, "WARNING") as logs:
             response = self.patch(body)
         envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="validation")
-        assert envelope["errors"] == {INTEGER_SETTING: [INVALID_SETTING_MESSAGE]}
+        assert envelope["errors"] == {setting: [message]}
         assert stored_display_name(self.course.id) == "Original"
+        assert getattr(stored_course(self.course.id), setting) == getattr(self.course, setting)
         legacy = self.client.patch(legacy_url(self.course.id), body, format="json")
         assert legacy.status_code == 400
-        (validator_text,) = [
-            entry["message"] for entry in legacy.json()["developer_message"] if entry["key"] == INTEGER_SETTING
-        ]
-        assert validator_text != INVALID_SETTING_MESSAGE
+        legacy_entries = legacy.json()["developer_message"]
+        (validator_text,) = [entry["message"] for entry in legacy_entries if entry["key"] == setting]
+        assert validator_text not in (message, INVALID_SETTING_MESSAGE)
         assert validator_text not in response.content.decode()
         (record,) = logs.output
         assert validator_text in record
-        assert INTEGER_SETTING in record
+        assert setting in record
         assert str(self.course.id) in record
+
+    def test_a_true_or_false_setting_converts_any_value(self):
+        """A true or false setting refuses no value: text other than "true" is stored as false."""
+        assert stored_course(self.course.id).fields["cert_html_view_enabled"].__class__ is Boolean
+        self.patch({"cert_html_view_enabled": {"value": True}})
+        response = self.patch({"cert_html_view_enabled": {"value": "maybe"}})
+        assert response.status_code == 200, response.content
+        assert stored_course(self.course.id).cert_html_view_enabled is False
+
+    def test_a_value_its_field_converts_but_another_check_refuses_gets_the_fixed_message(self):
+        """Explanation text that is not a rule message, for a value the field converts, is not a type message."""
+        target = "cms.djangoapps.models.settings.course_metadata.CourseMetadata.validate_and_update_from_json"
+        refusals = [{"key": INTEGER_SETTING, "message": "check internals"}]
+        with (
+            patch(target, return_value=(False, refusals, None)),
+            self.assertLogs(SERVICE_LOGGER, "WARNING") as logs,
+        ):
+            response = self.patch({INTEGER_SETTING: {"value": 5}})
+        envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="validation")
+        assert envelope["errors"] == {INTEGER_SETTING: [INVALID_SETTING_MESSAGE]}
+        assert b"check internals" not in response.content
+        (record,) = logs.output
+        assert "check internals" in record
 
     def test_several_refused_settings_are_each_named(self):
         body = {INTEGER_SETTING: {"value": "lots"}, "days_early_for_beta": {"value": "soon"}}
         with self.assertLogs(SERVICE_LOGGER, "WARNING") as logs:
             response = self.patch(body)
         envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="validation")
-        assert envelope["errors"] == {
-            INTEGER_SETTING: [INVALID_SETTING_MESSAGE], "days_early_for_beta": [INVALID_SETTING_MESSAGE],
-        }
+        assert envelope["errors"] == {INTEGER_SETTING: [INTEGER_MESSAGE], "days_early_for_beta": [NUMBER_MESSAGE]}
         assert len(logs.output) == 2
 
     def test_a_body_that_is_not_an_object_is_refused(self):
@@ -852,6 +898,20 @@ class AdvancedSettingsRuleMessagesTest(ModuleStoreTestCase):
         assert new == {"proctoring_provider": [message]}
         assert legacy == {"proctoring_provider": [message]}
 
+    def test_a_refused_email_is_reported_with_the_fixed_message(self):
+        """An address the field refuses is still text, so it is not reported as a value of the wrong type."""
+        setting = "proctoring_escalation_email"
+        assert setting not in CourseMetadata.get_exclude_list_of_fields(self.course.id)
+        body = {setting: {"value": "not an address"}, "display_name": {"value": "Not stored"}}
+        with self.assertLogs(SERVICE_LOGGER, "WARNING") as logs:
+            new, legacy = self.refusals(body)
+        assert new == {setting: [INVALID_SETTING_MESSAGE]}
+        (exception_text,) = legacy[setting]
+        assert "valid email" in exception_text
+        assert exception_text not in json.dumps(new)
+        (record,) = logs.output
+        assert exception_text in record
+
     def test_rule_messages_and_exception_text_of_one_setting_are_told_apart(self):
         """Each of a setting's messages is judged on its own, in the order v0 lists them."""
         self.store_directly({"enable_proctored_exams": True})
@@ -859,7 +919,7 @@ class AdvancedSettingsRuleMessagesTest(ModuleStoreTestCase):
         with self.assertLogs(SERVICE_LOGGER, "WARNING") as logs:
             new, legacy = self.refusals(body)
         rule_message = "The proctoring provider configured for this course, '5', is not valid."
-        assert new == {"proctoring_provider": [INVALID_SETTING_MESSAGE, rule_message]}
+        assert new == {"proctoring_provider": [TEXT_MESSAGE, rule_message]}
         exception_text, *rest = legacy["proctoring_provider"]
         assert rest == [rule_message]
         assert exception_text.startswith("Value stored in a String must be None or a string")
@@ -921,6 +981,31 @@ class AdvancedSettingsRuleMessageCheckTest(SimpleTestCase):
         started = perf_counter()
         assert not is_rule_message("teams_configuration", text)
         assert perf_counter() - started < 1
+
+
+@ddt.ddt
+class TypeMessageTest(SimpleTestCase):
+    """The message naming the kind of value a field takes."""
+
+    @ddt.data(
+        (Integer(), INTEGER_MESSAGE),
+        (Float(), NUMBER_MESSAGE),
+        (Boolean(), "The value must be true or false."),
+        (Date(), "The value must be a date and time in ISO 8601 format, such as 2026-01-31T00:00:00Z."),
+        (DateTime(), "The value must be a date and time in ISO 8601 format, such as 2026-01-31T00:00:00Z."),
+        (List(), "The value must be a list."),
+        (ReferenceList(), "The value must be a list."),
+        (Dict(), "The value must be an object."),
+        (String(), TEXT_MESSAGE),
+        (EmailString(), TEXT_MESSAGE),
+    )
+    @ddt.unpack
+    def test_each_field_class_names_its_type(self, field, message):
+        assert type_message(field) == message
+
+    def test_a_field_of_another_class_gets_the_fixed_message(self):
+        assert type_message(Reference()) == INVALID_SETTING_MESSAGE
+        assert type_message(object()) == INVALID_SETTING_MESSAGE
 
 
 # Requests v0 and v1 answer differently beyond the error body, as
@@ -1089,7 +1174,7 @@ INTENTIONAL_DIFFERENCES = [
     ("detail", "errors use the standardized envelope"),
     ("errors", "a refused update maps the name of each refused setting to its messages, where v0 lists them "
                "under developer_message; a message that is not one of the course rules' own, such as exception "
-               "text, is INVALID_SETTING_MESSAGE on v1"),
+               "text, is replaced on v1 by one naming the type the setting takes, or INVALID_SETTING_MESSAGE"),
     ("developer_message", "the v0 error body carries developer_message; the envelope does not"),
     ("error_code", "the v0 not-found body carries error_code; the envelope does not"),
 ]
@@ -1210,12 +1295,12 @@ class _ParityMixin:
         for legacy, new, status in self._error_pairs():
             self.compare(legacy, new, status)
 
-    def test_a_refused_update_names_the_settings_v0_names_with_a_fixed_message(self):
+    def test_a_refused_update_names_the_settings_v0_names_with_the_type_they_take(self):
         *_, (legacy, new, status) = self._error_pairs()
         legacy_body, new_body = self.compare(legacy, new, status)
         validator_texts = {entry["key"]: entry["message"] for entry in legacy_body["developer_message"]}
-        assert new_body["errors"] == {name: [INVALID_SETTING_MESSAGE] for name in validator_texts}
-        assert INVALID_SETTING_MESSAGE not in validator_texts.values()
+        assert new_body["errors"] == {name: [INTEGER_MESSAGE] for name in validator_texts}
+        assert INTEGER_MESSAGE not in validator_texts.values()
         assert [text for text in validator_texts.values() if text in new.content.decode()] == []
 
     def test_a_malformed_entry_of_a_setting_authors_do_not_edit_is_ignored_by_both(self):

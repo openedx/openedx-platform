@@ -3,8 +3,10 @@
 import logging
 import re
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.settings import api_settings
+from xblock.fields import Boolean, Date, DateTime, Dict, Float, Integer, List, String
 
 from cms.djangoapps.contentstore.views.course import update_course_advanced_settings
 from cms.djangoapps.contentstore.views.permissions import COURSE_NOT_FOUND_MESSAGE
@@ -13,9 +15,9 @@ from xmodule.modulestore.django import modulestore
 
 log = logging.getLogger(__name__)
 
-# Reported under the name of a refused setting in place of any explanation
-# that is not one of the course rules' own messages, such as the text of an
-# exception raised while converting the value. That explanation is logged.
+# Reported under the name of a refused setting whose explanation is neither
+# one of the course rules' own messages nor a value its field cannot convert
+# to a kind of value named in ``_TYPE_MESSAGES``. The explanation is logged.
 INVALID_SETTING_MESSAGE = "The value is not valid for this setting."
 # Reported when the settings could not be saved for a reason tied to no setting.
 SETTINGS_NOT_SAVED_MESSAGE = "The settings could not be saved. No setting was changed."
@@ -53,9 +55,10 @@ _TEAMSET_PROBLEMS = (
 _MISSING_ESCALATION_EMAIL = "Provider '{}' requires an exam escalation contact."
 
 # The messages the course's rules in ``CourseMetadata`` write about a refused
-# setting, by setting name. They are returned to the caller as written. A
-# message missing here, including a rule's reworded or new message, is
-# reported as ``INVALID_SETTING_MESSAGE``.
+# setting, by setting name. They are returned to the caller as written. Any
+# other explanation, including a rule's reworded or new message, is replaced:
+# by the message naming the kind of value the setting takes when its field
+# cannot convert the value, and by ``INVALID_SETTING_MESSAGE`` otherwise.
 _RULE_MESSAGES = {
     "teams_configuration": (
         _pattern("max_team_size must be greater than zero"),
@@ -80,6 +83,55 @@ def is_rule_message(name, message):
     """Return whether ``message`` is one the course's rules write about the setting ``name``."""
     pattern = _RULE_MESSAGE_PATTERNS.get(name)
     return pattern is not None and pattern.fullmatch(message) is not None
+
+
+# The kind of value each field class takes, as reported for a value the field
+# cannot convert. A subclass, such as an email or a list of references, takes
+# the message of the class it extends; none of these classes extends another.
+_TYPE_MESSAGES = (
+    (Integer, "The value must be an integer."),
+    (Float, "The value must be a number."),
+    (Boolean, "The value must be true or false."),
+    ((Date, DateTime), "The value must be a date and time in ISO 8601 format, such as 2026-01-31T00:00:00Z."),
+    (List, "The value must be a list."),
+    (Dict, "The value must be an object."),
+    (String, "The value must be text."),
+)
+
+
+def type_message(field):
+    """
+    Return the message naming the kind of value ``field`` takes.
+
+    It stands in for the text of the exception the field raised converting a
+    value; that text is logged, not returned. A field of any other class is
+    reported with ``INVALID_SETTING_MESSAGE``.
+    """
+    for field_classes, message in _TYPE_MESSAGES:
+        if isinstance(field, field_classes):
+            return message
+    return INVALID_SETTING_MESSAGE
+
+
+def _replacement_message(course_block, changes, name):
+    """
+    Return the message reported for an explanation of the setting ``name`` that is not a rule message.
+
+    When the course's field ``name`` cannot convert the value sent for it, the
+    message names the kind of value the field takes. Otherwise, as for a value
+    the field converts but another check refuses, it is ``INVALID_SETTING_MESSAGE``.
+    """
+    field = course_block.fields.get(name)
+    change = changes.get(name)
+    if field is None or not isinstance(change, dict) or "value" not in change:
+        return INVALID_SETTING_MESSAGE
+    try:
+        field.from_json(change["value"])
+    except (TypeError, ValueError):
+        return type_message(field)
+    except DjangoValidationError:
+        pass
+    return INVALID_SETTING_MESSAGE
 
 
 def _course_block(course_key):
@@ -121,10 +173,10 @@ def update_advanced_settings(course_key, changes, user):
     try:
         return update_course_advanced_settings(course_block, changes, user)
     except ValidationError as error:
-        raise _errors_by_setting(course_key, error) from error
+        raise _errors_by_setting(course_block, changes, error) from error
 
 
-def _errors_by_setting(course_key, error):
+def _errors_by_setting(course_block, changes, error):
     """
     Return a ``ValidationError`` mapping each refused setting to its messages.
 
@@ -132,10 +184,13 @@ def _errors_by_setting(course_key, error):
     setting's name and an explanation. An explanation the course's rules write
     themselves (a team size limit, a proctoring rule) is returned as written.
     Any other explanation, such as the text of an exception raised while
-    converting the value, is logged with the course and setting and returned
-    as ``INVALID_SETTING_MESSAGE``. A failure not tied to a setting is logged
-    and reported with ``SETTINGS_NOT_SAVED_MESSAGE``.
+    converting the value, is logged with the course and setting and replaced:
+    when the setting's field cannot convert the value in ``changes``, by the
+    message naming the kind of value the setting takes (see ``type_message``),
+    and otherwise by ``INVALID_SETTING_MESSAGE``. A failure not tied to a
+    setting is logged and reported with ``SETTINGS_NOT_SAVED_MESSAGE``.
     """
+    course_key = course_block.id
     detail = error.detail if isinstance(error.detail, list) else [error.detail]
     by_setting = {}
     unattributed = []
@@ -149,7 +204,7 @@ def _errors_by_setting(course_key, error):
             message = explanation
         else:
             log.warning("Advanced setting %s of course %s was refused: %s", name, course_key, explanation)
-            message = INVALID_SETTING_MESSAGE
+            message = _replacement_message(course_block, changes, name)
         messages = by_setting.setdefault(name, [])
         if message not in messages:
             messages.append(message)
