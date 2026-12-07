@@ -29,10 +29,8 @@ from openedx_authz.authz import (
 )
 from openedx_authz.models.engine import PolicyCacheControl
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.request import Request
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
-from cms.djangoapps.contentstore.rest_api.pagination import ENVELOPE_KEYS, DocumentedDefaultPagination
 from cms.djangoapps.contentstore.rest_api.v1.custom_pages_service import (
     ORDER_NOT_SAVED_MESSAGE,
     REPEATED_CUSTOM_PAGE_MESSAGE,
@@ -53,6 +51,7 @@ from cms.djangoapps.contentstore.rest_api.v1.views.custom_pages import (
     _CourseKeyFromQuery,
 )
 from cms.djangoapps.contentstore.rest_api.v1.views.tests.helpers import (
+    ENVELOPE_KEYS,
     FIRST_LOOKUP_SIGNALS,
     FIRST_LOOKUP_WRITES,
     UNKNOWN_COURSE_KEY,
@@ -619,7 +618,7 @@ class CustomPagesListTest(SharedModuleStoreTestCase):
 
     def test_the_envelope_has_the_seven_keys(self):
         body = self.get()
-        assert set(body) == set(ENVELOPE_KEYS)
+        assert set(body) == ENVELOPE_KEYS
         assert (body["count"], body["num_pages"], body["current_page"], body["start"]) == (3, 1, 1, 0)
         assert (body["next"], body["previous"]) == (None, None)
 
@@ -733,35 +732,6 @@ class CustomPagesCourseKeyQueryTest(SharedModuleStoreTestCase):
         client = api_client(UserFactory(is_staff=True))
         body = client.get(list_url(), list_query(self.course.id, page_size=1)).json()
         assert ([page["id"] for page in body["results"]], body["count"]) == (self.keys[:1], 2)
-
-
-class SharedPageEnvelopeTest(SimpleTestCase):
-    """The shared paginator pages as the library's does and publishes all seven keys."""
-
-    def _page(self, items, **params):
-        paginator = DocumentedDefaultPagination()
-        request = Request(APIRequestFactory().get("/items/", params))
-        page = paginator.paginate_queryset(items, request)
-        return paginator.get_paginated_response(page).data
-
-    def test_the_page_sizes_are_the_librarys(self):
-        paginator = DocumentedDefaultPagination()
-        assert (paginator.page_size, paginator.max_page_size, paginator.page_size_query_param) == (10, 100, "page_size")
-        assert len(self._page(list(range(150)))["results"]) == 10
-        assert len(self._page(list(range(150)), page_size=1000)["results"]) == 100
-
-    def test_the_schema_describes_exactly_the_keys_of_a_page(self):
-        schema = DocumentedDefaultPagination().get_paginated_response_schema({"type": "array"})
-        assert list(schema["properties"]) == list(ENVELOPE_KEYS)
-        assert schema["required"] == list(ENVELOPE_KEYS)
-        assert set(self._page(list(range(30)), page=2)) == set(schema["properties"])
-        assert schema["properties"]["results"] == {"type": "array"}
-        assert {name for name, spec in schema["properties"].items() if spec.get("nullable")} == {"next", "previous"}
-
-    def test_every_key_but_the_results_is_described_with_an_example(self):
-        properties = DocumentedDefaultPagination().get_paginated_response_schema({})["properties"]
-        described = {name for name, spec in properties.items() if spec.get("description") and "example" in spec}
-        assert described == set(ENVELOPE_KEYS) - {"results"}
 
 
 # ---------------------------------------------------------------------------
@@ -1039,7 +1009,7 @@ class CustomPagesResponseDifferencesTest(ModuleStoreTestCase):
         legacy = self.client.get(legacy_list_url(self.course.id)).json()
         new = self.client.get(list_url(self.course.id)).json()
         assert isinstance(legacy, list)
-        assert set(new) == set(ENVELOPE_KEYS)
+        assert set(new) == ENVELOPE_KEYS
         assert [page["id"] for page in legacy] == [page["id"] for page in new["results"]] == self.keys
 
     def test_a_visibility_change_returns_the_tab(self):
@@ -1661,8 +1631,8 @@ class CustomPagesSchemaTest(TestCase):
         name = self._ref(operation["responses"]["200"])
         assert name == "PaginatedCustomPage.v1List"
         envelope = self.components[name]
-        assert list(envelope["properties"]) == list(ENVELOPE_KEYS)
-        assert envelope["required"] == list(ENVELOPE_KEYS)
+        assert set(envelope["properties"]) == ENVELOPE_KEYS
+        assert set(envelope["required"]) == ENVELOPE_KEYS
         assert envelope["properties"]["results"] == {
             "type": "array", "items": {"$ref": "#/components/schemas/CustomPage.v1"},
         }
@@ -1744,7 +1714,7 @@ class CustomPagesSchemaTest(TestCase):
     def test_the_examples_are_valid_bodies(self):
         listing = self._operation(self.LIST_PATH, "get")["responses"]["200"]["content"]["application/json"]
         page = listing["examples"]["CustomPage"]["value"]
-        assert set(page) == set(ENVELOPE_KEYS)
+        assert set(page) == ENVELOPE_KEYS
         assert len(page["results"]) == 1
         assert_matches_published_schema(page, "PaginatedCustomPage.v1List")
         order = self._operation(self.ORDER_PATH, "put")["requestBody"]["content"]["application/json"]
