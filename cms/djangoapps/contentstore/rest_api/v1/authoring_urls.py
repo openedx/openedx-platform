@@ -11,7 +11,6 @@ from cms.djangoapps.contentstore.rest_api.v1.views.advanced_settings import Cour
 from cms.djangoapps.contentstore.rest_api.v1.views.custom_pages import (
     CourseCustomPageOrderViewSet,
     CourseCustomPagesViewSet,
-    CourseTabsViewSet,
 )
 from cms.djangoapps.contentstore.rest_api.v1.views.video_uploads import CourseVideoUploadsViewSet
 
@@ -71,10 +70,5 @@ urlpatterns = [
         "courses/<course_key:course_key>/custom_page_order/",
         CourseCustomPageOrderViewSet.as_view({"put": "update"}),
         name="course_custom_page_order",
-    ),
-    path(
-        "courses/<course_key:course_key>/tabs/<str:tab_id>/",
-        CourseTabsViewSet.as_view({"patch": "partial_update"}),
-        name="course_tab_detail",
     ),
 ]

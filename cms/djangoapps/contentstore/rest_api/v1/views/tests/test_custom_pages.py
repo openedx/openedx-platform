@@ -1,4 +1,4 @@
-"""Tests for the v1 course custom pages and tabs API."""
+"""Tests for the v1 course custom pages API."""
 
 import json
 from types import SimpleNamespace
@@ -34,12 +34,9 @@ from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 from cms.djangoapps.contentstore.rest_api.v1.custom_pages_service import (
     ORDER_NOT_SAVED_MESSAGE,
     REPEATED_CUSTOM_PAGE_MESSAGE,
-    TAB_NOT_FOUND_MESSAGE,
-    TAB_NOT_HIDEABLE_MESSAGE,
     UNKNOWN_CUSTOM_PAGE_MESSAGE,
 )
 from cms.djangoapps.contentstore.rest_api.v1.serializers.custom_pages import (
-    NO_TAB_CHANGE_MESSAGE,
     NOT_A_COURSE_KEY_MESSAGE,
     NOT_A_USAGE_KEY_MESSAGE,
     CustomPageListQuerySerializer,
@@ -47,7 +44,6 @@ from cms.djangoapps.contentstore.rest_api.v1.serializers.custom_pages import (
 from cms.djangoapps.contentstore.rest_api.v1.views.custom_pages import (
     CourseCustomPageOrderViewSet,
     CourseCustomPagesViewSet,
-    CourseTabsViewSet,
     _CourseKeyFromQuery,
 )
 from cms.djangoapps.contentstore.rest_api.v1.views.tests.helpers import (
@@ -97,7 +93,6 @@ from xmodule.tabs import CourseTabList, InvalidTabsException, StaticTab
 
 LIST_URL_NAME = "authoring_v1:custom_page_list"
 ORDER_URL_NAME = "authoring_v1:course_custom_page_order"
-TAB_URL_NAME = "authoring_v1:course_tab_detail"
 LEGACY_LIST_URL_NAME = "cms.djangoapps.contentstore:v0:course_tab_list"
 LEGACY_ORDER_URL_NAME = "cms.djangoapps.contentstore:v0:course_tab_reorder"
 LEGACY_SETTINGS_URL_NAME = "cms.djangoapps.contentstore:v0:course_tab_settings"
@@ -108,14 +103,13 @@ COURSE_KEY = "course-v1:edX+DemoX+Demo_Course"
 # A built-in tab course authors may hide, and one they may not.
 HIDEABLE_TAB = "progress"
 UNHIDEABLE_TAB = "courseware"
-TAB_MEMBERS = {
-    "type", "title", "is_hideable", "is_hidden", "is_movable", "course_staff_only", "name", "tab_id", "settings",
+PAGE_MEMBERS = {
+    "type", "title", "is_hideable", "is_hidden", "is_movable", "course_staff_only", "name", "tab_id", "settings", "id",
 }
-PAGE_MEMBERS = TAB_MEMBERS | {"id"}
-ACTIONS = ("list", "reorder", "hide")
+ACTIONS = ("list", "reorder")
 # The status each action answers with on success, on v1 and on v0.
-SUCCESS = {"list": 200, "reorder": 204, "hide": 200}
-LEGACY_SUCCESS = {"list": 200, "reorder": 204, "hide": 204}
+SUCCESS = {"list": 200, "reorder": 204}
+LEGACY_SUCCESS = {"list": 200, "reorder": 204}
 OK = "ok"
 
 
@@ -141,11 +135,6 @@ def order_url(course_key):
     return reverse(ORDER_URL_NAME, kwargs={"course_key": str(course_key)})
 
 
-def tab_url(course_key, tab_id=HIDEABLE_TAB):
-    """Return the address of the tab ``tab_id`` of ``course_key``."""
-    return reverse(TAB_URL_NAME, kwargs={"course_key": str(course_key), "tab_id": tab_id})
-
-
 def legacy_list_url(course_key):
     """Return the deprecated address listing the tabs of ``course_key``."""
     return reverse(LEGACY_LIST_URL_NAME, kwargs={"course_id": str(course_key)})
@@ -156,11 +145,6 @@ def legacy_order_url(course_key):
     return reverse(LEGACY_ORDER_URL_NAME, kwargs={"course_id": str(course_key)})
 
 
-def legacy_settings_url(course_key, tab_id=HIDEABLE_TAB):
-    """Return the deprecated address changing the tab ``tab_id`` of ``course_key``."""
-    return f"{reverse(LEGACY_SETTINGS_URL_NAME, kwargs={'course_id': str(course_key)})}?{urlencode({'tab_id': tab_id})}"
-
-
 def stored_course(course_key):
     """The stored course block of ``course_key`` (a key or its string form), or None when there is none."""
     return modulestore().get_course(CourseKey.from_string(str(course_key)))
@@ -169,11 +153,6 @@ def stored_course(course_key):
 def stored_tab_ids(course_key):
     """The ``tab_id`` of each stored tab of the course, in order."""
     return [tab.tab_id for tab in stored_course(course_key).tabs]
-
-
-def stored_tab(course_key, tab_id):
-    """The stored tab ``tab_id`` of the course."""
-    return CourseTabList.get_tab_by_id(stored_course(course_key).tabs, tab_id)
 
 
 def custom_page_keys(course_key):
@@ -243,24 +222,6 @@ class _AccessMixin:
         expected_legacy = LEGACY_SUCCESS["reorder"] if expected == 204 else expected
         assert legacy.status_code == expected_legacy, f"v0 decided {legacy.status_code} for the same caller"
 
-    def assert_hide(self, user, expected, course_key=None):
-        """Assert the status of a change of a tab's visibility by ``user``, what it stored, and agreement with v0."""
-        course_key = course_key or self.course.id
-        course = stored_course(course_key)
-        before = stored_tab(course_key, HIDEABLE_TAB).is_hidden if course is not None else False
-        response = api_client(user).patch(tab_url(course_key), {"is_hidden": not before}, format="json")
-        assert response.status_code == expected, response.content
-        if expected == 200:
-            assert (response.json()["tab_id"], response.json()["is_hidden"]) == (HIDEABLE_TAB, not before)
-            assert stored_tab(course_key, HIDEABLE_TAB).is_hidden is (not before)
-        else:
-            assert_refused(response, expected)
-            if course is not None:
-                assert stored_tab(course_key, HIDEABLE_TAB).is_hidden is before
-        legacy = api_client(user).post(legacy_settings_url(course_key), {"is_hidden": before}, format="json")
-        expected_legacy = LEGACY_SUCCESS["hide"] if expected == 200 else expected
-        assert legacy.status_code == expected_legacy, f"v0 decided {legacy.status_code} for the same caller"
-
     def assert_access(self, user, action, expected, course_key=None):
         """Assert ``expected`` (a status, or ``OK`` for the action's success) for ``action`` by ``user``."""
         status = SUCCESS[action] if expected == OK else expected
@@ -269,7 +230,7 @@ class _AccessMixin:
 
 @ddt.ddt
 class CustomPagesAccessLegacyPermissionsTest(_AccessMixin, SharedModuleStoreTestCase):
-    """Who may list, reorder and change tabs when policy-based authoring permissions are off."""
+    """Who may list and reorder custom pages when policy-based authoring permissions are off."""
 
     @classmethod
     def setUpClass(cls):
@@ -335,22 +296,20 @@ class CustomPagesAccessLegacyPermissionsTest(_AccessMixin, SharedModuleStoreTest
         user = UserFactory(is_staff=True)
         assert_refused(api_client(user).get(list_url(VERSION_ONLY_KEY)), 404)
         assert_refused(api_client(user).put(order_url(VERSION_ONLY_KEY), {"custom_pages": []}, format="json"), 404)
-        assert_refused(api_client(user).patch(tab_url(VERSION_ONLY_KEY), {"is_hidden": True}, format="json"), 404)
 
     def test_a_library_is_not_a_course(self):
         library_key = LibraryFactory.create().location.library_key
         user = UserFactory(is_staff=True)
         assert_refused(api_client(user).get(list_url(library_key)), 404)
         assert_refused(api_client(user).put(order_url(library_key), {"custom_pages": []}, format="json"), 404)
-        assert_refused(api_client(user).patch(tab_url(library_key), {"is_hidden": True}, format="json"), 404)
 
 
 @ddt.ddt
 class CustomPagesAccessAuthzTest(CourseAuthoringAuthzTestMixin, _AccessMixin, SharedModuleStoreTestCase):
     """
-    Who may list, reorder and change tabs when policy-based authoring
+    Who may list and reorder custom pages when policy-based authoring
     permissions are on: listing needs the permission to view pages and
-    resources, reordering and changing a tab the permission to manage them.
+    resources, reordering the permission to manage them.
     """
 
     @classmethod
@@ -377,11 +336,10 @@ class CustomPagesAccessAuthzTest(CourseAuthoringAuthzTestMixin, _AccessMixin, Sh
     def test_unknown_course_is_404_before_permission_is_checked(self, action):
         self.assert_access(self.unauthorized_user, action, 404, course_key=UNKNOWN_COURSE_KEY)
 
-    def test_a_role_that_may_only_view_may_list_but_not_reorder_or_change_tabs(self):
+    def test_a_role_that_may_only_view_may_list_but_not_reorder(self):
         user = self._user_with(COURSE_AUDITOR.external_key)
         self.assert_list(user, 200)
         self.assert_reorder(user, 403)
-        self.assert_hide(user, 403)
 
     @ddt.data(*[(action, role) for action in ACTIONS for role in (
         COURSE_EDITOR.external_key, COURSE_STAFF.external_key, COURSE_ADMIN.external_key,
@@ -434,15 +392,12 @@ class CustomPagesPermissionWiringTest(SimpleTestCase):
             if not isinstance(permission, NotJwtRestrictedApplication)
         ]
 
-    def test_the_writes_check_the_course_then_the_permission_to_manage_for_every_action(self):
-        """These viewsets need the stronger permission, so any action, routed or added later, is checked by it."""
-        for viewset in (CourseCustomPageOrderViewSet, CourseTabsViewSet):
-            view = viewset()
-            for action in ("list", "update", "partial_update", "retrieve", "create", "destroy", None, "metadata"):
-                view.action = action
-                assert self._declared(view) == [IsAuthenticated, IsExistingCourse, CanManagePagesAndResources], (
-                    viewset, action,
-                )
+    def test_the_reorder_checks_the_course_then_the_permission_to_manage_for_every_action(self):
+        """The reorder needs the stronger permission, so any action, routed or added later, is checked by it."""
+        view = CourseCustomPageOrderViewSet()
+        for action in ("list", "update", "partial_update", "retrieve", "create", "destroy", None, "metadata"):
+            view.action = action
+            assert self._declared(view) == [IsAuthenticated, IsExistingCourse, CanManagePagesAndResources], action
 
     def test_the_listing_reads_the_course_from_the_query_then_checks_it_and_the_permission_to_view(self):
         view = CourseCustomPagesViewSet()
@@ -514,22 +469,18 @@ class CustomPagesAuthenticationTest(SharedModuleStoreTestCase):
         return user
 
     def _assert_every_action_succeeds(self, client, **headers):
-        """Assert ``client`` may list the pages, reverse their order and toggle a tab, each change stored."""
+        """Assert ``client`` may list the pages and reverse their order, the new order stored."""
         assert client.get(list_url(self.course.id), **headers).status_code == 200
         wanted = custom_page_keys(self.course.id)[::-1]
         response = client.put(order_url(self.course.id), {"custom_pages": wanted}, format="json", **headers)
         assert response.status_code == 204, response.content
         assert custom_page_keys(self.course.id) == wanted
-        hidden = not stored_tab(self.course.id, HIDEABLE_TAB).is_hidden
-        response = client.patch(tab_url(self.course.id), {"is_hidden": hidden}, format="json", **headers)
-        assert response.status_code == 200, response.content
-        assert stored_tab(self.course.id, HIDEABLE_TAB).is_hidden is hidden
 
-    def test_a_jwt_caller_may_list_reorder_and_change_tabs(self):
+    def test_a_jwt_caller_may_list_and_reorder(self):
         header = {"HTTP_AUTHORIZATION": f"JWT {create_jwt_for_user(self._course_staff())}"}
         self._assert_every_action_succeeds(APIClient(), **header)
 
-    def test_a_session_caller_may_list_reorder_and_change_tabs(self):
+    def test_a_session_caller_may_list_and_reorder(self):
         self._assert_every_action_succeeds(session_client(self._course_staff()))
 
     def test_an_inactive_session_is_authenticated(self):
@@ -555,7 +506,6 @@ class CustomPagesAuthenticationTest(SharedModuleStoreTestCase):
         header = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
         assert_refused(APIClient().get(list_url(self.course.id), **header), 401)
         assert_refused(APIClient().put(order_url(self.course.id), {"custom_pages": []}, format="json", **header), 401)
-        assert_refused(APIClient().patch(tab_url(self.course.id), {"is_hidden": True}, format="json", **header), 401)
         assert APIClient().get(legacy_list_url(self.course.id), **header).status_code == 200
 
 
@@ -874,97 +824,6 @@ class CustomPageOrderTest(ModuleStoreTestCase):
 
 
 # ---------------------------------------------------------------------------
-# Changing a tab
-# ---------------------------------------------------------------------------
-
-@ddt.ddt
-class CourseTabUpdateTest(ModuleStoreTestCase):
-    """What a change to a tab stores, returns and refuses."""
-
-    def setUp(self):
-        super().setUp()
-        self.course = CourseFactory.create()
-        (self.page_key,) = add_custom_pages(self.course, 1)
-        writer = UserFactory()
-        CourseStaffRole(self.course.id).add_users(writer)
-        self.client = api_client(writer)
-
-    def patch(self, body, tab_id=HIDEABLE_TAB):
-        return self.client.patch(tab_url(self.course.id, tab_id), body, format="json")
-
-    @ddt.data(HIDEABLE_TAB, "dates", "wiki")
-    def test_hiding_and_showing_a_tab_is_stored_and_the_tab_returned(self, tab_id):
-        for hidden in (True, False):
-            response = self.patch({"is_hidden": hidden}, tab_id)
-            assert response.status_code == 200, response.content
-            body = response.json()
-            assert set(body) == TAB_MEMBERS
-            assert (body["tab_id"], body["is_hideable"], body["is_hidden"]) == (tab_id, True, hidden)
-            assert stored_tab(self.course.id, tab_id).is_hidden is hidden
-            assert_matches_published_schema(body, "CourseTab.v1")
-
-    def test_the_returned_tab_is_the_stored_tab(self):
-        body = self.patch({"is_hidden": True}).json()
-        tab = stored_tab(self.course.id, HIDEABLE_TAB)
-        assert (body["type"], body["name"], body["is_movable"], body["course_staff_only"]) == (
-            tab.type, str(tab.name), tab.is_movable, tab.course_staff_only,
-        )
-
-    def test_the_same_value_again_is_accepted(self):
-        assert self.patch({"is_hidden": True}).status_code == 200
-        response = self.patch({"is_hidden": True})
-        assert (response.status_code, response.json()["is_hidden"]) == (200, True)
-        assert stored_tab(self.course.id, HIDEABLE_TAB).is_hidden is True
-
-    @ddt.data(True, False)
-    def test_a_tab_that_cannot_be_hidden_is_refused(self, hidden):
-        custom_page_tab = f"static_tab_{UsageKey.from_string(self.page_key).block_id}"
-        for tab_id in (UNHIDEABLE_TAB, custom_page_tab):
-            before = stored_tab(self.course.id, tab_id).is_hidden
-            response = self.patch({"is_hidden": hidden}, tab_id)
-            envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="validation")
-            assert envelope["errors"] == {"is_hidden": [TAB_NOT_HIDEABLE_MESSAGE]}
-            assert b"can not be hidden" not in response.content
-            assert stored_tab(self.course.id, tab_id).is_hidden is before
-
-    @ddt.data({"is_hidden": True}, {"is_hidden": False})
-    def test_a_tab_the_course_does_not_have_is_404(self, body):
-        response = self.patch(body, "no_such_tab")
-        envelope = assert_error_envelope(response, expected_status=404, expected_type_slug="not-found")
-        assert envelope["detail"] == TAB_NOT_FOUND_MESSAGE
-        assert "no_such_tab" not in envelope["detail"]
-
-    @ddt.data({}, {"is_hiden": True}, {"name": "Renamed", "is_hideable": False})
-    def test_a_body_without_is_hidden_is_refused_and_changes_nothing(self, body):
-        """A body naming no member a change accepts is refused with the fixed message, and nothing is stored."""
-        before = stored_tab(self.course.id, HIDEABLE_TAB).to_json()
-        with patch.object(MixedModuleStore, "update_item", wraps=modulestore().update_item) as update_item:
-            response = self.patch(body)
-        envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="validation")
-        assert envelope["errors"] == {"non_field_errors": [NO_TAB_CHANGE_MESSAGE]}
-        assert update_item.call_count == 0
-        assert stored_tab(self.course.id, HIDEABLE_TAB).to_json() == before
-
-    def test_the_body_is_read_before_the_tab_is_looked_up(self):
-        """A body without is_hidden is refused with 400 even for a tab the course does not have."""
-        envelope = assert_error_envelope(self.patch({}, "no_such_tab"), expected_status=400,
-                                         expected_type_slug="validation")
-        assert envelope["errors"] == {"non_field_errors": [NO_TAB_CHANGE_MESSAGE]}
-
-    @ddt.data(
-        ({"is_hidden": None}, {"is_hidden": ["This field may not be null."]}),
-        ({"is_hidden": "abc"}, {"is_hidden": ["Must be a valid boolean."]}),
-        ([True], {"non_field_errors": ["Invalid data. Expected a dictionary, but got list."]}),
-    )
-    @ddt.unpack
-    def test_an_invalid_body_is_refused(self, body, errors):
-        before = stored_tab(self.course.id, HIDEABLE_TAB).is_hidden
-        envelope = assert_error_envelope(self.patch(body), expected_status=400, expected_type_slug="validation")
-        assert envelope["errors"] == errors
-        assert stored_tab(self.course.id, HIDEABLE_TAB).is_hidden is before
-
-
-# ---------------------------------------------------------------------------
 # Requests v0 and v1 answer differently
 # ---------------------------------------------------------------------------
 
@@ -973,9 +832,6 @@ class CourseTabUpdateTest(ModuleStoreTestCase):
 RESPONSE_DIFFERENCES = [
     ("listing", "a bare array of every custom page", "a page of them in the standard envelope",
      "test_the_list_is_paginated"),
-    ("change of a tab's visibility", "204 without a body", "200 with the tab",
-     "test_a_visibility_change_returns_the_tab"),
-    ("change of a tab the course does not have", "400", "404", "test_an_unknown_tab"),
     ("reorder naming a custom page that does not exist", "500", "400", "test_a_reorder_naming_no_page"),
     ("reorder naming a page twice", "204, the page stored twice", "400", "test_a_reorder_naming_a_page_twice"),
     ("any request for a course the modulestore returns nothing for", "500", "404",
@@ -1012,20 +868,6 @@ class CustomPagesResponseDifferencesTest(ModuleStoreTestCase):
         assert set(new) == ENVELOPE_KEYS
         assert [page["id"] for page in legacy] == [page["id"] for page in new["results"]] == self.keys
 
-    def test_a_visibility_change_returns_the_tab(self):
-        legacy = self.client.post(legacy_settings_url(self.course.id), {"is_hidden": True}, format="json")
-        assert (legacy.status_code, legacy.content) == (204, b"")
-        new = self.client.patch(tab_url(self.course.id), {"is_hidden": False}, format="json")
-        assert (new.status_code, new.json()["tab_id"], new.json()["is_hidden"]) == (200, HIDEABLE_TAB, False)
-
-    def test_an_unknown_tab(self):
-        address = legacy_settings_url(self.course.id, "no_such_tab")
-        legacy = self.client.post(address, {"is_hidden": True}, format="json")
-        assert legacy.status_code == 400
-        assert b"no_such_tab" in legacy.content
-        new = self.client.patch(tab_url(self.course.id, "no_such_tab"), {"is_hidden": True}, format="json")
-        assert_error_envelope(new, expected_status=404, expected_type_slug="not-found")
-
     def test_a_reorder_naming_no_page(self):
         missing = str(self.course.id.make_usage_key("static_tab", "no_such_page"))
         legacy = self.client.post(legacy_order_url(self.course.id), [{"tab_locator": missing}], format="json")
@@ -1049,10 +891,6 @@ class CustomPagesResponseDifferencesTest(ModuleStoreTestCase):
                 (
                     self.client.post(legacy_order_url(self.course.id), [], format="json"),
                     self.client.put(order_url(self.course.id), {"custom_pages": []}, format="json"),
-                ),
-                (
-                    self.client.post(legacy_settings_url(self.course.id), {"is_hidden": True}, format="json"),
-                    self.client.patch(tab_url(self.course.id), {"is_hidden": True}, format="json"),
                 ),
             ):
                 assert legacy.status_code == 500, legacy.content
@@ -1110,7 +948,6 @@ class CustomPagesResponseDifferencesTest(ModuleStoreTestCase):
         for legacy_address, new_address in (
             (legacy_list_url(self.course.id), list_url(self.course.id)),
             (legacy_order_url(self.course.id), order_url(self.course.id)),
-            (legacy_settings_url(self.course.id), tab_url(self.course.id)),
         ):
             assert outsider.options(legacy_address).status_code == 200
             assert_refused(outsider.options(new_address), 403)
@@ -1132,7 +969,7 @@ INTENTIONAL_DIFFERENCES = [
     ("title", "errors use the standardized envelope"),
     ("status", "errors use the standardized envelope"),
     ("detail", "errors use the standardized envelope"),
-    ("errors", "a refused change names the refused member with a fixed message, where v0 returns the "
+    ("errors", "a refused reorder names custom_pages with a fixed message, where v0 returns the "
                "helper's own text under developer_message"),
     ("developer_message", "the v0 error body carries developer_message; the envelope does not"),
     ("error_code", "the v0 not-found body carries error_code; the envelope does not"),
@@ -1145,15 +982,15 @@ def _undeclared(changed):
 
 
 def test_only_declared_differences_are_tolerated():
-    assert _undeclared({"type", "errors.is_hidden[0]", "developer_message.error"}) == set()
+    assert _undeclared({"type", "errors.custom_pages[0]", "developer_message.error"}) == set()
     assert _undeclared({"[0].name", "results", "typed"}) == {"[0].name", "results", "typed"}
 
 
 class _ParityMixin:
     """
     v1 against v0 for the same course and caller: listings return the same
-    pages, reorders and visibility changes store the same tabs, and errors
-    differ only by the declared differences.
+    pages, reorders store the same tabs, and errors differ only by the
+    declared differences.
     """
 
     def manager_for(self, course):
@@ -1214,16 +1051,6 @@ class _ParityMixin:
             assert custom_page_keys(self.course.id)[:len(wanted)] == wanted
             client.put(order_url(self.course.id), {"custom_pages": self.keys}, format="json")
 
-    def test_visibility_changes_store_the_same_tab(self):
-        client = api_client(self.manager)
-        assert client.patch(tab_url(self.course.id), {"is_hidden": True}, format="json").status_code == 200
-        hidden_by_v1 = stored_tab(self.course.id, HIDEABLE_TAB).to_json()
-        assert client.patch(tab_url(self.course.id), {"is_hidden": False}, format="json").status_code == 200
-        assert stored_tab(self.course.id, HIDEABLE_TAB).is_hidden is False
-        assert client.post(legacy_settings_url(self.course.id), {"is_hidden": True}, format="json").status_code == 204
-        assert stored_tab(self.course.id, HIDEABLE_TAB).to_json() == hidden_by_v1
-        assert hidden_by_v1["is_hidden"] is True
-
     def _error_pairs(self):
         """``(legacy, new, status)`` for each error both versions produce."""
         missing_page = str(self.course.id.make_usage_key("static_tab", "no_such_page"))
@@ -1235,15 +1062,8 @@ class _ParityMixin:
              (list_url(UNKNOWN_COURSE_KEY), None), 404),
             (api_client(self.outsider()), ("post", "put"), (legacy_order_url(self.course.id), []),
              (order_url(self.course.id), {"custom_pages": []}), 403),
-            (api_client(self.outsider()), ("post", "patch"), (legacy_settings_url(self.course.id), {"is_hidden": True}),
-             (tab_url(self.course.id), {"is_hidden": True}), 403),
             (api_client(self.manager), ("post", "put"), (legacy_order_url(self.course.id), [{"tab_id": "no_such_tab"}]),
              (order_url(self.course.id), {"custom_pages": [missing_page]}), 400),
-            (api_client(self.manager), ("post", "patch"), (legacy_settings_url(self.course.id), {"is_hiden": True}),
-             (tab_url(self.course.id), {"is_hiden": True}), 400),
-            (api_client(self.manager), ("post", "patch"),
-             (legacy_settings_url(self.course.id, UNHIDEABLE_TAB), {"is_hidden": True}),
-             (tab_url(self.course.id, UNHIDEABLE_TAB), {"is_hidden": True}), 400),
         ]
         for client, methods, (legacy_address, legacy_body), (new_address, new_body), status in cases:
             legacy_method, new_method = (methods, methods) if isinstance(methods, str) else methods
@@ -1259,22 +1079,6 @@ class _ParityMixin:
     def test_errors_differ_only_by_the_envelope(self):
         for legacy, new, status in self._error_pairs():
             self.compare(legacy, new, status)
-
-    def test_a_change_naming_no_known_member_is_refused_by_both(self):
-        """v0 requires is_hidden; v1 refuses a body without it with its own fixed message, and stores nothing."""
-        before = stored_tab(self.course.id, HIDEABLE_TAB).to_json()
-        *_, (legacy, new, status), _ = self._error_pairs()
-        legacy_body, new_body = self.compare(legacy, new, status)
-        assert legacy_body["developer_message"] == {"is_hidden": ["This field is required."]}
-        assert new_body["errors"] == {"non_field_errors": [NO_TAB_CHANGE_MESSAGE]}
-        assert stored_tab(self.course.id, HIDEABLE_TAB).to_json() == before
-
-    def test_a_refused_visibility_change_names_is_hidden_with_a_fixed_message(self):
-        *_, (legacy, new, status) = self._error_pairs()
-        legacy_body, new_body = self.compare(legacy, new, status)
-        assert new_body["errors"] == {"is_hidden": [TAB_NOT_HIDEABLE_MESSAGE]}
-        assert legacy_body["developer_message"] == {"error": f"Tab of type {UNHIDEABLE_TAB} can not be hidden"}
-        assert legacy_body["developer_message"]["error"] not in new.content.decode()
 
     def test_every_declared_difference_occurs(self):
         for legacy, new, status in self._error_pairs():
@@ -1447,7 +1251,7 @@ class CustomPagesListingCostAuthzTest(CourseAuthoringAuthzTestMixin, _ListingCos
 # Addresses and methods
 # ---------------------------------------------------------------------------
 
-ADDRESSES = {"list": list_url, "order": order_url, "tab": tab_url}
+ADDRESSES = {"list": list_url, "order": order_url}
 
 
 @ddt.ddt
@@ -1470,16 +1274,18 @@ class CustomPagesRoutingTest(SharedModuleStoreTestCase):
             "/api/authoring/v1/custom_pages/?course_key=course-v1%3AedX%2BDemoX%2BDemo_Course"
         )
         assert order_url(COURSE_KEY) == f"/api/authoring/v1/courses/{COURSE_KEY}/custom_page_order/"
-        assert tab_url(COURSE_KEY, "wiki") == f"/api/authoring/v1/courses/{COURSE_KEY}/tabs/wiki/"
         for address, viewset, actions in (
             (list_url(), CourseCustomPagesViewSet, {"get": "list"}),
             (order_url(COURSE_KEY), CourseCustomPageOrderViewSet, {"put": "update"}),
-            (tab_url(COURSE_KEY, "wiki"), CourseTabsViewSet, {"patch": "partial_update"}),
         ):
             match = resolve(address)
             assert match.func.cls is viewset
             assert routed_actions(match.func) == actions
-        assert resolve(tab_url(COURSE_KEY, "static_tab_abc")).kwargs["tab_id"] == "static_tab_abc"
+
+    def test_no_address_changes_a_single_tab(self):
+        """Built-in tabs are shown and hidden through the course apps API, not under this mount."""
+        with pytest.raises(Resolver404):
+            resolve(f"/api/authoring/v1/courses/{COURSE_KEY}/tabs/wiki/")
 
     def test_the_v0_addresses_are_unchanged(self):
         assert legacy_list_url(COURSE_KEY) == f"/api/contentstore/v0/tabs/{COURSE_KEY}"
@@ -1505,7 +1311,8 @@ class CustomPagesRoutingTest(SharedModuleStoreTestCase):
         from cms.djangoapps.contentstore.rest_api.v1 import authoring_urls  # noqa: PLC0415
         names = [pattern.name for pattern in authoring_urls.urlpatterns]
         assert len(names) == len(set(names))
-        assert {"custom_page_list", "course_custom_page_order", "course_tab_detail"} <= set(names)
+        assert {"custom_page_list", "course_custom_page_order"} <= set(names)
+        assert "course_tab_detail" not in names
 
     # The error library does not catalogue MethodNotAllowed or NotAcceptable, so
     # these answer with the envelope typed internal. Change the expected type
@@ -1514,7 +1321,6 @@ class CustomPagesRoutingTest(SharedModuleStoreTestCase):
     @ddt.data(
         *[("list", method) for method in ("post", "put", "patch", "delete")],
         *[("order", method) for method in ("get", "post", "patch", "delete")],
-        *[("tab", method) for method in ("get", "put", "post", "delete")],
     )
     @ddt.unpack
     def test_other_methods_are_not_allowed(self, address, method):
@@ -1529,40 +1335,27 @@ class CustomPagesRoutingTest(SharedModuleStoreTestCase):
     # answered with its own status but typed internal. Change the expected type
     # here once the library catalogues them.
 
-    @ddt.data(("order", "put"), ("tab", "patch"))
-    @ddt.unpack
-    def test_a_malformed_json_body_is_a_400_typed_internal(self, address, method):
+    def test_a_malformed_json_body_is_a_400_typed_internal(self):
         before = stored_tab_ids(self.course.id)
-        response = getattr(self.client, method)(
-            ADDRESSES[address](self.course.id), data="{", content_type="application/json",
-        )
+        response = self.client.put(order_url(self.course.id), data="{", content_type="application/json")
         envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="internal")
         assert envelope["title"] == "Internal Server Error"
         assert stored_tab_ids(self.course.id) == before
 
-    @ddt.data(("order", "put"), ("tab", "patch"))
-    @ddt.unpack
-    def test_an_unsupported_media_type_is_a_415_typed_internal(self, address, method):
-        before = stored_tab(self.course.id, HIDEABLE_TAB).is_hidden
-        response = getattr(self.client, method)(
-            ADDRESSES[address](self.course.id), data="is_hidden=true", content_type="text/plain",
-        )
+    def test_an_unsupported_media_type_is_a_415_typed_internal(self):
+        before = stored_tab_ids(self.course.id)
+        response = self.client.put(order_url(self.course.id), data="custom_pages=x", content_type="text/plain")
         envelope = assert_error_envelope(response, expected_status=415, expected_type_slug="internal")
         assert envelope["title"] == "Internal Server Error"
-        assert stored_tab(self.course.id, HIDEABLE_TAB).is_hidden is before
+        assert stored_tab_ids(self.course.id) == before
 
     # These addresses match no route, so the service's HTML 404 page answers
     # them. Change these to the error envelope once a catch-all route under the
     # mount answers unknown addresses.
 
-    @ddt.data(*[
-        (key, address)
-        for key in ("not-a-course-key", "edX/DemoX/Demo_Course", "edX+DemoX+Demo_Course")
-        for address in ("custom_page_order/", "tabs/progress/")
-    ])
-    @ddt.unpack
-    def test_an_unparsable_or_slash_form_key_is_an_html_404(self, key, address):
-        response = self.client.get(f"/api/authoring/v1/courses/{key}/{address}")
+    @ddt.data("not-a-course-key", "edX/DemoX/Demo_Course", "edX+DemoX+Demo_Course")
+    def test_an_unparsable_or_slash_form_key_is_an_html_404(self, key):
+        response = self.client.get(f"/api/authoring/v1/courses/{key}/custom_page_order/")
         assert response.status_code == 404
         assert response["Content-Type"].startswith("text/html")
 
@@ -1585,11 +1378,10 @@ class CustomPagesRoutingTest(SharedModuleStoreTestCase):
 # ---------------------------------------------------------------------------
 
 class CustomPagesSchemaTest(TestCase):
-    """The listing, the reorder and the tab change as published in the CMS authoring schema."""
+    """The listing and the reorder as published in the CMS authoring schema."""
 
     LIST_PATH = "/api/authoring/v1/custom_pages/"
     ORDER_PATH = "/api/authoring/v1/courses/{course_key}/custom_page_order/"
-    TAB_PATH = "/api/authoring/v1/courses/{course_key}/tabs/{tab_id}/"
     LEGACY = {
         "/api/contentstore/v0/tabs/{course_id}": ("get", "v0_tabs_retrieve"),
         "/api/contentstore/v0/tabs/{course_id}/reorder": ("post", "v0_tabs_reorder_create"),
@@ -1611,11 +1403,10 @@ class CustomPagesSchemaTest(TestCase):
         assert sorted(operations) == [method]
         return operations[method]
 
-    def test_the_three_operations_are_published_for_the_sdk(self):
+    def test_the_two_operations_are_published_for_the_sdk(self):
         for path, method, operation_id, statuses in (
             (self.LIST_PATH, "get", "v1_custom_pages_list", ["200", "400", "401", "403", "404"]),
             (self.ORDER_PATH, "put", "v1_courses_custom_page_order_update", ["204", "400", "401", "403", "404"]),
-            (self.TAB_PATH, "patch", "v1_courses_tabs_partial_update", ["200", "400", "401", "403", "404"]),
         ):
             operation = self._operation(path, method)
             assert operation["operationId"] == operation_id
@@ -1658,12 +1449,6 @@ class CustomPagesSchemaTest(TestCase):
         ):
             assert message in description, message
 
-    def test_the_tab_change_says_custom_pages_cannot_be_hidden_there(self):
-        description = self._operation(self.TAB_PATH, "patch")["description"]
-        assert "Custom pages are among the course's tabs" in description
-        assert "is_hidden is refused for them" in description
-        assert TAB_NOT_HIDEABLE_MESSAGE in description
-
     def test_the_reorder_takes_json_naming_the_pages_and_answers_without_a_body(self):
         operation = self._operation(self.ORDER_PATH, "put")
         assert "content" not in operation["responses"]["204"]
@@ -1678,35 +1463,19 @@ class CustomPagesSchemaTest(TestCase):
             "type": "string", "description": "Usage key of one of the course's custom pages.",
         }
 
-    def test_the_tab_change_takes_is_hidden_and_returns_the_tab(self):
-        """
-        A PATCH body is published with no required member, so the refusal of
-        a body without is_hidden is documented in the description instead.
-        """
-        operation = self._operation(self.TAB_PATH, "patch")
-        assert NO_TAB_CHANGE_MESSAGE in operation["description"]
-        parameters = {p["name"]: p for p in operation["parameters"]}
-        assert set(parameters) == {"course_key", "tab_id"}
-        assert parameters["tab_id"]["schema"] == {"type": "string"}
-        body = operation["requestBody"]
-        assert list(body["content"]) == ["application/json"]
-        assert self._ref(body) == "PatchedCourseTabUpdate.v1"
-        update = self.components["PatchedCourseTabUpdate.v1"]
-        assert list(update["properties"]) == ["is_hidden"]
-        assert update["properties"]["is_hidden"]["type"] == "boolean"
-        assert "required" not in update
-        assert self._ref(operation["responses"]["200"]) == "CourseTab.v1"
-
-    def test_the_tab_and_page_components(self):
-        tab, page = self.components["CourseTab.v1"], self.components["CustomPage.v1"]
-        assert set(tab["properties"]) == set(tab["required"]) == TAB_MEMBERS
+    def test_the_page_component(self):
+        page = self.components["CustomPage.v1"]
         assert set(page["properties"]) == set(page["required"]) == PAGE_MEMBERS
-        for component in (tab, page):
-            assert {name for name, field in component["properties"].items() if field.get("nullable")} == {"title"}
-            assert component["properties"]["settings"]["type"] == "object"
+        assert {name for name, field in page["properties"].items() if field.get("nullable")} == {"title"}
+        assert page["properties"]["settings"]["type"] == "object"
+
+    def test_no_tab_change_is_published(self):
+        tab_paths = [path for path in self.schema["paths"] if "/tabs/" in path and path.startswith("/api/authoring/")]
+        assert not tab_paths, tab_paths
+        assert {"CourseTab.v1", "CourseTabUpdate.v1", "PatchedCourseTabUpdate.v1"}.isdisjoint(self.components)
 
     def test_every_member_is_described(self):
-        for name in ("CourseTab.v1", "CustomPage.v1", "CustomPageOrder.v1", "PatchedCourseTabUpdate.v1"):
+        for name in ("CustomPage.v1", "CustomPageOrder.v1"):
             component = self.components[name]
             assert component.get("description"), name
             assert [field for field, spec in component["properties"].items() if not spec.get("description")] == [], name
@@ -1719,11 +1488,6 @@ class CustomPagesSchemaTest(TestCase):
         assert_matches_published_schema(page, "PaginatedCustomPage.v1List")
         order = self._operation(self.ORDER_PATH, "put")["requestBody"]["content"]["application/json"]
         assert_matches_published_schema(order["examples"]["NewOrder"]["value"], "CustomPageOrder.v1")
-        change = self._operation(self.TAB_PATH, "patch")
-        hide = change["requestBody"]["content"]["application/json"]["examples"]["Hide"]["value"]
-        assert_matches_published_schema(hide, "PatchedCourseTabUpdate.v1")
-        tab = change["responses"]["200"]["content"]["application/json"]["examples"]["ProgressTab"]["value"]
-        assert_matches_published_schema(tab, "CourseTab.v1")
 
     def test_the_v0_operations_are_deprecated_and_left_out_of_the_sdk(self):
         for path, (method, operation_id) in self.LEGACY.items():
@@ -1741,7 +1505,7 @@ class CustomPagesSchemaTest(TestCase):
             if isinstance(operation, dict) and operation.get("deprecated")
         }
         assert {(path, method) for path, (method, _) in self.LEGACY.items()} <= deprecated
-        new = {(self.LIST_PATH, "get"), (self.ORDER_PATH, "put"), (self.TAB_PATH, "patch")}
+        new = {(self.LIST_PATH, "get"), (self.ORDER_PATH, "put")}
         assert new & deprecated == set()
         stray = sorted(
             (path, method) for path, method in deprecated

@@ -1,4 +1,4 @@
-"""Reads and changes of a course's custom pages and tabs."""
+"""Reads and changes of a course's custom pages."""
 
 import logging
 
@@ -7,9 +7,9 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.settings import api_settings
 
 from cms.djangoapps.contentstore.views.permissions import COURSE_NOT_FOUND_MESSAGE
-from cms.djangoapps.contentstore.views.tabs import edit_tab_handler, get_course_tabs, reorder_tabs_handler
+from cms.djangoapps.contentstore.views.tabs import get_course_tabs, reorder_tabs_handler
 from xmodule.modulestore.django import modulestore
-from xmodule.tabs import CourseTabList, StaticTab
+from xmodule.tabs import StaticTab
 
 log = logging.getLogger(__name__)
 
@@ -19,10 +19,6 @@ UNKNOWN_CUSTOM_PAGE_MESSAGE = "Each item must be the usage key of a custom page 
 REPEATED_CUSTOM_PAGE_MESSAGE = "Each custom page may be listed only once."
 # Reported when the course's tabs could not be saved in the new order.
 ORDER_NOT_SAVED_MESSAGE = "The custom pages could not be reordered. Their order is unchanged."
-# Reported when the course has no tab with the requested identifier.
-TAB_NOT_FOUND_MESSAGE = "The requested tab does not exist."
-# Reported under is_hidden when the tab may not be hidden or shown.
-TAB_NOT_HIDEABLE_MESSAGE = "This tab cannot be hidden or shown."
 
 
 def _course_block(course_key):
@@ -88,21 +84,3 @@ def reorder_custom_pages(course_key, usage_keys, user):
     except ValidationError as error:
         log.warning("The custom pages of course %s were not reordered: %s", course_key, error.detail)
         raise ValidationError({api_settings.NON_FIELD_ERRORS_KEY: [ORDER_NOT_SAVED_MESSAGE]}) from error
-
-
-def update_tab(course_key, tab_id, changes, user):
-    """
-    Apply ``changes`` (``{"is_hidden": bool}``) to the course tab ``tab_id``, as ``user``.
-
-    Returns the tab as stored. Raises ``NotFound`` when the course has no such
-    tab, and ``ValidationError`` on ``is_hidden`` when the tab may not be
-    hidden or shown.
-    """
-    course_block = _course_block(course_key)
-    tab = CourseTabList.get_tab_by_id(course_block.tabs, tab_id)
-    if tab is None:
-        raise NotFound(TAB_NOT_FOUND_MESSAGE)
-    if not tab.is_hideable:
-        raise ValidationError({"is_hidden": [TAB_NOT_HIDEABLE_MESSAGE]})
-    edit_tab_handler(course_block, {"tab_id_locator": {"tab_id": tab_id}, "is_hidden": changes["is_hidden"]}, user)
-    return tab

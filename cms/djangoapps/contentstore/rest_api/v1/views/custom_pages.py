@@ -1,4 +1,4 @@
-"""API views for a course's custom pages and tabs."""
+"""API views for a course's custom pages."""
 
 from django.core.exceptions import ImproperlyConfigured
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiResponse, extend_schema
@@ -15,18 +15,12 @@ from rest_framework.response import Response
 from cms.djangoapps.contentstore.rest_api.v1.custom_pages_service import (
     ORDER_NOT_SAVED_MESSAGE,
     REPEATED_CUSTOM_PAGE_MESSAGE,
-    TAB_NOT_FOUND_MESSAGE,
-    TAB_NOT_HIDEABLE_MESSAGE,
     UNKNOWN_CUSTOM_PAGE_MESSAGE,
     list_custom_pages,
     reorder_custom_pages,
-    update_tab,
 )
 from cms.djangoapps.contentstore.rest_api.v1.serializers.custom_pages import (
-    NO_TAB_CHANGE_MESSAGE,
     NOT_A_USAGE_KEY_MESSAGE,
-    CourseTabSerializer,
-    CourseTabUpdateSerializer,
     CustomPageListQuerySerializer,
     CustomPageOrderSerializer,
     CustomPageSerializer,
@@ -50,13 +44,6 @@ _COURSE_KEY_QUERY_PARAMETER = OpenApiParameter(
     description=CustomPageListQuerySerializer().fields["course_key"].help_text,
     location=OpenApiParameter.QUERY,
     required=True,
-    type=str,
-)
-
-_TAB_ID_PARAMETER = OpenApiParameter(
-    name="tab_id",
-    description="Identifier of the tab within the course, such as progress, dates or wiki.",
-    location=OpenApiParameter.PATH,
     type=str,
 )
 
@@ -98,28 +85,6 @@ _ORDER_EXAMPLE = OpenApiExample(
     },
 )
 
-_HIDE_EXAMPLE = OpenApiExample(
-    "Hide", summary="Hide the tab from learners", request_only=True, value={"is_hidden": True},
-)
-
-_TAB_EXAMPLE = OpenApiExample(
-    "Progress tab",
-    summary="The progress tab, hidden",
-    response_only=True,
-    status_codes=["200"],
-    value={
-        "type": "progress",
-        "title": "Progress",
-        "is_hideable": True,
-        "is_hidden": True,
-        "is_movable": False,
-        "course_staff_only": False,
-        "name": "Progress",
-        "tab_id": "progress",
-        "settings": {},
-    },
-)
-
 
 class _CourseKeyFromQuery(BasePermission):
     """
@@ -148,8 +113,9 @@ class CourseCustomPagesViewSet(StandardizedErrorMixin, IterablePaginationMixin, 
 
     The course is named by the required ``course_key`` query parameter.
     Built-in tabs (progress, dates, wiki and the like) are not custom pages
-    and are never listed; they are changed one at a time through
-    ``CourseTabsViewSet``.
+    and are never listed; they are shown and hidden through the course apps
+    API, ``PATCH /api/course_apps/v1/apps/{course_id}`` with
+    ``{"id": ..., "enabled": ...}``.
 
     Anyone who may view the course's pages and resources may list them. The
     course key is read first (400 when missing or invalid), then the course is
@@ -255,61 +221,3 @@ class CourseCustomPageOrderViewSet(StandardizedErrorMixin, viewsets.ViewSet):
         order.is_valid(raise_exception=True)
         reorder_custom_pages(course_key, order.validated_data["custom_pages"], request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-
-@extend_schema(tags=["openedx-platform-sdk"])
-class CourseTabsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
-    """
-    The tabs of one course's navigation, each addressed by its ``tab_id``.
-
-    A partial update shows or hides one tab from learners; a body without
-    ``is_hidden`` is refused rather than accepted as no change. Only tabs whose
-    ``is_hideable`` is true accept it: built-in tabs such as progress, dates
-    and wiki do, custom pages do not.
-
-    Anyone who may change the course's pages and resources may change a tab.
-    The course is looked up first, so a signed-in caller learns that a course
-    does not exist (404) before being refused (403).
-
-    A plain ``ViewSet``: the tabs are entries of the course's tab list in the
-    modulestore, not database rows.
-    """
-
-    # An inactive account's browser session stays authenticated, so the course permission decides: staff status
-    # admits it, and its roles count only on courses where policy-based permissions are on.
-    authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
-    permission_classes = (IsAuthenticated, IsExistingCourse, CanManagePagesAndResources)
-    serializer_class = CourseTabSerializer
-
-    def get_serializer(self, *args, **kwargs):
-        """Instantiate the tab serializer declared on this viewset."""
-        return self.serializer_class(*args, **kwargs)
-
-    @extend_schema(
-        summary="Show or hide one of a course's tabs",
-        description=(
-            "Hides the tab from learners when is_hidden is true and shows it when false. A body without "
-            f"is_hidden is refused under non_field_errors with the message '{NO_TAB_CHANGE_MESSAGE}'. "
-            "Returns the tab as stored. A tab that may not be hidden or shown "
-            f"refuses is_hidden with the message '{TAB_NOT_HIDEABLE_MESSAGE}'; a tab_id the course does not "
-            f"have is answered with 404 and the message '{TAB_NOT_FOUND_MESSAGE}'. Custom pages are among "
-            "the course's tabs, under tab_id static_tab_ followed by their url_slug, but cannot be hidden "
-            "or shown here: is_hidden is refused for them."
-        ),
-        parameters=[_COURSE_KEY_PARAMETER, _TAB_ID_PARAMETER],
-        request={"application/json": CourseTabUpdateSerializer},
-        responses={
-            200: OpenApiResponse(response=CourseTabSerializer, description="The tab, as stored."),
-            400: _error("The body is invalid or lacks is_hidden, or the tab may not be hidden or shown."),
-            401: _error("The requester is not authenticated."),
-            403: _error("The requester may not change this course's pages and resources."),
-            404: _error("The course does not exist, or has no tab with this identifier."),
-        },
-        examples=[_HIDE_EXAMPLE, _TAB_EXAMPLE],
-    )
-    def partial_update(self, request, course_key, tab_id):
-        """Apply the change to the tab and return it as stored."""
-        changes = CourseTabUpdateSerializer(data=request.data, partial=True)
-        changes.is_valid(raise_exception=True)
-        tab = update_tab(course_key, tab_id, changes.validated_data, request.user)
-        return Response(self.get_serializer(tab).data)

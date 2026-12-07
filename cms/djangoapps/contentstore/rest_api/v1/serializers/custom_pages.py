@@ -1,4 +1,4 @@
-"""Serializers for a course's custom pages and tabs."""
+"""Serializers for a course's custom pages."""
 
 from drf_spectacular.utils import extend_schema_field
 from opaque_keys import InvalidKeyError
@@ -9,16 +9,14 @@ from rest_framework import serializers
 NOT_A_USAGE_KEY_MESSAGE = "Each item must be the usage key of a custom page."
 # Reported under course_key when the query parameter does not hold the key of a course.
 NOT_A_COURSE_KEY_MESSAGE = "The value must be the key of a course, such as course-v1:edX+DemoX+2026."
-# Reported under non_field_errors when a change to a tab names none of the members it accepts.
-NO_TAB_CHANGE_MESSAGE = "The body must hold is_hidden, the only change a tab accepts."
 
 # Members of a tab that are returned as members of their own; the rest of the
 # tab's stored entry is returned under ``settings``.
 _TAB_MEMBERS = ("type", "title", "is_hideable", "is_hidden", "is_movable", "course_staff_only", "name", "tab_id")
 
 
-class CourseTabSerializer(serializers.Serializer):  # pylint: disable=abstract-method
-    """One tab of a course's navigation, as course authors manage it."""
+class CustomPageSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """One custom page of a course: a tab whose content course authors write."""
 
     type = serializers.CharField(help_text="Kind of tab, such as progress, wiki or static_tab for a custom page.")
     title = serializers.CharField(
@@ -34,21 +32,6 @@ class CourseTabSerializer(serializers.Serializer):  # pylint: disable=abstract-m
     settings = serializers.SerializerMethodField(
         help_text="The tab's other stored settings, such as the url_slug of a custom page.",
     )
-
-    class Meta:
-        ref_name = "CourseTab.v1"
-
-    def get_settings(self, tab) -> dict:
-        """Return the members of the tab's stored entry not returned as members of their own."""
-        return {
-            key: value for key, value in tab.tab_dict.items()
-            if key not in _TAB_MEMBERS and key != "link_func"
-        }
-
-
-class CustomPageSerializer(CourseTabSerializer):  # pylint: disable=abstract-method
-    """One custom page of a course: a tab whose content course authors write."""
-
     id = serializers.CharField(
         source="locator",
         help_text="Usage key of the custom page. Use it to edit the page's content and to order the pages.",
@@ -56,6 +39,13 @@ class CustomPageSerializer(CourseTabSerializer):  # pylint: disable=abstract-met
 
     class Meta:
         ref_name = "CustomPage.v1"
+
+    def get_settings(self, tab) -> dict:
+        """Return the members of the tab's stored entry not returned as members of their own."""
+        return {
+            key: value for key, value in tab.tab_dict.items()
+            if key not in _TAB_MEMBERS and key != "link_func"
+        }
 
 
 class CustomPageListQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method
@@ -135,20 +125,3 @@ class CustomPageOrderSerializer(serializers.Serializer):  # pylint: disable=abst
             except InvalidKeyError:
                 raise serializers.ValidationError(NOT_A_USAGE_KEY_MESSAGE) from None
         return usage_keys
-
-
-class CourseTabUpdateSerializer(serializers.Serializer):  # pylint: disable=abstract-method
-    """Changes to one tab of a course."""
-
-    is_hidden = serializers.BooleanField(
-        help_text="True to hide the tab from learners, false to show it. Only hideable tabs accept it.",
-    )
-
-    class Meta:
-        ref_name = "CourseTabUpdate.v1"
-
-    def validate(self, attrs):
-        """Refuse a change that names none of the members a tab accepts, such as a misspelt is_hidden."""
-        if not attrs:
-            raise serializers.ValidationError(NO_TAB_CHANGE_MESSAGE)
-        return attrs
