@@ -1,12 +1,10 @@
 """
-The offline content manifest. Private to the application: other code reads it through ``api.py``.
+The offline content manifest, private to the application: other code reads it through ``api.py``.
 
-One :class:`OfflineCourse` row per course holds the version of the course's offline content and one
-:class:`OfflineArchive` row per leaf block of a published course records.
-
-:class:`OfflineArchive` answer whether the block has an offline archive, where it is located and what it contains.
-The mobile API reads these rows and compares the saved content against them.
-Every key column compares with case, as the modulestore does: keys that differ only in case are different keys.
+One :class:`OfflineCourse` row per course holds the version of the course's offline content, and one
+:class:`OfflineArchive` row per leaf block of a published course says whether the block has an offline archive,
+where it is located and what it contains. The mobile API reads these rows and compares the saved content against
+them. Every key column compares with case, as the modulestore does: keys that differ only in case are different keys.
 
 The models hold no logic: every read and write of them is in ``manifest.py``.
 """
@@ -37,6 +35,7 @@ class OfflineArchive(TimeStampedModel):
     The manifest row of one block.
 
     ``status`` says where the block stands:
+
     - ``unsupported`` blocks cannot have an archive (``detail`` says why, when the reason is specific to the
       block and it is empty when the block type has no ``content_view``).
     - ``pending`` blocks support offline content and have no archive yet.

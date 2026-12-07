@@ -21,11 +21,10 @@ def enqueue_generation_on_publish(sender, course_key: CourseKey, **kwargs):  # p
     """
     Enqueue one offline content generation task for a published course.
 
-    The receiver acts only in the CMS. The task checks that the course is available
-    on mobile.
-    Block deletions need no receiver: generation reconciles the manifest with the
-    published branch, so a block removed from a unit loses its row and its archive
-    when the unit is published.
+    The receiver acts only in the CMS. The task checks that the course is available on mobile.
+
+    Block deletions need no receiver: generation reconciles the manifest with the published branch, so a block
+    removed from a unit loses its row and its archive when the unit is published.
     """
     if settings.SERVICE_VARIANT != "cms" or not course_key.is_course:
         return

@@ -1,5 +1,7 @@
 """
-Generate or prune offline content from the command line. Invoke from the Studio (CMS) process::
+Generate or prune offline content from the command line.
+
+Invoke it from the Studio (CMS) process::
 
     python manage.py cms generate_offline_content --course course-v1:Org+Course+Run [--course ...]
     python manage.py cms generate_offline_content --all [--start-after course-v1:Org+Course+Run]

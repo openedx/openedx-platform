@@ -13,8 +13,11 @@ class GeneratedArchive:
     """
     The offline archive of one block.
 
-    Its name in the offline content storage, its size in bytes, and its
-    generation time, which the mobile applications compare as an opaque ``last_modified``.
+    Attributes:
+        usage_key: the block.
+        path: its name in the offline content storage.
+        size: its size in bytes.
+        last_modified: its generation time, which the mobile applications compare as an opaque value.
     """
     usage_key: UsageKey
     path: str
@@ -41,9 +44,16 @@ class PassResult:
     """
     What a generation pass or a prune did over a course.
 
-    ``removed`` counts the rows removed. A generation pass that is done also counts the published leaf blocks whose
-    type has or lacks ``content_view`` (``supported``, ``unsupported``) and the supported ones a later step renders
-    (``to_render``).
+    Only a generation pass that is done counts the published leaf blocks (``supported``, ``unsupported``,
+    ``to_render``).
+
+    Attributes:
+        course_key: the course.
+        outcome: how the pass ended.
+        supported: how many published leaf blocks have a type with ``content_view``.
+        unsupported: how many have a type without it.
+        removed: how many rows were removed.
+        to_render: how many supported leaf blocks a later step renders.
     """
     course_key: CourseKey
     outcome: Outcome

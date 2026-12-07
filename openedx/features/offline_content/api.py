@@ -32,6 +32,12 @@ log = logging.getLogger(__name__)
 class _Leaf(NamedTuple):
     """
     What a pass needs to know about one leaf block of the published branch.
+
+    Attributes:
+        usage_key: the block's key, without branch and version.
+        supported: whether its type has ``content_view``.
+        published_on: its publish time.
+        settings_hash: the hash of the settings its archive is built with (:func:`_settings_hash`).
     """
     usage_key: UsageKey
     supported: bool
@@ -41,8 +47,12 @@ class _Leaf(NamedTuple):
 
 class _Course(NamedTuple):
     """
-    What generation needs to know about the published course: whether it is available on mobile, its leaves, and
-    the version of its published branch that was read.
+    What generation needs to know about the published course.
+
+    Attributes:
+        mobile_available: whether it is available on mobile.
+        leaves: its leaf blocks.
+        version: the version of its published branch that was read.
     """
     mobile_available: bool
     leaves: list[_Leaf]
@@ -51,7 +61,12 @@ class _Course(NamedTuple):
 
 class _CourseKeys(NamedTuple):
     """
-    What a prune needs to know about the published course: as :class:`_Course`, with only its leaves' keys.
+    What a prune needs to know about the published course.
+
+    Attributes:
+        mobile_available: whether it is available on mobile.
+        keys: the keys of its leaf blocks, without branch and version.
+        version: the version of its published branch that was read.
     """
     mobile_available: bool
     keys: set[UsageKey]
@@ -60,27 +75,31 @@ class _CourseKeys(NamedTuple):
 
 def get_course_versions(course_keys: Iterable[CourseKey]) -> dict[CourseKey, str]:
     """
-    Return the offline content versions of ``course_keys`` by course.
+    Return the offline content versions of ``course_keys``.
 
-    A course without a version is left out.
+    Returns:
+        The version of each course by course key; a course without a version is left out.
     """
     return _manifest.course_versions(course_keys)
 
 
 def get_generated_archives(usage_keys: Iterable[UsageKey]) -> dict[UsageKey, GeneratedArchive]:
     """
-    Return the archives of the blocks of ``usage_keys`` that have a generated one, by usage key without branch and
-    version; the other blocks are left out.
+    Return the generated archives of the blocks of ``usage_keys``.
+
+    Returns:
+        The archive of each block that has a generated one, by usage key without branch and version; the other
+        blocks are left out.
     """
     return {archive.usage_key: archive for archive in _manifest.generated_archives(usage_keys)}
 
 
 def generate_course(course_key: CourseKey) -> PassResult:
     """
-    Bring the manifest of ``course_key`` in line with its published branch and return what the pass did.
+    Bring the manifest of ``course_key`` in line with its published branch.
 
     A course not found loses its rows. Leaves to render are counted, not changed: an out-of-date archive is served
-    until rebuilt (ADR-003, decision 5).
+    until rebuilt.
     """
     course_key = _canonical(course_key)
 
@@ -142,12 +161,10 @@ def generate_course(course_key: CourseKey) -> PassResult:
 
 def prune_course(course_key: CourseKey) -> PassResult:
     """
-    Remove what must no longer exist for ``course_key`` and return what the prune did.
+    Remove what must no longer exist for ``course_key``.
 
     All of its rows go when offline content is disabled for the course, it is not found or it is not available on
-    mobile, and otherwise the rows of blocks no longer published; their archives go after the outermost commit. A
-    course published again since the prune read it loses nothing, and the result says to run the prune again: no
-    pass is sure to follow that publish (ADR-003, decisions 2 and 9).
+    mobile, and otherwise the rows of blocks no longer published.
     """
     course_key = _canonical(course_key)
 
@@ -172,26 +189,35 @@ def prune_course(course_key: CourseKey) -> PassResult:
 
 def iter_course_keys(start_after: CourseKey | None = None) -> Iterator[CourseKey]:
     """
-    Yield the key of every course that has a published branch, in key order, after ``start_after`` when given.
+    Yield the key of every course that has a published branch, in key order.
 
-    The keys come from the split modulestore's course index, the platform's record of which courses exist, a page
-    at a time along its unique key: no course structure is loaded and the catalogue is never held whole.
+    The keys come from the split modulestore's course index, a page at a time along its
+    unique key: no course structure is loaded and the catalogue is never held whole.
+
+    Arguments:
+        start_after: the key to start after, or None to start from the first.
     """
     return _page_through(_course_index_keys_after, start_after)
 
 
 def iter_offline_course_keys(start_after: CourseKey | None = None) -> Iterator[CourseKey]:
     """
-    Yield the key of every course that has a row in the manifest, in key order, after ``start_after`` when given, a
-    page at a time.
+    Yield the key of every course that has a row in the manifest, in key order, a page at a time.
+
+    Arguments:
+        start_after: the key to start after, or None to start from the first.
     """
     return _page_through(_manifest.course_keys_after, start_after)
 
 
 def _course_index_keys_after(after: CourseKey | None) -> list[CourseKey]:
     """
-    Return the next ``BATCH_SIZE`` keys of courses with a published branch in the course index after ``after`` (from
-    the first when None), in the order of the key column. Libraries have no published branch.
+    Return the next ``BATCH_SIZE`` keys of courses with a published branch in the course index, in key order.
+
+    Libraries have no published branch.
+
+    Arguments:
+        after: the key to start after, or None to start from the first.
     """
     courses = SplitModulestoreCourseIndex.objects.exclude(published_version="").order_by("course_id")
 
@@ -208,6 +234,10 @@ def _page_through(
     Yield the keys of the pages ``read_page`` returns, a page at a time.
 
     Each page starts after the last key of the one before (keyset paging); the first page that is not full is the last.
+
+    Arguments:
+        read_page: reads the page after a key, or the first page for None.
+        after: the key the first page starts after, or None.
     """
     while True:
         page = read_page(after)
@@ -223,8 +253,7 @@ def _page_through(
 @contextmanager
 def _published(course_key: CourseKey) -> Iterator[XBlock | None]:
     """
-    Yield the published course ``course_key`` with every block, or None, in one bulk operation: outside one, each
-    block's ``published_on`` is a course lookup.
+    Yield the published course ``course_key`` with every block, or None, in one bulk operation.
     """
     store = modulestore()
     with store.bulk_operations(course_key, emit_signals=False), \
@@ -234,8 +263,11 @@ def _published(course_key: CourseKey) -> Iterator[XBlock | None]:
 
 def _published_keys(course_key: CourseKey) -> _CourseKeys | None:
     """
-    Return the published course ``course_key`` as a prune reads it (no leaf's type, no course setting), or None when
-    it has no published branch. A course that is not available on mobile comes without its keys.
+    Return the published course ``course_key`` as a prune reads it: no leaf's type, no course setting.
+
+    Returns:
+        The course, or None when it has no published branch. A course that is not available on mobile comes without
+        its keys.
     """
     with _published(course_key) as course:
         if course is None:
@@ -249,10 +281,12 @@ def _published_keys(course_key: CourseKey) -> _CourseKeys | None:
 
 def _published_course(course_key: CourseKey) -> _Course | None:
     """
-    Return the published course ``course_key`` with its leaf blocks in course order, or None when the course
-    has no published branch. A course that is not available on mobile comes without its leaves: no block below
-    the course is loaded. A leaf whose type has no ``content_view`` is never rendered, so it comes without its
-    publish time and settings hash.
+    Return the published course ``course_key`` with its leaf blocks in course order.
+
+    Returns:
+        The course, or None when it has no published branch. A course that is not available on mobile comes without
+        its leaves: no block below the course is loaded. A leaf whose type has no ``content_view`` is never rendered,
+        so it comes without its publish time and settings hash.
     """
     with _published(course_key) as course:
         if course is None:
@@ -283,11 +317,16 @@ def _published_course(course_key: CourseKey) -> _Course | None:
 
 def _settings_hash(block: XBlock, course_wide: dict, subsection: XBlock | None) -> str:
     """
-    Return the hash of the settings an archive of ``block`` is built with: every inheritable field's value as the
-    block sees it; ``course_wide``, the course's language, in which archives are rendered, and its custom CSS and
-    JavaScript lists (Advanced Settings), which the packager adds to the archive page; and whether ``subsection``,
-    the block's subsection, is timed or proctored, which makes the block unsupported (absent when it has none). It
-    covers more than the inherited settings that its column, ``built_with_inherited_settings``, is named for.
+    Return the hash of the settings an archive of ``block`` is built with.
+
+    They are every inheritable field's value as the block sees it, ``course_wide`` and whether ``subsection`` is
+    timed or proctored.
+
+    Arguments:
+        course_wide: the course's language, in which archives are rendered, and its custom CSS and JavaScript lists
+            (Advanced Settings), which the packager adds to the archive page.
+        subsection: the block's subsection, which makes the block unsupported when it is timed or proctored; None
+            (left out of the hash) when the block has none.
     """
     values = {name: field.to_json(field.read_from(block)) for name, field in block.fields.items()
               if name in InheritanceMixin.fields}  # pylint: disable=unsupported-membership-test
@@ -304,9 +343,11 @@ def _settings_hash(block: XBlock, course_wide: dict, subsection: XBlock | None) 
 
 def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
     """
-    Return whether a later step renders ``leaf``, a leaf whose type has ``content_view``.
+    Return whether a later step renders ``leaf``.
 
-    ``row`` is the leaf's row as the pass read it, None when it has none (ADR-003, decisions 2 and 5).
+    Arguments:
+        leaf: a leaf whose type has ``content_view``.
+        row: the leaf's row as the pass read it, None when it has none.
     """
     if row is None or row.status in (_OfflineArchive.Status.PENDING, _OfflineArchive.Status.FAILED):
         return True
@@ -319,8 +360,7 @@ def _needs_render(leaf: _Leaf, row: _manifest.ArchiveRow | None) -> bool:
 
 def _published_version(course_key: CourseKey) -> str:
     """
-    Return the published version of ``course_key`` from the split modulestore's course index, in one query on its
-    unique key that no cache answers; empty when the course has no published branch.
+    Return the published version of ``course_key``, empty when the course has no published branch.
     """
     index = SplitModulestoreCourseIndex.objects.filter(course_id=course_key)
 
@@ -329,18 +369,21 @@ def _published_version(course_key: CourseKey) -> str:
 
 def _supports_offline_content(block: XBlock) -> bool:
     """
-    Return whether ``block`` can have an offline archive, which is the case when its class implements the
-    ``content_view`` view. Blocks opt in by implementing the view; there is no ``student_view`` fallback
-    (ADR-003, decision 3).
+    Return whether ``block`` can have an offline archive, which is when its class implements ``content_view``.
+
+    Blocks opt in by implementing the view.
     """
     return callable(getattr(block, "content_view", None))
 
 
 def _iter_leaf_blocks(course: XBlock) -> Iterator[tuple[XBlock, XBlock | None]]:
     """
-    Yield the blocks of the course tree that have no children, in course order, each with its subsection (its
-    nearest ``sequential`` ancestor), or None when it has none. A block that is the child of two units is yielded
-    once, at its first place.
+    Yield the blocks of the course tree that have no children, in course order.
+
+    A block that is the child of two units is yielded once, at its first place.
+
+    Yields:
+        Each block with its subsection (its nearest ``sequential`` ancestor), or None when it has none.
     """
     stack, seen = [(course, None)], set()
 
@@ -365,8 +408,6 @@ def _canonical(key: CourseKey | UsageKey) -> CourseKey | UsageKey:
 def _remove_course_not_found(course_key: CourseKey) -> PassResult:
     """
     Remove the rows of ``course_key``, which generation did not find, and return what the pass did.
-
-    The course gets no row: one that never had a row has nothing to remove.
     """
     with transaction.atomic():
         course_id = _manifest.lock_course(course_key)
@@ -384,8 +425,10 @@ def _left_published_again(course_key: CourseKey, left: str) -> PassResult:
     """
     Log that a pass found its course published again since it read it, and return the pass's result.
 
-    A pass checks the published version before any write, so there is nothing to undo. ``left`` ends the log line:
-    what becomes of the work the pass leaves undone.
+    A pass checks the published version before any write, so there is nothing to undo.
+
+    Arguments:
+        left: the end of the log line, what becomes of the work the pass leaves undone.
     """
     log.info("Offline content for %s: published again since this pass read it; %s.", course_key, left)
 
@@ -396,7 +439,10 @@ def _remove_rows(course_key: CourseKey, course_id: int | None, keep: Collection[
     """
     Remove the archive rows of the course whose blocks are not in ``keep`` and return how many went.
 
-    It runs under the course's lock. A course without a row (``course_id`` None) has no archive rows.
+    It runs under the course's lock.
+
+    Arguments:
+        course_id: the id of the course's row, or None when it has none, and then no archive rows either.
     """
     if course_id is None:
         return 0
@@ -414,12 +460,12 @@ def _apply_changes(
     """
     Apply a pass's changes to the manifest (:func:`manifest.apply_changes`) and return how many rows were removed.
 
-    A ``generated`` row that goes or turns bare moves the course's version, once, and its archive, which no row
-    points at any more, is deleted after the outermost transaction commits (ADR-003, decision 5).
+    A ``generated`` row that goes or turns bare moves the course's version.
     """
     _manifest.apply_changes(course_id, new=new, promote=promote, demote=demote, removals=removals)
-    paths = [row.path for row in (*demote, *removals) if row.status == _OfflineArchive.Status.GENERATED]
 
+    # Removal part
+    paths = [row.path for row in (*demote, *removals) if row.status == _OfflineArchive.Status.GENERATED]
     if paths:
         _manifest.move_version(course_id)
         transaction.on_commit(lambda: _delete_archives(course_key, paths))
@@ -429,8 +475,9 @@ def _apply_changes(
 
 def _delete_archives(course_key: CourseKey, paths: list[str]) -> None:
     """
-    Delete the archives under ``paths``, each on its own; one that fails is logged and left behind (ADR-003,
-    decision 5).
+    Delete the archives under ``paths``, each on its own.
+
+    One that fails is logged and left behind.
     """
     for path in paths:
         try:

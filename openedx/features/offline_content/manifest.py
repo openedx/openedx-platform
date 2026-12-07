@@ -37,6 +37,15 @@ _BARE = {
 class ArchiveRow(NamedTuple):
     """
     An archive row as a pass reads it: only the fields it compares.
+
+    Attributes:
+        pk: the row's id.
+        usage_key: the block.
+        status: where the block stands.
+        detail: why the block is unsupported or failed.
+        path: the archive's name in the offline content storage.
+        built_on: the publish time of the block version the archive was built from or declined.
+        built_with_inherited_settings: the hash of the settings the archive was built (or declined) with.
     """
     pk: int
     usage_key: UsageKey
@@ -56,24 +65,30 @@ class ArchiveRow(NamedTuple):
 
 def move_version(course_id: int) -> None:
     """
-    Give the course ``course_id`` a new random version.
+    Give a course a new random version.
 
-    Not a counter, which would repeat its values once the course's rows were removed and generated again.
+    Arguments:
+        course_id: the id of the course's row.
     """
     OfflineCourse.objects.filter(pk=course_id).update(version=uuid4().hex)
 
 
 def course_versions(course_keys: Iterable[CourseKey]) -> dict[CourseKey, str]:
     """
-    Return the versions of ``course_keys`` by course, in one query; a course without a row is left out.
+    Return the versions of ``course_keys``, in one query.
+
+    Returns:
+        The version of each course by course key; a course without a row is left out.
     """
     return dict(OfflineCourse.objects.filter(course_key__in=course_keys).values_list("course_key", "version"))
 
 
 def generated_archives(usage_keys: Iterable[UsageKey]) -> list[GeneratedArchive]:
     """
-    Return the archives of the ``generated`` rows of ``usage_keys``, in one query that reads only the fields an
-    archive needs; a key without a ``generated`` row is left out.
+    Return the archives of the ``generated`` rows of ``usage_keys``, in one query.
+
+    Returns:
+        The archive of each key that has a ``generated`` row; a key without one is left out.
     """
     rows = OfflineArchive.objects.filter(usage_key__in=usage_keys, status=OfflineArchive.Status.GENERATED)
     return [
@@ -94,16 +109,20 @@ def ensure_course(course_key: CourseKey) -> int:
 
 def lock_course(course_key: CourseKey) -> int | None:
     """
-    Lock the row of ``course_key`` until the end of the transaction and return its id.
+    Lock the row of ``course_key`` until the end of the transaction.
 
-    A course without a row (None) has no archive rows either.
+    Returns:
+        The row's id, or None when the course has no row, and then no archive rows either.
     """
     return OfflineCourse.objects.select_for_update().filter(course_key=course_key).values_list("pk", flat=True).first()
 
 
 def archive_rows(course_id: int) -> dict[UsageKey, ArchiveRow]:
     """
-    Return the archive rows of the course ``course_id`` by usage key.
+    Return the archive rows of a course by usage key.
+
+    Arguments:
+        course_id: the id of the course's row.
     """
     rows = OfflineArchive.objects.filter(course_id=course_id).values_list(*ArchiveRow._fields)
 
@@ -115,11 +134,16 @@ def apply_changes(
     demote: Collection[ArchiveRow] = (), removals: Collection[ArchiveRow] = (),
 ) -> None:
     """
-    Apply a pass's changes to the archive rows of the course ``course_id``.
+    Apply a pass's changes to the archive rows of a course.
 
-    It must run under the course's lock (:func:`lock_course`), with the rows read under it. Each
-    ``(usage_key, supported)`` of ``new`` gets a row, ``pending`` or bare, and a key that already has one fails the
-    pass; the bare rows of ``promote``'s ids become ``pending``, the rows of ``demote`` bare, and ``removals`` go.
+    It must run under the course's lock (:func:`lock_course`), with the rows read under it.
+
+    Arguments:
+        course_id: the id of the course's row.
+        new: a ``(usage_key, supported)`` pair for each block that gets a row.
+        promote: the ids of bare rows that become ``pending``.
+        demote: the rows that become bare.
+        removals: the rows that go.
     """
     OfflineArchive.objects.bulk_create(
         [
@@ -144,8 +168,10 @@ def apply_changes(
 
 def course_keys_after(after: CourseKey | None) -> list[CourseKey]:
     """
-    Return the next ``BATCH_SIZE`` course keys of the manifest after ``after`` (from the first when None), in the
-    order of the key column.
+    Return the next ``BATCH_SIZE`` course keys of the manifest, in the order of the key column.
+
+    Arguments:
+        after: the key to start after, or None to start from the first.
     """
     courses = OfflineCourse.objects.order_by("course_key")
 
