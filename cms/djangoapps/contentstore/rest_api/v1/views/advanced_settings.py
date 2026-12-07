@@ -177,7 +177,9 @@ class CourseAdvancedSettingsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
             "stored: when one is refused nothing is changed, and the error's errors member maps the name "
             "of each refused setting to a list of messages. A value that breaks one of the course's rules, "
             "such as the team size limit or a proctoring rule, is reported with that rule's message. A "
-            f"value that cannot be converted to the setting's type is reported as '{INVALID_SETTING_MESSAGE}'. "
+            "value that cannot be converted to the setting's type is reported with a message naming the type "
+            "the setting takes: integer, number, true or false, date and time, list, object or text. Any other "
+            f"refused value is reported as '{INVALID_SETTING_MESSAGE}'. "
             "Settings that authors do not edit are ignored, and so are settings the course does not have. "
             "Returns the settings course authors edit in Studio, as stored."
         ),
