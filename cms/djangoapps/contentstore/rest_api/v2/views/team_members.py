@@ -6,13 +6,12 @@ from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthenticat
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.errors import ErrorResponseSerializer
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
-from edx_rest_framework_extensions.paginators import IterablePaginationMixin
+from edx_rest_framework_extensions.paginators import DefaultPagination, IterablePaginationMixin
 from edx_rest_framework_extensions.url_converters import CourseKeyConverter
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from cms.djangoapps.contentstore.rest_api.pagination import DocumentedDefaultPagination
 from cms.djangoapps.contentstore.rest_api.v2.serializers.team_members import (
     CourseTeamCallerSerializer,
     CourseTeamMemberSerializer,
@@ -83,7 +82,7 @@ class CourseTeamMembersViewSet(StandardizedErrorMixin, IterablePaginationMixin, 
     # route (answered 405) has no action; OPTIONS is ``metadata``.
     checked_actions = (None, "list", "retrieve", "metadata")
     serializer_class = CourseTeamMemberSerializer
-    pagination_class = DocumentedDefaultPagination
+    pagination_class = DefaultPagination
 
     def get_permissions(self):
         """Return the viewset's permissions, or refuse an action they were not written for."""

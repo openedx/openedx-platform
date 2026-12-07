@@ -15,6 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import Resolver404, resolve, reverse
 from drf_spectacular.hooks import postprocess_schema_enums
 from drf_spectacular.plumbing import ComponentRegistry, list_hash
+from edx_rest_framework_extensions.paginators import DefaultPagination
 from edx_rest_framework_extensions.permissions import NotJwtRestrictedApplication
 from edx_rest_framework_extensions.testing import assert_error_envelope
 from edx_rest_framework_extensions.url_converters import CourseKeyConverter
@@ -34,8 +35,8 @@ from openedx_authz.models.engine import PolicyCacheControl
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
-from cms.djangoapps.contentstore.rest_api.pagination import ENVELOPE_KEYS, DocumentedDefaultPagination
 from cms.djangoapps.contentstore.rest_api.v1.views.tests.helpers import (
+    ENVELOPE_KEYS,
     FIRST_LOOKUP_SIGNALS,
     FIRST_LOOKUP_WRITES,
     UNKNOWN_COURSE_KEY,
@@ -627,7 +628,7 @@ class TeamMembersListTest(ModuleStoreTestCase):
     def test_the_envelope_has_the_seven_keys(self):
         self._add("enveloped", CourseStaffRole)
         body = self.get()
-        assert set(body) == set(ENVELOPE_KEYS)
+        assert set(body) == ENVELOPE_KEYS
         assert (body["count"], body["num_pages"], body["current_page"], body["start"]) == (1, 1, 1, 0)
         assert (body["next"], body["previous"]) == (None, None)
 
@@ -748,7 +749,7 @@ class TeamMembersResponseDifferencesTest(ModuleStoreTestCase):
         legacy = self.client.get(legacy_url(self.course.id)).json()
         new = self.client.get(list_url(self.course.id)).json()
         assert set(legacy) == {"show_transfer_ownership_hint", "users", "allow_actions"}
-        assert set(new) == set(ENVELOPE_KEYS)
+        assert set(new) == ENVELOPE_KEYS
         assert legacy["users"] == new["results"] == [member(self.instructor, "instructor")]
 
     def test_members_holding_the_same_role_are_ordered_by_username(self):
@@ -1218,8 +1219,8 @@ class TeamMembersSchemaTest(TestCase):
         name = self._ref(self._operation(self.LIST_PATH)["responses"]["200"])
         assert name == "PaginatedCourseTeamMember.v2List"
         envelope = self.components[name]
-        assert list(envelope["properties"]) == list(ENVELOPE_KEYS)
-        assert envelope["required"] == list(ENVELOPE_KEYS)
+        assert set(envelope["properties"]) == ENVELOPE_KEYS
+        assert set(envelope["required"]) == ENVELOPE_KEYS
         assert envelope["properties"]["results"] == {
             "type": "array", "items": {"$ref": "#/components/schemas/CourseTeamMember.v2"},
         }
@@ -1301,14 +1302,14 @@ class TeamMembersSchemaTest(TestCase):
     def test_the_examples_are_valid_bodies(self):
         listing = self._operation(self.LIST_PATH)["responses"]["200"]["content"]["application/json"]
         page = listing["examples"]["TeamMember"]["value"]
-        assert set(page) == set(ENVELOPE_KEYS)
+        assert set(page) == ENVELOPE_KEYS
         assert len(page["results"]) == 1
         assert_matches_published_schema(page, "PaginatedCourseTeamMember.v2List")
         me = self._operation(self.ME_PATH)["responses"]["200"]["content"]["application/json"]
         assert_matches_published_schema(me["examples"]["OnlyInstructor"]["value"], "CourseTeamCaller.v2")
 
     def test_the_paginator_is_the_shared_one(self):
-        assert CourseTeamMembersViewSet.pagination_class is DocumentedDefaultPagination
+        assert CourseTeamMembersViewSet.pagination_class is DefaultPagination
 
     def test_the_legacy_operation_is_deprecated_and_left_out_of_the_sdk(self):
         operation = self._operation(self.LEGACY_PATH)
