@@ -12,12 +12,6 @@ class CourseRerunDefaultsSerializer(serializers.Serializer):  # pylint: disable=
             "a new course."
         ),
     )
-    course_creator_status = serializers.CharField(
-        help_text=(
-            "Whether the caller may create courses. Only global staff may read these values, and they "
-            "always may, so the value is 'granted'."
-        ),
-    )
     display_name = serializers.CharField(
         allow_null=True,
         help_text="Name of the course, which the rerun starts with, or null when the course has none.",

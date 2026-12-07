@@ -34,7 +34,6 @@ _DEFAULTS_EXAMPLE = OpenApiExample(
     status_codes=["200"],
     value={
         "allow_unicode_course_id": False,
-        "course_creator_status": "granted",
         "display_name": "Demonstration Course",
         "number": "DemoX",
         "org": "edX",
@@ -47,8 +46,8 @@ _DEFAULTS_EXAMPLE = OpenApiExample(
 class CourseRerunDefaultsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     """
     The values Studio fills in when an author starts a rerun of one course:
-    the course's organization, number, run and name, and whether the site and
-    the caller allow a course to be created.
+    the course's organization, number, run and name, and whether the site
+    accepts characters outside ASCII in a course key.
 
     Only accounts with staff status may read them, which every saved superuser
     has; course and organization roles do not count. The course is looked up
@@ -73,8 +72,8 @@ class CourseRerunDefaultsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
         summary="Get the values a rerun of a course starts from",
         description=(
             "Returns the organization, number, run and name of the course, which a rerun starts from, "
-            "with whether this site accepts characters outside ASCII in a course key and whether the "
-            "caller may create courses. Only global staff may call it."
+            "with whether this site accepts characters outside ASCII in a course key. Only global staff "
+            "may call it."
         ),
         parameters=[_COURSE_KEY_PARAMETER],
         responses={
@@ -90,4 +89,4 @@ class CourseRerunDefaultsViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     )
     def retrieve(self, request, course_key):
         """Return the values a rerun of the course starts from."""
-        return Response(self.get_serializer(get_rerun_defaults(course_key, request.user)).data)
+        return Response(self.get_serializer(get_rerun_defaults(course_key)).data)

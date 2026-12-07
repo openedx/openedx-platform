@@ -120,9 +120,6 @@ class CourseSettingsSerializer(serializers.Serializer):  # pylint: disable=abstr
     lms_link_for_about_page = serializers.CharField(
         help_text="Address learners use to reach the course about page.",
     )
-    marketing_enabled = serializers.BooleanField(
-        help_text="Whether course marketing settings are shown. Always true.",
-    )
     mfe_proctored_exam_settings_url = serializers.CharField(
         allow_blank=True,
         help_text="Path, within the authoring app, of the course's proctored exam settings page, or an empty "

@@ -57,7 +57,6 @@ _SETTINGS = {
     "is_prerequisite_courses_enabled": True,
     "licensing_enabled": False,
     "lms_link_for_about_page": "https://lms.example.com/courses/course-v1:edX+DemoX+2026/about",
-    "marketing_enabled": True,
     "mfe_proctored_exam_settings_url": "",
     "platform_name": "Example Site",
     "short_description_editable": True,
