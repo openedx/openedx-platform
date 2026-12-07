@@ -8,6 +8,7 @@ from django.test import TestCase
 from opaque_keys.edx.locator import CourseLocator
 from openedx_authz.authz import (
     COURSES_ENROLL_LEARNERS,
+    COURSES_MANAGE_BULK_LEARNER_GRADING,
     COURSES_MANAGE_COHORTS,
     COURSES_MANAGE_COURSE_TEAM,
     COURSES_MANAGE_LEARNER_EXTENSIONS,
@@ -19,6 +20,7 @@ from openedx_authz.authz import (
     COURSES_VIEW_ENROLLMENTS,
     COURSES_VIEW_GRADEBOOK,
     COURSES_VIEW_GRADING_SETTINGS,
+    COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
 )
 
@@ -259,7 +261,7 @@ class CourseAccessTest(TestCase):
 @ddt.ddt
 class CourseTeamAccessTest(TestCase):
     """
-    ``has_course_team_access`` follows the rule of ``CourseTeamPermission``.
+    ``has_course_team_access`` follows the pre-AuthZ rule of the course team endpoints.
     """
 
     @ddt.data(*USER_TYPES)
@@ -356,6 +358,8 @@ class LegacyPermissionChecksTest(TestCase):
         COURSES_VIEW_GRADEBOOK.identifier: STAFF_ACCESS,
         COURSES_VIEW_GRADING_SETTINGS.identifier: STUDIO_READ_ACCESS,
         COURSES_MANAGE_LEARNER_GRADING.identifier: STAFF_ACCESS,
+        COURSES_VIEW_LEARNER_COURSE_STATUS.identifier: DASHBOARD_ACCESS,
+        COURSES_MANAGE_BULK_LEARNER_GRADING.identifier: INSTRUCTOR_ACCESS,
         COURSES_VIEW_LEARNER_EXTENSIONS.identifier: DASHBOARD_ACCESS,
         COURSES_MANAGE_LEARNER_EXTENSIONS.identifier: STAFF_ACCESS,
         COURSES_VIEW_COHORTS.identifier: COHORT_VIEW_ACCESS,
