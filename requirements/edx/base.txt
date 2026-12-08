@@ -68,14 +68,14 @@ bleach==6.4.0
     #   ora2
     #   xblock-drag-and-drop-v2
     #   xblock-poll
-boto3==1.44.19
+boto3==1.44.20
     # via
     #   django-ses
     #   fs-s3fs
     #   openedx-platform
     #   ora2
     #   snowflake-connector-python
-botocore==1.44.19
+botocore==1.44.20
     # via
     #   boto3
     #   openedx-platform
@@ -491,7 +491,7 @@ edx-i18n-tools==2.1.0
     # via ora2
 edx-milestones==2.1.0
     # via openedx-platform
-edx-opaque-keys==5.0.0
+edx-opaque-keys==5.0.1
     # via
     #   edx-bulk-grades
     #   edx-ccx-keys
@@ -601,7 +601,7 @@ geoip2==5.4.0
     # via openedx-platform
 glob2==0.7
     # via openedx-platform
-google-api-core==2.45.0
+google-api-core==2.46.0
     # via
     #   firebase-admin
     #   google-cloud-core
@@ -613,7 +613,7 @@ google-auth==2.63.3
     #   google-cloud-core
     #   google-cloud-firestore
     #   google-cloud-storage
-google-cloud-core==2.8.0
+google-cloud-core==2.9.0
     # via
     #   google-cloud-firestore
     #   google-cloud-storage
@@ -815,7 +815,7 @@ oauthlib==4.0.1
     #   requests-oauthlib
     #   social-auth-core
     #   xblocks-core
-olxcleaner==0.3.0
+olxcleaner==0.4.0
     # via openedx-platform
 openedx-atlas==0.7.2
     # via
@@ -824,13 +824,13 @@ openedx-atlas==0.7.2
     #   openedx-authz
     #   openedx-forum
     #   openedx-platform
-openedx-authz==5.4.0
+openedx-authz==5.6.0
     # via openedx-platform
 openedx-calc==5.1.0
     # via
     #   openedx-platform
     #   xblocks-core
-openedx-core==1.32.1
+openedx-core==1.32.4
     # via openedx-platform
 openedx-django-pyfs==4.1.0
     # via xblock
@@ -1001,7 +1001,7 @@ python-dateutil==2.9.0.post0
     #   xblock
 python-ipware==5.0.1
     # via django-ipware
-python-slugify==9.2.0
+python-slugify==9.2.1
     # via code-annotations
 python-swiftclient==4.11.0
     # via ora2
@@ -1055,7 +1055,7 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.12.2
+regex==2026.12.6
     # via openedx-platform
 requests==2.34.2
     # via
