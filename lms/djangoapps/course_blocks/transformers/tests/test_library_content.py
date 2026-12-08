@@ -24,6 +24,28 @@ from ..library_content import (
 )
 from .helpers import CourseStructureTestCase
 
+# A block type that no installed XBlock provides, as when a course contains a
+# block whose XBlock package isn't installed on this instance.
+UNINSTALLED_BLOCK_TYPE = 'uninstalled_xblock_type'
+
+
+def add_uninstalled_block(course_hierarchy, parent_ref):
+    """
+    Add a block of UNINSTALLED_BLOCK_TYPE with the #ref 'uninstalled' as the
+    last child of the block whose #ref is parent_ref.
+    """
+    def find_block(block_hierarchies):
+        for block_hierarchy in block_hierarchies:
+            if block_hierarchy['#ref'] == parent_ref:
+                return block_hierarchy
+            found = find_block(block_hierarchy.get('#children', []))
+            if found:
+                return found
+        return None
+
+    parent = find_block(course_hierarchy)
+    parent['#children'].append({'#type': UNINSTALLED_BLOCK_TYPE, '#ref': 'uninstalled'})
+
 
 class MockedModule:
     """
@@ -51,12 +73,18 @@ class ContentLibraryTransformerTestCase(CourseStructureTestCase):
         super().setUp()
         self._initialize_course_hierarchy()
 
-    def _initialize_course_hierarchy(self, block_type='library_content'):
+    def _initialize_course_hierarchy(self, block_type='library_content', with_uninstalled_block=False):
         """
         Initialize course hierarchy with the given block type.
+
+        If with_uninstalled_block is True, the course gets its own run and a
+        block of UNINSTALLED_BLOCK_TYPE next to the item bank block.
         """
         # Build course.
         self.course_hierarchy = self.get_course_hierarchy(block_type)
+        if with_uninstalled_block:
+            self.course_hierarchy[0]['run'] += '_with_uninstalled'
+            add_uninstalled_block(self.course_hierarchy, parent_ref='vertical1')
         self.blocks = self.build_course(self.course_hierarchy)
         self.course = self.blocks['course']
         # Do this manually because publish signals are not fired by default in tests.
@@ -253,6 +281,27 @@ class ContentLibraryTransformerTestCase(CourseStructureTestCase):
                 child_key, ContentLibraryTransformer, 'block_analytics_summary'
             ) is not None
 
+    @data('library_content', 'itembank')
+    def test_uninstalled_block_type(self, block_type):
+        """
+        Test that a block whose XBlock type isn't installed doesn't break
+        collect or transform, and that the item bank still selects a child.
+        """
+        # This runs the transformer's collect step on the new course.
+        self._initialize_course_hierarchy(block_type, with_uninstalled_block=True)
+
+        trans_block_structure = get_course_blocks(
+            self.user,
+            self.course.location,
+            self.transformers,
+        )
+
+        trans_keys = set(trans_block_structure.get_block_keys())
+        assert self.get_block_key_set(self.blocks, 'uninstalled').pop() in trans_keys
+        vertical2_selected = self.get_block_key_set(self.blocks, 'vertical2').pop() in trans_keys
+        vertical3_selected = self.get_block_key_set(self.blocks, 'vertical3').pop() in trans_keys
+        assert vertical2_selected != vertical3_selected
+
 
 @ddt
 class ContentLibraryOrderTransformerTestCase(CourseStructureTestCase):
@@ -268,11 +317,17 @@ class ContentLibraryOrderTransformerTestCase(CourseStructureTestCase):
         super().setUp()
         self._initialize_course_hierarchy()
 
-    def _initialize_course_hierarchy(self, block_type='library_content'):
+    def _initialize_course_hierarchy(self, block_type='library_content', with_uninstalled_block=False):
         """
         Initialize course hierarchy with the given block type.
+
+        If with_uninstalled_block is True, the course gets its own run and a
+        block of UNINSTALLED_BLOCK_TYPE next to the item bank block.
         """
         self.course_hierarchy = self.get_course_hierarchy(block_type)
+        if with_uninstalled_block:
+            self.course_hierarchy[0]['run'] += '_with_uninstalled'
+            add_uninstalled_block(self.course_hierarchy, parent_ref='vertical1')
         self.blocks = self.build_course(self.course_hierarchy)
         self.course = self.blocks['course']
         bs_api.update_course_in_cache(self.course.id)
@@ -460,6 +515,35 @@ class ContentLibraryOrderTransformerTestCase(CourseStructureTestCase):
                     break
 
             assert expected_children_without_hiding_or_gating != [child.block_id for child in children]
+
+    @mock.patch('lms.djangoapps.course_blocks.transformers.library_content.get_student_module_as_dict')
+    @data('library_content', 'itembank')
+    def test_uninstalled_block_type(self, block_type, mocked):
+        """
+        Test that a block whose XBlock type isn't installed doesn't break the
+        transformer, and that the item bank's children are still reordered.
+        """
+        self._initialize_course_hierarchy(block_type, with_uninstalled_block=True)
+        mocked.return_value = {
+            'selected': [
+                ['vertical', 'vertical_vertical3'],
+                ['vertical', 'vertical_vertical2'],
+                ['vertical', 'vertical_vertical4'],
+            ]
+        }
+
+        trans_block_structure = get_course_blocks(
+            self.user,
+            self.course.location,
+            self.transformers,
+        )
+
+        assert self.get_block_key_set(self.blocks, 'uninstalled').pop() in set(trans_block_structure.get_block_keys())
+        item_bank_key = self.get_block_key_set(self.blocks, f'{block_type}1').pop()
+        children = trans_block_structure.get_children(item_bank_key)
+        assert [child.block_id for child in children] == [
+            'vertical_vertical3', 'vertical_vertical2', 'vertical_vertical4'
+        ]
 
 
 class LoadBlockClassTestCase(TestCase):
