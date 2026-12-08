@@ -384,6 +384,21 @@ class InputHandlingTests(SubmissionStatesTestBase):
         assert states[missing_key] is None
         assert states[subsection.location] is not None
 
+    def test_key_from_another_course_run_maps_to_none(self):
+        subsection = self.make_subsection()
+        self.add_problem(subsection)
+        other_course = CourseFactory.create()
+        other_chapter = BlockFactory.create(parent_location=other_course.location, category='chapter')
+        other_subsection = BlockFactory.create(
+            parent_location=other_chapter.location, category='sequential', graded=True, format='Homework'
+        )
+        BlockFactory.create(parent_location=other_subsection.location, category='problem')
+
+        states = get_subsection_submission_states(self.learner, [subsection.location, other_subsection.location])
+
+        assert states[other_subsection.location] is None
+        assert states[subsection.location] is not None
+
     def test_key_that_is_not_a_subsection_maps_to_none(self):
         subsection = self.make_subsection()
         problem = self.add_problem(subsection)
@@ -703,7 +718,8 @@ class GatingAndUnknownContentTests(ModulestoreFieldOverridesMixin, SubmissionSta
 
     def test_lti_without_a_score_is_not_attempted(self):
         subsection = self.make_subsection()
-        self.add_lti(subsection)
+        lti = self.add_lti(subsection)
+        self.set_score(lti, grade=None)
 
         assert self.state(subsection) == SubsectionSubmissionState(
             accepts_learner_work=None,
@@ -780,6 +796,30 @@ ORA_CASES = (
         'date_config_type': 'course_end',
         'due': None,
         'course_end': HOUR_AGO,
+        'expected': False,
+    },
+    {
+        'label': 'graded_can_self_reset',
+        'submitted': 'waiting',
+        'graded': True,
+        'allow_resubmissions': True,
+        'expected': False,
+    },
+    {
+        'label': 'removed_from_grading_can_self_reset',
+        'submitted': 'cancelled',
+        'allow_resubmissions': True,
+        'expected': False,
+    },
+    {
+        'label': 'owes_peer_step_not_open_yet_after_an_open_self_step',
+        'submitted': 'peer',
+        # ORA requires step dates in order, so a peer step after an open step can't be past due, only not open yet.
+        'steps': (
+            {**SELF_STEP, 'start': HOUR_AGO, 'due': 2 * TOMORROW},
+            {**PEER_STEP, 'start': TOMORROW},
+            STAFF_STEP,
+        ),
         'expected': False,
     },
 )
@@ -910,6 +950,16 @@ class OraTests(SubmissionStatesTestBase):
         assert state.attempted is True
         assert state.all_learner_work_done is False
         assert state.all_scored is False
+
+    def test_newest_active_submission_decides_over_an_older_graded_one(self):
+        subsection = self.make_subsection()
+        ora = self.add_ora(subsection)
+        self.grade_ora(self.submit_ora(ora))
+        self.submit_ora(ora)
+
+        state = self.state(subsection)
+        assert state.all_scored is False
+        assert state.accepts_learner_work is False
 
     def test_work_not_done_after_staff_reset_a_graded_ora(self):
         subsection, ora = self._problem_and_ora()
@@ -1125,6 +1175,26 @@ class ProctoringExamTests(SubmissionStatesTestBase):
         self.add_attempt(subsection, 'submitted')
 
         assert self.state(subsection).accepts_learner_work is expected
+
+    def test_failed_reset_check_leaves_what_the_attempt_settles(self):
+        subsection = self.make_exam_subsection(practice=True)
+        ora = self.add_ora(subsection, date_config_type='course_end')
+        self.submit_ora(ora)
+        self.add_attempt(subsection, 'submitted')
+        CourseOverview.objects.filter(id=self.course.id).delete()
+
+        with self.assertLogs(MODULE, level='ERROR') as logs:
+            state = self.state(subsection)
+
+        assert state == SubsectionSubmissionState(
+            accepts_learner_work=None,
+            attempted=True,
+            all_learner_work_done=True,
+            all_scored=False,
+        )
+        logged = '\n'.join(logs.output)
+        assert str(self.course.id) in logged
+        assert str(ora.location) in logged
 
     def test_newer_created_row_decides_over_onboarding_reset_row(self):
         subsection = self.make_exam_subsection(practice=True)
@@ -1402,6 +1472,16 @@ class FailureAndIdentityTests(SubmissionStatesTestBase):
 
         assert self.state(subsection, user=learner).accepts_learner_work is False
 
+    def test_exam_attempt_is_the_learners_not_the_staff_members(self):
+        subsection = self.make_exam_subsection(practice=True)
+        self.add_problem(subsection)
+        self.add_attempt(subsection, 'submitted')
+        learner = self.staff_request()
+
+        state = self.state(subsection, user=learner)
+        assert state.attempted is True
+        assert state.all_learner_work_done is True
+
     def test_closed_ora_window_applies_to_the_learner_whatever_staff_could_do(self):
         subsection = self.make_subsection()
         self.add_ora(subsection, submission_due=HOUR_AGO)
@@ -1414,6 +1494,8 @@ class FailureAndIdentityTests(SubmissionStatesTestBase):
 def count_mongo_finds():
     """
     Count the MongoDB reads made inside the block. The count is in the yielded dict's ``finds`` entry.
+
+    Only ``find`` and ``count_documents`` calls are counted, so MongoDB writes are not observed.
     """
     counts = {'finds': 0}
 
@@ -1432,6 +1514,12 @@ def count_mongo_finds():
 
 
 def write_statements(queries):
+    """
+    Return the write statements among ``queries``, which come from a capture on the default connection.
+
+    Only SQL on the default connection is observed, so writes to other database aliases, such as
+    ``student_module_history``, and MongoDB writes are not seen.
+    """
     return [
         query['sql'] for query in queries
         if query['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE'))
@@ -1518,7 +1606,7 @@ class ReadOnlyAndBatchingTests(GuaranteeTestBase):
         if as_staff_request:
             self.staff_request()
 
-        with CaptureQueriesContext(connection) as queries, patch('eventtracking.tracker.emit') as mock_emit:
+        with CaptureQueriesContext(connection) as queries, patch('eventtracking.tracker.Tracker.emit') as mock_emit:
             state = self.state(subsection)
 
         assert state is not None

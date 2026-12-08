@@ -1,5 +1,15 @@
 """
 Check what a learner can still do, and has already done, in a list of subsections.
+
+The check reads the submissions, ORA workflow, and edx-proctoring tables directly, because those packages'
+public APIs write as they read and the check must change nothing. It copies these upstream rules, and the code
+that uses each rule notes what it follows:
+
+- the problem close date, from ``ProblemBlock.closed()``;
+- ORA's step windows and self-reset, from ``OpenAssessmentBlock.is_closed`` and ``allow_resubmission``;
+- the current exam attempt and practice-exam reset, from edx-proctoring's ``get_current_exam_attempt`` and
+  ``reset_practice_exam``;
+- the exam time-out, which edx-proctoring records only when it reads an attempt.
 """
 
 from __future__ import annotations
@@ -51,7 +61,8 @@ class SubsectionSubmissionState:
 
     .. attribute:: accepts_learner_work
 
-        At least one counting component lets the learner do graded work now.
+        At least one counting component accepts work from the learner now: a new submission, or an ORA step
+        the learner owes.
 
     .. attribute:: attempted
 
@@ -320,7 +331,8 @@ def _load_exam_attempts(
     Read the learner's newest edx-proctoring attempt for each exam subsection.
 
     The model is read directly, because edx-proctoring's API marks an expired
-    attempt as timed out when it reads it.
+    attempt as timed out when it reads it. Keeping the newest attempt follows
+    ``edx_proctoring.api.get_current_exam_attempt``, which takes ``latest('created')``.
     """
     if not exam_subsection_keys:
         return {}
@@ -546,6 +558,8 @@ def _can_learner_reset_ora_response(
     assessments = data.block_structure.get_xblock_field(component_key, 'valid_assessments') or []
     if any(assessment.get('name') == _ORA_PEER_STEP_NAME for assessment in assessments):
         return False
+    # ORA itself refuses a self-reset only once the submission step is past due. Before the window opens, a reset
+    # would leave the learner nothing to submit yet, so the check doesn't count it as accepting work.
     if not _is_ora_step_open(component_key, subsection_key, _ORA_SUBMISSION_STEP, data):
         return False
     grace_period = ora_fields['resubmissions_grace_period']
@@ -693,7 +707,8 @@ def _get_exam_attempt_outcome(subsection_key: UsageKey, data: _CallData) -> tupl
             return _ExamAttemptOutcome.ENDED, started
         return _ExamAttemptOutcome.JUDGE_BY_COMPONENTS, started
 
-    # A learner can reset any ended practice attempt except a verified one.
+    # A learner can reset any ended practice attempt except a verified one, following
+    # ``edx_proctoring.api.reset_practice_exam``.
     if attempt.proctored_exam.is_practice_exam and status != ProctoredExamStudentAttemptStatus.verified:
         if status == ProctoredExamStudentAttemptStatus.submitted:
             return _ExamAttemptOutcome.ENDED_RESET_WIPES, started
@@ -729,13 +744,20 @@ def _accepts_work_after_practice_exam_reset(
     The reset clears the learner's state on everything in the exam. A problem is judged as if no attempt had
     been used, and an ORA as if nothing had been submitted. Their dates and the problem's attempt limit still
     apply. A component whose own check failed stays unknown, and so does content the check can't evaluate.
+    A failure in this check is logged and the component reports unknown.
     """
     if component_state.accepts_learner_work is None:
         return None
-    if component_key.block_type == _PROBLEM_BLOCK_TYPE:
-        return _is_problem_open(0, component_key, subsection_key, data)
-    if component_key.block_type == _ORA_BLOCK_TYPE:
-        return _is_ora_step_open(component_key, subsection_key, _ORA_SUBMISSION_STEP, data)
+    try:
+        if component_key.block_type == _PROBLEM_BLOCK_TYPE:
+            return _is_problem_open(0, component_key, subsection_key, data)
+        if component_key.block_type == _ORA_BLOCK_TYPE:
+            return _is_ora_step_open(component_key, subsection_key, _ORA_SUBMISSION_STEP, data)
+    except Exception:  # pylint: disable=broad-except
+        log.exception(
+            'Could not check component %s in course %s after a practice exam reset', component_key, data.course_key
+        )
+        return None
     return component_state.accepts_learner_work
 
 
@@ -825,11 +847,12 @@ def get_subsection_submission_states(
     The answers are for ``user``, whoever is making the current request. The
     check reads the learner's state and changes nothing itself. Building the
     learner's view of the course can save their selection from a randomized
-    content block, the first time that view is built for them.
+    content block and emit the tracking event that records it, the first time
+    that view is built for them.
 
     A failure while checking one component or one subsection is logged and
-    reported as unknown. A failure to load the course or the learner's state
-    is raised.
+    reported as unknown. A failure to build the learner's view of the course or
+    to query the learner's state is raised.
 
     The check does not decide who may see a learner's answers. The caller must
     do that.
@@ -839,8 +862,8 @@ def get_subsection_submission_states(
     :param subsection_keys: usage keys of subsections, all in the same course run.
         The first key sets the course run. A key from another course run, or one
         that is not a subsection, maps to ``None``.
-    :param collected_block_structure: the course's collected block structure, if
-        the caller has already loaded it.
+    :param collected_block_structure: the collected block structure, if the
+        caller has already loaded it. It must be the one for the keys' course run.
     :return: one entry per key. The value is ``None`` when there is nothing to
         evaluate, because the learner can't see the subsection or it has no
         scored content worth points.
