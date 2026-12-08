@@ -79,24 +79,10 @@ class _ComponentSubmissionState:
     What a learner can still do, and has already done, on one counting component.
 
     This is the component-level counterpart of ``SubsectionSubmissionState``, with
-    the same tri-state values. A subsection's state is combined from the states
-    of its counting components.
-
-    .. attribute:: accepts_learner_work
-
-        The component lets the learner do graded work now.
-
-    .. attribute:: attempted
-
-        The learner has submitted to the component or been scored on it.
-
-    .. attribute:: learner_work_done
-
-        The learner has done all of their own work on the component.
-
-    .. attribute:: scored
-
-        The component has a score for the learner.
+    the same tri-state values. Its four fields answer for this one component what
+    that class's ``accepts_learner_work``, ``attempted``, ``all_learner_work_done``,
+    and ``all_scored`` answer for a subsection. A subsection's state is combined
+    from the states of its counting components.
     """
 
     accepts_learner_work: bool | None
@@ -169,6 +155,9 @@ def _all_tri_state(values: Iterable[bool | None]) -> bool | None:
 def _combine_component_states(component_states: list[_ComponentSubmissionState]) -> SubsectionSubmissionState:
     """
     Combine the states of a subsection's counting components into the subsection's state.
+
+    A subsection accepts work or is attempted when any component is, and is done
+    or scored only when every component is.
     """
     return SubsectionSubmissionState(
         accepts_learner_work=_any_tri_state(
@@ -201,8 +190,8 @@ def _find_counting_components(block_structure: BlockStructureBlockData, subsecti
 
 
 # The XBlock fields to read from the modulestore for each type of block, because the block structure does not
-# collect them. This is a table of field names, like ``GradesTransformer.FIELDS_TO_COLLECT``, keyed by block
-# type because each type has its own fields.
+# collect them. It is a table of field names like ``GradesTransformer.FIELDS_TO_COLLECT``, keyed by block type
+# because each type has its own fields.
 _MODULESTORE_FIELDS_BY_BLOCK_TYPE = {
     _SUBSECTION_BLOCK_TYPE: ('graceperiod',),
     _PROBLEM_BLOCK_TYPE: ('max_attempts',),
@@ -266,7 +255,7 @@ def _load_active_ora_submissions(
     The model is read directly, because the submissions API writes as it reads.
     """
     keys_by_item_id = {str(ora_key): ora_key for ora_key in ora_keys}
-    # ``Submission.objects`` leaves out submissions that a staff or learner reset soft-deleted.
+    # ``Submission.objects`` leaves out submissions that a staff or learner reset has soft-deleted.
     rows = Submission.objects.filter(
         student_item__student_id__in=anonymous_ids,
         student_item__course_id=str(course_key),
@@ -462,6 +451,9 @@ def _evaluate_problem_submission_state(
 ) -> _ComponentSubmissionState:
     """
     Return the learner's submission state for a problem.
+
+    A problem is scored on submission, so one submitted answer makes it attempted,
+    done, and scored.
     """
     student_module = data.student_modules.get(component_key)
     attempts = 0
@@ -651,7 +643,6 @@ class _ExamAttemptOutcome(Enum):
     ENDED_RESET_KEEPS = 'ended_reset_keeps'
 
 
-# Attempt statuses in which the learner has not started the exam.
 _EXAM_NOT_STARTED_STATUSES = (
     ProctoredExamStudentAttemptStatus.eligible,
     ProctoredExamStudentAttemptStatus.created,
