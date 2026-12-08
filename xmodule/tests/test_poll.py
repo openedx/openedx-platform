@@ -17,11 +17,6 @@ from .test_import import DummyModuleStoreRuntime
 class PollBlockTest(TestCase):
     """Logic tests for Poll Xmodule."""
 
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.poll_block_class = PollBlock
-
     raw_field_data = {
         'poll_answers': {'Yes': 1, 'Dont_know': 0, 'No': 0},
         'voted': False,
@@ -35,7 +30,7 @@ class PollBlockTest(TestCase):
         usage_key = course_key.make_usage_key('poll_question', 'test_loc')
         # ScopeIds has 4 fields: user_id, block_type, def_id, usage_id
         self.scope_ids = ScopeIds(1, 'poll_question', usage_key, usage_key)
-        self.xblock = self.poll_block_class(
+        self.xblock = PollBlock(
             self.system, DictFieldData(self.raw_field_data), self.scope_ids
         )
 
@@ -76,7 +71,7 @@ class PollBlockTest(TestCase):
         '''
         node = etree.fromstring(sample_poll_xml)
 
-        output = self.poll_block_class.parse_xml(node, module_system, self.scope_ids)
+        output = PollBlock.parse_xml(node, module_system, self.scope_ids)
         # Update the answer with invalid character.
         invalid_characters_poll_answer = output.answers[0]
         # Invalid less-than character.
