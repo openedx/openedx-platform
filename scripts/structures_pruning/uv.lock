@@ -62,16 +62,16 @@ wheels = [
 
 [[package]]
 name = "edx-opaque-keys"
-version = "5.0.0"
+version = "5.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pymongo" },
     { name = "stevedore" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4d/fd/b32719edfa47efff9f6ebbf69e6468ada7b0f69f97eecbef2bb0dcc22710/edx_opaque_keys-5.0.0.tar.gz", hash = "sha256:4a66e4f245398e160c19cb90e31b475742decd3ca24bbbe217d48f1712bee9d5", size = 184979, upload-time = "2026-11-18T16:02:11.752Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c3/1b/e85c12241bcda42a3caf90c230e8f83815d1aa1bc48ce24ad03e090d0438/edx_opaque_keys-5.0.1.tar.gz", hash = "sha256:c23e6c0483e5d05fe56f1a039acf31d3c0b89e01451c1ffccfe850bdcd1a429e", size = 193358, upload-time = "2026-12-07T20:56:07.617Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/03/75082cea924f01b3a879f8b22b857ff9e1a0c368ab5521e56cb86bce6f8b/edx_opaque_keys-5.0.0-py3-none-any.whl", hash = "sha256:596e17638d8ba87c5a61e6059ae05ce5ad6c89a1fd1d8ff1df754eb4a7d940a9", size = 79327, upload-time = "2026-11-18T16:02:10.341Z" },
+    { url = "https://files.pythonhosted.org/packages/51/5b/6db1c016de87837bda8c6bafdcb4cdd181b67a3002c7b952010be39b0a61/edx_opaque_keys-5.0.1-py3-none-any.whl", hash = "sha256:be9c375d0f7e0830f4eaa597c6b4fa30dfb9416039fe11d70c9dacc68ea8d20d", size = 83368, upload-time = "2026-12-07T20:56:06.399Z" },
 ]
 
 [[package]]

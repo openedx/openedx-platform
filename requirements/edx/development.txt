@@ -80,14 +80,14 @@ bleach==6.4.0
     #   ora2
     #   xblock-drag-and-drop-v2
     #   xblock-poll
-boto3==1.44.19
+boto3==1.44.20
     # via
     #   django-ses
     #   fs-s3fs
     #   openedx-platform
     #   ora2
     #   snowflake-connector-python
-botocore==1.44.19
+botocore==1.44.20
     # via
     #   boto3
     #   openedx-platform
@@ -551,7 +551,7 @@ edx-i18n-tools==2.1.0
 edx-lint==6.3.1
 edx-milestones==2.1.0
     # via openedx-platform
-edx-opaque-keys==5.0.0
+edx-opaque-keys==5.0.1
     # via
     #   edx-bulk-grades
     #   edx-ccx-keys
@@ -674,7 +674,7 @@ gitdb==4.0.12
 gitpython==3.2.1
 glob2==0.7
     # via openedx-platform
-google-api-core==2.45.0
+google-api-core==2.46.0
     # via
     #   firebase-admin
     #   google-cloud-core
@@ -686,7 +686,7 @@ google-auth==2.63.3
     #   google-cloud-core
     #   google-cloud-firestore
     #   google-cloud-storage
-google-cloud-core==2.8.0
+google-cloud-core==2.9.0
     # via
     #   google-cloud-firestore
     #   google-cloud-storage
@@ -923,7 +923,7 @@ oauthlib==4.0.1
     #   requests-oauthlib
     #   social-auth-core
     #   xblocks-core
-olxcleaner==0.3.0
+olxcleaner==0.4.0
     # via openedx-platform
 openedx-atlas==0.7.2
     # via
@@ -932,13 +932,13 @@ openedx-atlas==0.7.2
     #   openedx-authz
     #   openedx-forum
     #   openedx-platform
-openedx-authz==5.4.0
+openedx-authz==5.6.0
     # via openedx-platform
 openedx-calc==5.1.0
     # via
     #   openedx-platform
     #   xblocks-core
-openedx-core==1.32.1
+openedx-core==1.32.4
     # via openedx-platform
 openedx-django-pyfs==4.1.0
     # via xblock
@@ -1140,7 +1140,7 @@ pyparsing==3.3.3
     #   chem
     #   openedx-calc
     #   xblocks-core
-pyproject-api==1.12.6
+pyproject-api==1.12.7
     # via tox
 pyquery==2.1.0
 pyrsistent==0.20.0
@@ -1189,7 +1189,7 @@ python-discovery==1.9.10
     #   virtualenv
 python-ipware==5.0.1
     # via django-ipware
-python-slugify==9.2.0
+python-slugify==9.2.1
     # via code-annotations
 python-swiftclient==4.11.0
     # via ora2
@@ -1247,7 +1247,7 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.12.2
+regex==2026.12.6
     # via openedx-platform
 requests==2.34.2
     # via
@@ -1463,8 +1463,8 @@ tomlkit==0.15.3
     #   snowflake-connector-python
 tox==4.67.21
     # via tox-uv-bare
-tox-uv==1.37.11
-tox-uv-bare==1.37.11
+tox-uv==1.37.12
+tox-uv-bare==1.37.12
     # via tox-uv
 types-pyyaml==6.0.12.20261206
     # via
