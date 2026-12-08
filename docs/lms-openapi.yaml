@@ -423,11 +423,65 @@ paths:
   /api/authz/v1/roles/:
     get:
       operationId: api_authz_v1_roles_retrieve
-      description: Retrieve all roles and their permissions for a specific scope.
+      description: Retrieve the roles, permissions and categories available for one
+        or more scope types.
       tags:
       - api
       responses:
         '200':
+          description: No response body
+    post:
+      operationId: api_authz_v1_roles_create
+      description: Create a custom role that grants existing permissions in one resource
+        type (ADR 0036).
+      tags:
+      - api
+      responses:
+        '200':
+          description: No response body
+  /api/authz/v1/roles/{role_id}/:
+    get:
+      operationId: api_authz_v1_roles_retrieve_2
+      description: Retrieve one role, static or custom.
+      parameters:
+      - in: path
+        name: role_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      responses:
+        '200':
+          description: No response body
+    patch:
+      operationId: api_authz_v1_roles_partial_update
+      description: Change the description or the permissions of a custom role.
+      parameters:
+      - in: path
+        name: role_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      responses:
+        '200':
+          description: No response body
+    delete:
+      operationId: api_authz_v1_roles_destroy
+      description: Remove a custom role, and its assignments if the request confirms
+        it.
+      parameters:
+      - in: path
+        name: role_id
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      responses:
+        '204':
           description: No response body
   /api/authz/v1/roles/users/:
     get:
@@ -454,6 +508,16 @@ paths:
       responses:
         '204':
           description: No response body
+  /api/authz/v1/roles/validate-name/:
+    post:
+      operationId: api_authz_v1_roles_validate_name_create
+      description: Report whether a new custom role can use the display name, and
+        why not.
+      tags:
+      - api
+      responses:
+        '200':
+          description: No response body
   /api/authz/v1/scopes/:
     get:
       operationId: api_authz_v1_scopes_list
@@ -472,7 +536,8 @@ paths:
         - orgs (Optional): Filter scopes by multiple orgs (comma separated list of orgs)
         - page (Optional): Page number for pagination
         - page_size (Optional): Number of items per page
-        - scope_type (Optional): Filter scopes by type. Supported values are `course` and `library`.
+        - scope_type (Optional): Filter scopes by type. Supported values are `course-v1` and `lib`.
+            `course` and `library` are accepted as deprecated aliases.
         - management_permission_only (Optional): Filter scopes either by only the ones to which the user has "manage team"
             permissions (if true), or just "view team" permissions.
 
@@ -863,6 +928,7 @@ paths:
       responses:
         '200':
           description: No response body
+      deprecated: true
     post:
       operationId: api_cohorts_v1_courses_cohorts_create
       description: Endpoint to create a new cohort, must not include cohort_id.
@@ -884,6 +950,7 @@ paths:
       responses:
         '200':
           description: No response body
+      deprecated: true
     patch:
       operationId: api_cohorts_v1_courses_cohorts_partial_update
       description: Endpoint to update a cohort name, assignment type, and/or content
@@ -906,6 +973,7 @@ paths:
       responses:
         '200':
           description: No response body
+      deprecated: true
   /api/cohorts/v1/courses/{course_key_string}/cohorts/{cohort_id}/users/{username}:
     get:
       operationId: api_cohorts_v1_courses_cohorts_users_retrieve
@@ -938,6 +1006,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CohortUsersAPI'
           description: ''
+      deprecated: true
     post:
       operationId: api_cohorts_v1_courses_cohorts_users_create
       description: Add given users to the cohort.
@@ -981,6 +1050,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CohortUsersAPI'
           description: ''
+      deprecated: true
     delete:
       operationId: api_cohorts_v1_courses_cohorts_users_destroy
       description: |-
@@ -1011,6 +1081,7 @@ paths:
       responses:
         '204':
           description: No response body
+      deprecated: true
   /api/cohorts/v1/courses/{course_key_string}/users:
     post:
       operationId: api_cohorts_v1_courses_users_create
@@ -1046,6 +1117,7 @@ paths:
       responses:
         '200':
           description: No response body
+      deprecated: true
     put:
       operationId: api_cohorts_v1_settings_update
       description: Endpoint to set the course cohort settings.
@@ -1061,6 +1133,7 @@ paths:
       responses:
         '200':
           description: No response body
+      deprecated: true
   /api/cohorts/v2/courses/{course_id}/group_configurations:
     get:
       operationId: api_cohorts_v2_courses_group_configurations_retrieve
@@ -1115,6 +1188,510 @@ paths:
           description: User does not have permission to access this course
         '404':
           description: Content group configuration not found
+  /api/cohorts/v2/courses/{course_key}/cohort_settings/:
+    get:
+      operationId: api_cohorts_v2_courses_cohort_settings_retrieve
+      description: Course staff and instructors only.
+      summary: Read the cohort configuration of a course
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CohortSettings'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course.
+    put:
+      operationId: api_cohorts_v2_courses_cohort_settings_update
+      description: Course staff and instructors only.
+      summary: Enable or disable cohorts for a course
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CohortSettings'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CohortSettings'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CohortSettings'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CohortSettings'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid payload.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course.
+  /api/cohorts/v2/courses/{course_key}/cohorts/:
+    get:
+      operationId: api_cohorts_v2_courses_cohorts_list
+      description: Course staff and instructors may call this, and so may the course's
+        discussion administrators, moderators and community TAs.
+      summary: List the cohorts of a course
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: query
+        name: ordering
+        schema:
+          type: string
+        description: 'Field to order by; prefix with ''-'' to reverse. One of: name,
+          id. Defaults to name.'
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedCohortList'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Unsupported ordering field.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course.
+    post:
+      operationId: api_cohorts_v2_courses_cohorts_create
+      description: Course staff and instructors only.
+      summary: Create a cohort
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Cohort'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Cohort'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Cohort'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cohort'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid payload, or the cohort name is taken. Nothing is created.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course.
+  /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/:
+    get:
+      operationId: api_cohorts_v2_courses_cohorts_retrieve
+      description: Course staff and instructors may call this, and so may the course's
+        discussion administrators, moderators and community TAs.
+      summary: Read one cohort
+      parameters:
+      - in: path
+        name: cohort_id
+        schema:
+          type: integer
+        description: Identifier of the cohort.
+        required: true
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cohort'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course, or no such cohort in it.
+    patch:
+      operationId: api_cohorts_v2_courses_cohorts_partial_update
+      description: Course staff and instructors only.
+      summary: Update a cohort
+      parameters:
+      - in: path
+        name: cohort_id
+        schema:
+          type: integer
+        description: Identifier of the cohort.
+        required: true
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCohortUpdate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedCohortUpdate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedCohortUpdate'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cohort'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Invalid payload, the cohort name is taken, or the change would
+            leave the course without a random cohort. Nothing is changed.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course, or no such cohort in it.
+  /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/users/:
+    get:
+      operationId: api_cohorts_v2_courses_cohorts_users_list
+      description: Course staff and instructors only.
+      summary: List the learners in a cohort
+      parameters:
+      - in: path
+        name: cohort_id
+        schema:
+          type: integer
+        description: Identifier of the cohort.
+        required: true
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - name: page
+        required: false
+        in: query
+        description: A page number within the paginated result set.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Number of results to return per page.
+        schema:
+          type: integer
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedCohortMemberList'
+          description: ''
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course, or no such cohort in it.
+    post:
+      operationId: api_cohorts_v2_courses_cohorts_users_create
+      description: Course staff and instructors only.
+      summary: Add learners to a cohort
+      parameters:
+      - in: path
+        name: cohort_id
+        schema:
+          type: integer
+        description: Identifier of the cohort.
+        required: true
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CohortMembershipRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CohortMembershipRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CohortMembershipRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CohortMembershipResult'
+          description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No usernames supplied.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course, or no such cohort in it.
+  /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/users/{username}/:
+    delete:
+      operationId: api_cohorts_v2_courses_cohorts_users_destroy
+      description: Course staff and instructors only.
+      summary: Remove a learner from a cohort
+      parameters:
+      - in: path
+        name: cohort_id
+        schema:
+          type: integer
+        description: Identifier of the cohort.
+        required: true
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Course key, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: path
+        name: username
+        schema:
+          type: string
+        description: Username of the learner to remove.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '204':
+          description: Learner removed.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Learner is not a member of this cohort.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Authentication credentials were not provided or are not valid.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The caller may not perform this action on the cohorts of this
+            course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: No such course, cohort or learner.
   /api/commerce/v0/baskets/:
     post:
       operationId: api_commerce_v0_baskets_create
@@ -6140,8 +6717,6 @@ paths:
         schema:
           type: string
         description: If '1', include expired enrollment modes in the response.
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -6287,8 +6862,6 @@ paths:
           type: string
         description: Username of the user.
         required: true
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -6321,8 +6894,6 @@ paths:
           type: string
         description: Username of the user.
         required: true
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -6563,8 +7134,6 @@ paths:
         schema:
           type: string
         description: Comma-separated list of usernames.
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -7831,6 +8400,10 @@ paths:
                 "grade_cutoffs": "A is 0.9, B is 0.8, C is 0.7, D is 0.6",
                 "course_errors": [],
                 "studio_url": "https://studio.example.com/course/course-v1:edX+DemoX+2024",
+                # May be null if the gradebook is not configured:
+                "gradebook_url": "http://apps.local.openedx.io:1994/gradebook/course-v1:edX+DemoX+2024",
+                # Whether the user can access the Gradebook API for the course:
+                "has_gradebook_access": true,
                 # May be null if user does not have access:
                 "admin_console_url": "http://apps.local.openedx.io:2025/admin-console/authz",
                 "permissions": {
@@ -7855,6 +8428,7 @@ paths:
                     },
                 ],
                 "disable_buttons": false,
+                "proctored_exams_enabled": false,
                 "analytics_dashboard_message": "To gain insights into student enrollment and participation..."
             }
 
@@ -8490,7 +9064,7 @@ paths:
 
             * 200: OK - Returns paginated list of active enrollments
             * 401: Unauthorized - User is not authenticated
-            * 403: Forbidden - User lacks instructor permissions
+            * 403: Forbidden - User lacks ``courses.view_enrollments``
       parameters:
       - in: path
         name: course_id
@@ -8831,7 +9405,7 @@ paths:
         description: 'Type of report to generate. Valid values: enrolled_students,
           pending_enrollments, pending_activations, anonymized_student_ids, grade,
           problem_grade, problem_responses, ora2_summary, ora2_data, ora2_submission_files,
-          issued_certificates'
+          issued_certificates, proctored_exam_results'
         required: true
       tags:
       - api
@@ -14547,7 +15121,7 @@ paths:
     post:
       operationId: courses_instructor_api_get_student_enrollment_status_create
       description: |-
-        Permission: Limited to staff access.
+        Permission: ``courses.view_enrollments``, or staff access with AuthZ disabled for the course.
         Takes query parameter unique_student_identifier
       parameters:
       - in: path
@@ -16950,6 +17524,14 @@ components:
       - site
       - user
       - website
+    AssignmentTypeEnum:
+      enum:
+      - manual
+      - random
+      type: string
+      description: |-
+        * `manual` - manual
+        * `random` - random
     AssignmentTypeScores:
       type: object
       description: Serializer for aggregated scores per assignment type.
@@ -17257,6 +17839,156 @@ components:
         * `notpassing` - notpassing
         * `audit_passing` - audit_passing
         * `audit_notpassing` - audit_notpassing
+    Cohort:
+      type: object
+      description: |-
+        Representation of a single cohort within a course.
+
+        ``CourseUserGroup`` carries the name and membership, while the assignment
+        type and content-group association live on related models, so the fields
+        are declared explicitly rather than derived from one model.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: Identifier of the cohort.
+        name:
+          type: string
+          description: Display name of the cohort.
+          maxLength: 255
+        assignment_type:
+          allOf:
+          - $ref: '#/components/schemas/AssignmentTypeEnum'
+          description: |-
+            How learners are placed into this cohort.
+
+            * `manual` - manual
+            * `random` - random
+        user_count:
+          type: integer
+          readOnly: true
+          description: Number of actively enrolled learners in this cohort.
+        user_partition_id:
+          type: integer
+          nullable: true
+          description: Identifier of the content group configuration this cohort is
+            associated with.
+        group_id:
+          type: integer
+          nullable: true
+          description: Identifier of the content group within the configuration. Send
+            null to unlink. Requires user_partition_id when not null.
+      required:
+      - assignment_type
+      - id
+      - name
+      - user_count
+    CohortMember:
+      type: object
+      description: Representation of a learner who belongs to a cohort.
+      properties:
+        username:
+          type: string
+          description: Required. 150 characters or fewer. Letters, digits and @/./+/-/_
+            only.
+          pattern: ^[\w.@+-]+$
+          maxLength: 150
+        email:
+          title: Email address
+          oneOf:
+          - type: string
+            format: email
+            maxLength: 254
+          - type: string
+            maxLength: 0
+        name:
+          type: string
+          description: The learner's full name.
+          readOnly: true
+      required:
+      - name
+      - username
+    CohortMembershipRequest:
+      type: object
+      description: Request payload for adding learners to a cohort.
+      properties:
+        users:
+          type: array
+          items:
+            type: string
+          description: Usernames or email addresses to place in this cohort.
+      required:
+      - users
+    CohortMembershipResult:
+      type: object
+      description: Outcome of an add-learners request, partitioned by what happened
+        to each entry.
+      properties:
+        added:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          description: 'Learners placed in this cohort who were in no cohort before:
+            username and email.'
+        changed:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          description: 'Learners moved here from another cohort: username, email and
+            previous_cohort.'
+        present:
+          type: array
+          items:
+            type: string
+          description: Entries already in this cohort.
+        unknown:
+          type: array
+          items:
+            type: string
+          description: Entries matching no user.
+        preassigned:
+          type: array
+          items:
+            type: string
+          description: Email addresses with no account yet, assigned to this cohort
+            when they register.
+        invalid:
+          type: array
+          items:
+            type: string
+          description: Entries that are not valid email addresses.
+        not_allowed:
+          type: array
+          items:
+            type: string
+          description: Entries a site plugin refused to place in or move to this cohort.
+            They stay where they were; the other entries are still processed.
+      required:
+      - added
+      - changed
+      - invalid
+      - not_allowed
+      - preassigned
+      - present
+      - unknown
+    CohortSettings:
+      type: object
+      description: Course-level cohort configuration.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          nullable: true
+          description: Identifier of the stored settings, or null when the course
+            has none stored yet.
+        is_cohorted:
+          type: boolean
+          description: Whether cohorts are enabled for this course.
+      required:
+      - id
+      - is_cohorted
     CohortUsersAPI:
       type: object
       description: Serializer for cohort users.
@@ -17938,6 +18670,10 @@ components:
 
         This serializer handles the business logic for gathering all course metadata,
         enrollment statistics, permissions, and dashboard configuration.
+
+        The Course Info fields (dates, pacing, enrollment counts, sections, grade cutoffs,
+        course errors and the Studio URL) are ``null`` when the user lacks
+        ``courses.view_course_info``. The header and tab fields are always returned.
       properties:
         course_id:
           type: string
@@ -17966,67 +18702,88 @@ components:
         enrollment_start:
           type: string
           readOnly: true
+          nullable: true
           description: Enrollment start date (ISO 8601 with timezone)
         enrollment_end:
           type: string
           readOnly: true
+          nullable: true
           description: Enrollment end date (ISO 8601 with timezone)
         start:
           type: string
           readOnly: true
+          nullable: true
           description: Course start date (ISO 8601 with timezone)
         end:
           type: string
           readOnly: true
+          nullable: true
           description: Course end date (ISO 8601 with timezone)
         pacing:
           type: string
           readOnly: true
+          nullable: true
           description: Course pacing type (self or instructor)
         has_started:
           type: string
           readOnly: true
+          nullable: true
           description: Whether the course has started based on current time
         has_ended:
           type: string
           readOnly: true
+          nullable: true
           description: Whether the course has ended based on current time
         total_enrollment:
           type: string
           readOnly: true
+          nullable: true
           description: Total number of enrollments across all modes
         learner_count:
           type: string
           readOnly: true
+          nullable: true
           description: Number of enrolled learners (excludes staff and admins)
         staff_count:
           type: string
           readOnly: true
+          nullable: true
           description: Number of enrolled staff and admins
         enrollment_counts:
           type: string
           readOnly: true
+          nullable: true
           description: Enrollment count breakdown by mode
         num_sections:
           type: string
           readOnly: true
+          nullable: true
           description: Number of sections/chapters in the course
         grade_cutoffs:
           type: string
           readOnly: true
+          nullable: true
           description: Formatted string of grade cutoffs
         course_errors:
           type: string
           readOnly: true
+          nullable: true
           description: List of course validation errors from modulestore
         studio_url:
           type: string
           readOnly: true
+          nullable: true
           description: URL to view/edit course in Studio
         gradebook_url:
           type: string
           readOnly: true
           description: URL to the MFE gradebook for the course (null if not configured)
+        has_gradebook_access:
+          type: boolean
+          description: Whether the current user passes the access check of the Gradebook
+            API for the course. Whether the Gradebook is configured is reported by
+            ``gradebook_url``.
+          readOnly: true
         studio_grading_url:
           type: string
           readOnly: true
@@ -18041,6 +18798,12 @@ components:
           type: string
           readOnly: true
           description: User permissions for instructor dashboard features
+        authz_enabled:
+          type: boolean
+          description: Whether the AuthZ permissions are enabled for the course (``authz.enable_course_authoring``
+            flag). The MFE uses it to decide whether to check the user's permissions
+            through AuthZ or keep the legacy behavior.
+          readOnly: true
         tabs:
           type: string
           readOnly: true
@@ -18059,9 +18822,15 @@ components:
           readOnly: true
           description: Whether certificate management features are enabled for this
             course
+        proctored_exams_enabled:
+          type: string
+          readOnly: true
+          description: Whether proctored exams, and the proctored exam results report,
+            are enabled for this course
       required:
       - admin_console_url
       - analytics_dashboard_message
+      - authz_enabled
       - certificates_enabled
       - course_errors
       - course_id
@@ -18076,12 +18845,14 @@ components:
       - grade_cutoffs
       - gradebook_url
       - has_ended
+      - has_gradebook_access
       - has_started
       - learner_count
       - num_sections
       - org
       - pacing
       - permissions
+      - proctored_exams_enabled
       - staff_count
       - start
       - studio_grading_url
@@ -19043,6 +19814,53 @@ components:
       - auto_enroll
       - enrollment
       - user
+    ErrorResponse:
+      type: object
+      description: |-
+        Plain-DRF serializer describing the ADR 0029 error envelope.
+
+        Intended for OpenAPI response declarations so error responses are
+        documented with their real shape, e.g. with drf-spectacular::
+
+            @extend_schema(responses={
+                200: MyResourceSerializer,
+                404: ErrorResponseSerializer,
+            })
+
+        It is a documentation serializer: nothing deserializes through it, so it
+        implements no ``create``/``update``.
+      properties:
+        type:
+          type: string
+          format: uri
+          description: Error-type URI (https://docs.openedx.org/errors/<slug>).
+        title:
+          type: string
+          description: Human-readable error title.
+        status:
+          type: integer
+          description: HTTP status code, repeated from the response.
+        detail:
+          type: string
+          description: Flattened human-readable error message.
+        instance:
+          type: string
+          description: Path of the request that produced the error.
+        user_message:
+          type: string
+          description: End-user-facing message, when the raising code supplied one.
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: Per-field validation errors (validation errors only).
+      required:
+      - detail
+      - status
+      - title
+      - type
     ExamAllowance:
       type: object
       description: Serializer for exam allowance data from edx_proctoring.
@@ -20269,12 +21087,14 @@ components:
     PaginatedApiAccessRequestList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20285,6 +21105,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20292,12 +21127,14 @@ components:
     PaginatedBookmarkList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20308,6 +21145,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20315,12 +21167,14 @@ components:
     PaginatedCertificateGenerationHistoryList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20331,19 +21185,36 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
             $ref: '#/components/schemas/CertificateGenerationHistory'
-    PaginatedCountryTimeZoneList:
+    PaginatedCohortList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20354,6 +21225,101 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cohort'
+    PaginatedCohortMemberList:
+      type: object
+      required:
+      - next
+      - previous
+      - count
+      - num_pages
+      - current_page
+      - start
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/CohortMember'
+    PaginatedCountryTimeZoneList:
+      type: object
+      required:
+      - next
+      - previous
+      - count
+      - num_pages
+      - current_page
+      - start
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20361,12 +21327,14 @@ components:
     PaginatedCourseEnrollmentList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20377,6 +21345,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20384,12 +21367,14 @@ components:
     PaginatedCourseEnrollmentSerializerV2List:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20400,6 +21385,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20426,12 +21426,14 @@ components:
     PaginatedCourseEntitlementList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20442,6 +21444,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20495,12 +21512,14 @@ components:
     PaginatedExamAllowanceList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20511,6 +21530,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20518,12 +21552,14 @@ components:
     PaginatedExamAttemptList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20534,6 +21570,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20541,12 +21592,14 @@ components:
     PaginatedExperimentDataList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20557,6 +21610,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20564,12 +21632,14 @@ components:
     PaginatedExperimentKeyValueList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20580,6 +21650,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20587,12 +21672,14 @@ components:
     PaginatedIssuedCertificateList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20603,6 +21690,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20610,12 +21712,14 @@ components:
     PaginatedNotificationList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20626,6 +21730,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20656,12 +21775,14 @@ components:
     PaginatedScheduledBulkEmailList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20672,6 +21793,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20702,12 +21838,14 @@ components:
     PaginatedUnitExtensionList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20718,6 +21856,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20725,12 +21878,14 @@ components:
     PaginatedUserAgreementList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20741,6 +21896,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20748,12 +21918,14 @@ components:
     PaginatedUserPreferenceList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20764,6 +21936,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20771,12 +21958,14 @@ components:
     PaginatedVideoList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20787,6 +21976,21 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
@@ -20794,12 +21998,14 @@ components:
     Paginateduser_api.UserList:
       type: object
       required:
+      - next
+      - previous
       - count
+      - num_pages
+      - current_page
+      - start
       - results
       properties:
-        count:
-          type: integer
-          example: 123
         next:
           type: string
           nullable: true
@@ -20810,10 +22016,63 @@ components:
           nullable: true
           format: uri
           example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
             $ref: '#/components/schemas/user_api.User'
+    PatchedCohortUpdate:
+      type: object
+      description: |-
+        Update payload for a cohort, where every field is optional.
+
+        ``group_id`` is nullable and meaningful when explicitly set to null, which
+        unlinks the content group association.
+      properties:
+        id:
+          type: integer
+          readOnly: true
+          description: Identifier of the cohort.
+        name:
+          type: string
+          description: New display name of the cohort.
+          maxLength: 255
+        assignment_type:
+          allOf:
+          - $ref: '#/components/schemas/AssignmentTypeEnum'
+          description: |-
+            How learners are placed into this cohort.
+
+            * `manual` - manual
+            * `random` - random
+        user_count:
+          type: integer
+          readOnly: true
+          description: Number of actively enrolled learners in this cohort.
+        user_partition_id:
+          type: integer
+          nullable: true
+          description: Identifier of the content group configuration this cohort is
+            associated with.
+        group_id:
+          type: integer
+          nullable: true
+          description: Identifier of the content group within the configuration. Send
+            null to unlink. Requires user_partition_id when not null.
     PatchedCourseEntitlement:
       type: object
       description: Serialize a learner's course entitlement and related information.
