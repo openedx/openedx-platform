@@ -85,6 +85,10 @@ jobs:
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: true
+          # Without a pin uv uses the runner's system Python, which on
+          # ubuntu-latest is now 3.14. xmlsec 1.3.14 has no 3.14 wheel and its
+          # source build fails there. Matches the other uv workflows.
+          python-version: "3.12"
 
       # `default-groups = []` in pyproject.toml means a bare `uv sync` installs
       # no groups at all, which leaves out ora2 and makes both schema steps fail
