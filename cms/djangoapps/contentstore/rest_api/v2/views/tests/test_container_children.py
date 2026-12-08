@@ -251,10 +251,10 @@ class ContainerChildrenAccessLegacyPermissionsTest(_AccessMatrixMixin, SharedMod
         CourseEnrollment.enroll(learner, self.course.id)
         self.assert_access(learner, view, 403)
 
-    def test_v1_lists_the_children_for_a_user_without_a_role(self):
-        """v1 checks only that the caller is signed in; v2 also requires permission to view the course."""
+    def test_v1_and_v2_both_refuse_a_user_without_a_role(self):
+        """Both routes require permission to view the course."""
         user = UserFactory()
-        assert _client(user).get(v1_url(self.unit.location)).status_code == 200
+        assert _client(user).get(v1_url(self.unit.location)).status_code == 403
         assert _client(user).get(children_url(self.unit.location)).status_code == 403
 
     @ddt.data(*VIEWS)
