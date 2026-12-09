@@ -107,8 +107,13 @@ class CourseToolSerializer(serializers.Serializer):
     Serializer for Course Tool Objects
     """
     analytics_id = serializers.CharField()
-    title = serializers.CharField()
+    title = serializers.SerializerMethodField()
     url = serializers.SerializerMethodField()
+
+    def get_title(self, tool):
+        if hasattr(tool, 'title_for'):
+            return tool.title_for(self.context.get('request'), self.context.get('course_overview').id)
+        return tool.title()
 
     def get_url(self, tool):
         course_overview = self.context.get('course_overview')
