@@ -94,6 +94,9 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/contentstore/v0/link_check_status/{course_id}",
             "/api/contentstore/v0/rerun_link_update/{course_id}",
             "/api/contentstore/v0/rerun_link_update_status/{course_id}",
+            "/api/contentstore/v0/tabs/{course_id}",
+            "/api/contentstore/v0/tabs/{course_id}/reorder",
+            "/api/contentstore/v0/tabs/{course_id}/settings",
         }
         assert len(SUPERSEDED_PATHS) == len(set(SUPERSEDED_PATHS))
 
@@ -160,6 +163,25 @@ class CmsMarkSupersededPathsTest(TestCase):
             assert result["paths"][path] == {method: {"deprecated": True}}, path
         for path in conforming:
             assert result["paths"][path] == {"get": {}, "post": {}}, path
+
+    def test_the_tab_operations_are_marked_and_their_successors_are_not(self):
+        legacy = {
+            "/api/contentstore/v0/tabs/{course_id}": "get",
+            "/api/contentstore/v0/tabs/{course_id}/reorder": "post",
+            "/api/contentstore/v0/tabs/{course_id}/settings": "post",
+        }
+        conforming = {
+            "/api/authoring/v1/custom_pages/": "get",
+            "/api/authoring/v1/courses/{course_key}/custom_page_order/": "put",
+        }
+        paths = {path: {method: {}} for path, method in {**legacy, **conforming}.items()}
+        result = self._run({"paths": paths})
+        assert {path: result["paths"][path] for path in legacy} == {
+            path: {method: {"deprecated": True}} for path, method in legacy.items()
+        }
+        assert {path: result["paths"][path] for path in conforming} == {
+            path: {method: {}} for path, method in conforming.items()
+        }
 
     def test_an_unrelated_contentstore_path_is_left_unmarked(self):
         other = "/api/contentstore/v0/heartbeat"
