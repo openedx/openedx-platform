@@ -4,6 +4,7 @@ Tests for the score change signals defined in the courseware models module.
 
 
 import re
+import threading
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
@@ -261,6 +262,51 @@ class ScoreChangedSignalRelayTest(TestCase):
         signal.send(None, **kwargs)
         handler_mock.assert_called_once()
         assert handler_mock.call_args[1]['weighted_earned'] == weighted_earned
+
+    def _suppress_in_thread(self):
+        """
+        Start a thread that ignores score_set until the returned event is set.
+        """
+        entered, release = threading.Event(), threading.Event()
+
+        def clear_state():
+            with disconnect_submissions_signal_receiver(score_set):
+                entered.set()
+                release.wait(5)
+
+        thread = threading.Thread(target=clear_state, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        assert entered.wait(5)
+        return thread, release
+
+    def test_disconnect_manager_other_thread(self):
+        """
+        A score saved on this thread is still relayed while another thread is clearing state.
+        """
+        thread, release = self._suppress_in_thread()
+        score_set.send(None, **SUBMISSION_KWARGS[SUBMISSION_SET_KWARGS])
+        release.set()
+        thread.join(5)
+        self.signal_mock.assert_called_once()
+
+    def test_disconnect_manager_overlapping_threads(self):
+        """
+        When two threads clear state at once, the first to finish doesn't end the other's suppression.
+        """
+        thread, release = self._suppress_in_thread()
+        with disconnect_submissions_signal_receiver(score_set):
+            release.set()
+            thread.join(5)
+            score_set.send(None, **SUBMISSION_KWARGS[SUBMISSION_SET_KWARGS])
+        self.signal_mock.assert_not_called()
+
+    def test_disconnect_manager_restores_after_exception(self):
+        with pytest.raises(RuntimeError):
+            with disconnect_submissions_signal_receiver(score_set):
+                raise RuntimeError()
+        score_set.send(None, **SUBMISSION_KWARGS[SUBMISSION_SET_KWARGS])
+        self.signal_mock.assert_called_once()
 
     def test_disconnect_manager_bad_arg(self):
         """
