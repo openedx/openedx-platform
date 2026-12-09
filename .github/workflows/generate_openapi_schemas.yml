@@ -76,8 +76,14 @@ jobs:
       # mysqlclient ships no wheels, so pip builds it from source and needs the
       # MySQL and xmlsec headers. migrations-check.yml and unit-tests.yml do the
       # same before installing Python dependencies.
+      #
+      # The runner image ships its own MySQL server. Installing the headers can
+      # upgrade it, and the upgraded server's install script fails on the
+      # runner, so remove it first. The mysql service above is the database
+      # this job uses.
       - name: Install system packages
         run: |
+          sudo apt-get purge -y mysql-server mysql-server-core
           sudo apt-get update
           make ubuntu-requirements
 
