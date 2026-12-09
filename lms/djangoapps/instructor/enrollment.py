@@ -280,8 +280,8 @@ def send_beta_role_email(action, user, message_params):
 def _conditionally_disconnect_submissions_signal_recievers(emit_score_reset):
     """
     Context manager helper.
-    - Disconnects the score_set signal on enter, reconnects on exit
-    - If emit_score_reset, disconnects score_reset signal on enter, reconnects on exit
+    - Ignores the score_set signal inside the block
+    - If not emit_score_reset, also ignores the score_reset signal
     """
     with ExitStack() as context_stack:
         context_stack.enter_context(disconnect_submissions_signal_receiver(score_set))
