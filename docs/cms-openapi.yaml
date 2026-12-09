@@ -4,9 +4,519 @@ info:
   version: 0.1.0
   description: Experimental API to edit xblocks and course content.
 paths:
+  /api/authoring/v1/courses/{course_key}/advanced_settings/:
+    get:
+      operationId: v1_courses_advanced_settings_retrieve
+      description: Returns the course's advanced settings keyed by setting name, each
+        with its value, its name as Studio shows it, its help text and whether it
+        is deprecated. By default (view=minimal) the settings course authors edit
+        in Studio are returned; view=full returns every setting of the course. fields
+        narrows the response to the named settings.
+      summary: Get a course's advanced settings
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+          pattern: ^[^/]+$
+        description: Key of the course, such as course-v1:edX+DemoX+2026.
+        required: true
+      - in: query
+        name: fields
+        schema:
+          type: string
+        description: Comma-separated names of the settings to return, out of those
+          the view returns. Names the view does not return are ignored.
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - full
+          - minimal
+          default: minimal
+        description: Which settings to return. 'minimal' returns the settings course
+          authors edit in Studio; 'full' returns every setting of the course, including
+          those Studio manages on other pages and those of features that are turned
+          off.
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CourseAdvancedSettings.v1'
+              examples:
+                AdvancedSettings:
+                  value:
+                    display_name:
+                      value: Demonstration Course
+                      display_name: Course Display Name
+                      help: Enter the name of the course as it should appear in the
+                        course list.
+                      deprecated: false
+                      hide_on_enabled_publisher: false
+                    days_early_for_beta:
+                      value: null
+                      display_name: Days Early for Beta Users
+                      help: Enter the number of days before the start date that beta
+                        users can access the course.
+                      deprecated: false
+                      hide_on_enabled_publisher: false
+                  summary: Two of a course's settings
+          description: The course's advanced settings.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: A query parameter has an invalid value.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester may not view this course's advanced settings.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
+    patch:
+      operationId: v1_courses_advanced_settings_partial_update
+      description: 'Sets the value of each setting named in the body. Every value
+        is validated before any is stored: when one is refused nothing is changed,
+        and the error''s errors member maps the name of each refused setting to a
+        list of messages. A value that breaks one of the course''s rules, such as
+        the team size limit or a proctoring rule, is reported with that rule''s message.
+        A value that cannot be converted to the setting''s type is reported with a
+        message naming the type the setting takes: integer, number, true or false,
+        date and time, list, object or text. Any other refused value is reported as
+        ''The value is not valid for this setting.''. Settings that authors do not
+        edit are ignored, and so are settings the course does not have. Returns the
+        settings course authors edit in Studio, as stored.'
+      summary: Change some of a course's advanced settings
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+          pattern: ^[^/]+$
+        description: Key of the course, such as course-v1:edX+DemoX+2026.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedCourseAdvancedSettingsUpdate.v1'
+            examples:
+              NewValues:
+                value:
+                  show_calculator:
+                    value: true
+                  advanced_modules:
+                    value:
+                    - poll
+                    - survey
+                summary: Turn on the calculator and set the advanced modules
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CourseAdvancedSettings.v1'
+              examples:
+                AdvancedSettings:
+                  value:
+                    display_name:
+                      value: Demonstration Course
+                      display_name: Course Display Name
+                      help: Enter the name of the course as it should appear in the
+                        course list.
+                      deprecated: false
+                      hide_on_enabled_publisher: false
+                    days_early_for_beta:
+                      value: null
+                      display_name: Days Early for Beta Users
+                      help: Enter the number of days before the start date that beta
+                        users can access the course.
+                      deprecated: false
+                      hide_on_enabled_publisher: false
+                  summary: Two of a course's settings
+          description: The settings course authors edit in Studio, after the change.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The body is not an object of settings, or a value was refused.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester may not change this course's advanced settings.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
+  /api/authoring/v1/courses/{course_key}/videos/:
+    get:
+      operationId: v1_courses_videos_list
+      description: Returns a paginated list of the videos attached to the course,
+        newest first by default. Transcript details are resolved only for the videos
+        on the requested page.
+      summary: List the videos of a course
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Key of the course the videos belong to, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: query
+        name: ordering
+        schema:
+          type: string
+          enum:
+          - -client_video_id
+          - -created
+          - -duration
+          - -edx_video_id
+          - client_video_id
+          - created
+          - duration
+          - edx_video_id
+        description: Field to sort the videos by. Prefix the field name with '-' to
+          sort descending. Defaults to -created.
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Number of the page to return. Defaults to the first page.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: Number of videos per page. Defaults to 10; a larger value is
+          reduced to the maximum of 100.
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - minimal
+        description: Response preset. 'minimal' reduces each video to edx_video_id,
+          client_video_id, status, created, duration, omitting every other field.
+          Omit the parameter to receive the full representation.
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedCourseVideoRepresentationList'
+          description: A page of videos, in the representation the view parameter
+            selected.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The request body or a query parameter is invalid.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester does not have authoring access to the course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                TheCourseDoesNotAcceptVideoUploads:
+                  value:
+                    type: https://docs.openedx.org/errors/videos/uploads-not-configured
+                    title: Video Uploads Not Configured
+                    status: 404
+                    detail: Video uploads are not configured for this course.
+                    instance: /api/authoring/v1/courses/course-v1:edX+DemoX+Demo_Course/videos/
+                  summary: The course does not accept video uploads
+                NoSuchCourse:
+                  value:
+                    type: https://docs.openedx.org/errors/not-found
+                    title: Not Found
+                    status: 404
+                    detail: Not found.
+                    instance: /api/authoring/v1/courses/course-v1:edX+NoSuch+Course/videos/
+                  summary: No such course
+          description: The course does not exist or does not accept video uploads,
+            or the requested page is past the end of the list.
+    post:
+      operationId: v1_courses_videos_create
+      description: Registers one video per requested file and returns a short-lived
+        pre-signed URL for each. Upload the file itself with a PUT to that URL; this
+        endpoint does not receive file content. The returned identifiers address the
+        videos from then on.
+      summary: Create upload slots for new course videos
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Key of the course the videos belong to, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VideoUploadRequest'
+            examples:
+              TwoFiles:
+                value:
+                  files:
+                  - file_name: lecture-01.mp4
+                    content_type: video/mp4
+                  - file_name: lecture-02.mov
+                    content_type: video/quicktime
+                summary: Two files
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/VideoUploadRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/VideoUploadRequest'
+        required: true
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VideoUploadResponse'
+              examples:
+                UploadSlotsToPUTTheFilesTo:
+                  value:
+                    files:
+                    - file_name: lecture-01.mp4
+                      upload_url: https://video-uploads.example.com/videos/8f2a...?X-Amz-Signature=...
+                      edx_video_id: 8f2a6d9c-2f2e-4a7e-9d6b-1f0c9e2a4b31
+                    - file_name: lecture-02.mov
+                      upload_url: https://video-uploads.example.com/videos/1c7b...?X-Amz-Signature=...
+                      edx_video_id: 1c7b40f5-6b62-4a51-8f10-0b4d2a9f7c58
+                  summary: Upload slots to PUT the files to
+          description: Upload slots created, one per requested file, in request order.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The request body or a query parameter is invalid.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester does not have authoring access to the course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                TheCourseDoesNotAcceptVideoUploads:
+                  value:
+                    type: https://docs.openedx.org/errors/videos/uploads-not-configured
+                    title: Video Uploads Not Configured
+                    status: 404
+                    detail: Video uploads are not configured for this course.
+                    instance: /api/authoring/v1/courses/course-v1:edX+DemoX+Demo_Course/videos/
+                  summary: The course does not accept video uploads
+                NoSuchCourse:
+                  value:
+                    type: https://docs.openedx.org/errors/not-found
+                    title: Not Found
+                    status: 404
+                    detail: Not found.
+                    instance: /api/authoring/v1/courses/course-v1:edX+NoSuch+Course/videos/
+                  summary: No such course
+          description: The course does not exist or does not accept video uploads.
+  /api/authoring/v1/courses/{course_key}/videos/{edx_video_id}/:
+    get:
+      operationId: v1_courses_videos_retrieve
+      description: Returns the video attached to the course under the given identifier.
+      summary: Get one video of a course
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Key of the course the videos belong to, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: path
+        name: edx_video_id
+        schema:
+          type: string
+        description: Identifier of the video, as returned when its upload slot was
+          created.
+        required: true
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - minimal
+        description: Response preset. 'minimal' reduces each video to edx_video_id,
+          client_video_id, status, created, duration, omitting every other field.
+          Omit the parameter to receive the full representation.
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CourseVideoRepresentation'
+          description: The video, in the representation the view parameter selected.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The request body or a query parameter is invalid.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester does not have authoring access to the course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                TheCourseDoesNotAcceptVideoUploads:
+                  value:
+                    type: https://docs.openedx.org/errors/videos/uploads-not-configured
+                    title: Video Uploads Not Configured
+                    status: 404
+                    detail: Video uploads are not configured for this course.
+                    instance: /api/authoring/v1/courses/course-v1:edX+DemoX+Demo_Course/videos/
+                  summary: The course does not accept video uploads
+                NoSuchVideoInThisCourse:
+                  value:
+                    type: https://docs.openedx.org/errors/not-found
+                    title: Not Found
+                    status: 404
+                    detail: Not found.
+                    instance: /api/authoring/v1/courses/course-v1:edX+DemoX+Demo_Course/videos/8f2a6d9c-2f2e-4a7e-9d6b-1f0c9e2a4b31/
+                  summary: No such video in this course
+          description: The course does not exist or does not accept video uploads,
+            or the video is not attached to it.
+    delete:
+      operationId: v1_courses_videos_destroy
+      description: Detaches the video from the course. The video itself is kept, so
+        it stays available in any other course it is attached to.
+      summary: Remove a video from a course
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Key of the course the videos belong to, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: path
+        name: edx_video_id
+        schema:
+          type: string
+        description: Identifier of the video, as returned when its upload slot was
+          created.
+        required: true
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '204':
+          description: The video is no longer attached to the course.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester does not have authoring access to the course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                TheCourseDoesNotAcceptVideoUploads:
+                  value:
+                    type: https://docs.openedx.org/errors/videos/uploads-not-configured
+                    title: Video Uploads Not Configured
+                    status: 404
+                    detail: Video uploads are not configured for this course.
+                    instance: /api/authoring/v1/courses/course-v1:edX+DemoX+Demo_Course/videos/
+                  summary: The course does not accept video uploads
+                NoSuchVideoInThisCourse:
+                  value:
+                    type: https://docs.openedx.org/errors/not-found
+                    title: Not Found
+                    status: 404
+                    detail: Not found.
+                    instance: /api/authoring/v1/courses/course-v1:edX+DemoX+Demo_Course/videos/8f2a6d9c-2f2e-4a7e-9d6b-1f0c9e2a4b31/
+                  summary: No such video in this course
+          description: The course does not exist or does not accept video uploads,
+            or the video is not attached to it.
   /api/authoring/v1/courses/{course_key}/youtube_transcript_checks/:
     get:
-      operationId: v1_courses_youtube_transcript_checks_list
+      operationId: v1_courses_youtube_transcript_checks_retrieve
       description: Reports which transcripts exist for the video named by the `data`
         parameter, and whether the transcript published on YouTube differs from the
         stored one.
@@ -33,9 +543,7 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/YoutubeTranscriptCheckResult'
+                $ref: '#/components/schemas/YoutubeTranscriptCheckResult'
           description: The transcript availability of the requested video.
         '400':
           content:
@@ -320,6 +828,196 @@ paths:
           description: The requested xblock does not exist.
         '406':
           description: Requested representation is not available (e.g. non-JSON ``Accept``).
+  /api/authoring/v2/courses/{course_key}/certificate_settings/:
+    get:
+      operationId: v2_courses_certificate_settings_retrieve
+      description: Returns the certificates configured for the course, their signatories,
+        the enrollment modes that can award a certificate, whether the certificates
+        are active, and whether the requester may manage them.
+      summary: Retrieve a course's certificate settings
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+          pattern: ^[^/]+$
+        required: true
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertificateSettings'
+          description: The course's certificate settings.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester may not view this course's certificate settings.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
+  /api/authoring/v2/courses/{course_key}/outline/:
+    get:
+      operationId: v2_courses_outline_retrieve
+      description: 'Returns the course outline as a tree of blocks, by default two
+        levels deep: sections and their subsections. A block whose children lie below
+        the requested depth carries children_url, which returns them one level deep.
+        usage_key returns the tree under any container in the course outline, such
+        as a section, subsection or unit. With view=full the response is the whole
+        outline down to units with the course''s release date, discussion and proctoring
+        settings, rerun notification and the Studio addresses the outline page links
+        to.'
+      summary: Get a course's outline
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+          pattern: ^[^/]+$
+        description: Key of the course, such as course-v1:edX+DemoX+2026.
+        required: true
+      - in: query
+        name: depth
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 3
+          default: 2
+        description: 'Levels of blocks below the root to include, from 1 to 3. Defaults
+          to 2: sections and subsections. Minimal view only.'
+      - in: query
+        name: show
+        schema:
+          type: string
+        description: Usage key of a block to report in initial_state with the blocks
+          to expand. Full view only.
+      - in: query
+        name: usage_key
+        schema:
+          type: string
+        description: Usage key of a container in this course's outline, such as a
+          section, subsection or unit, to return in place of the whole course. Minimal
+          view only.
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - full
+          - minimal
+          default: minimal
+        description: minimal (the default) returns the outline tree to the requested
+          depth. full returns the whole outline with everything the Studio outline
+          page shows beside it.
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CourseOutlineRead'
+              examples:
+                OutlineTree:
+                  value:
+                    id: block-v1:edX+DemoX+2026+type@course+block@course
+                    category: course
+                    display_name: Demonstration Course
+                    children:
+                    - id: block-v1:edX+DemoX+2026+type@chapter+block@intro
+                      category: chapter
+                      display_name: Introduction
+                      children:
+                      - id: block-v1:edX+DemoX+2026+type@sequential+block@welcome
+                        category: sequential
+                        display_name: Welcome
+                        children_url: https://studio.example.com/api/authoring/v2/courses/course-v1:edX+DemoX+2026/outline/?usage_key=block-v1%3AedX%2BDemoX%2B2026%2Btype%40sequential%2Bblock%40welcome&depth=1
+                      - id: block-v1:edX+DemoX+2026+type@sequential+block@coming_soon
+                        category: sequential
+                        display_name: Coming soon
+                        children: []
+                  summary: Default view, two levels deep
+                  description: A subsection with units carries children_url instead
+                    of children.
+                OutlinePageData:
+                  value:
+                    course_release_date: Jan 15, 2026 at 00:00 UTC
+                    course_structure:
+                      id: block-v1:edX+DemoX+2026+type@course+block@course
+                      display_name: Demonstration Course
+                      category: course
+                      has_children: true
+                      published: true
+                      visibility_state: live
+                      start: '2026-01-15T00:00:00Z'
+                      child_info:
+                        category: chapter
+                        display_name: Section
+                        children: []
+                    deprecated_blocks_info:
+                      deprecated_enabled_block_types: []
+                      blocks: []
+                      advance_settings_url: /settings/advanced/course-v1:edX+DemoX+2026
+                    discussions_incontext_feedback_url: ''
+                    discussions_incontext_learnmore_url: ''
+                    discussions_settings:
+                      enable_in_context: true
+                      enable_graded_units: false
+                      unit_level_visibility: true
+                      discussion_configuration_url: https://apps.example.com/authoring/course/course-v1:edX+DemoX+2026/pages-and-resources/discussion/settings
+                    initial_state: null
+                    language_code: en
+                    lms_link: https://lms.example.com/courses/course-v1:edX+DemoX+2026/jump_to/block-v1:edX+DemoX+2026+type@course+block@course
+                    mfe_proctored_exam_settings_url: ''
+                    notification_dismiss_url: null
+                    proctoring_errors: []
+                    reindex_link: null
+                    rerun_notification_id: null
+                    advance_settings_url: /settings/advanced/course-v1:edX+DemoX+2026
+                    is_custom_relative_dates_active: false
+                    created_on: '2025-11-02T09:30:00Z'
+                  summary: view=full, abridged
+                  description: course_structure is cut to the course block and shows
+                    a few of each block's keys.
+          description: The outline tree, or with view=full the outline page's data.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: A query parameter has an invalid value, does not apply to the
+            requested view, or usage_key is not a container in this course's outline.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester may not view this course in Studio.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
   /api/authoring/v2/courses/{course_key}/textbooks/:
     get:
       operationId: v2_courses_textbooks_list
@@ -408,13 +1106,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-          description: The requester does not have Studio read access to this course.
+          description: The requester may not view this course's files.
         '404':
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
           description: The course does not exist.
+  /api/authoring/v2/help_urls/:
+    get:
+      operationId: v2_help_urls_retrieve
+      description: Returns the documentation link of each Studio page, keyed by help
+        token. The links are the same for every caller; they depend only on the deployment's
+        documentation settings.
+      summary: Retrieve the Studio documentation links
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uri
+          description: The documentation link of each Studio page, keyed by help token.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
   /api/authoring/v3/courses/{course_id}/details/:
     get:
       operationId: v3_courses_details_retrieve
@@ -506,16 +1229,75 @@ paths:
         '404':
           description: The requested course does not exist.
   /api/authoring/v3/courses/{course_key}/grading/:
+    get:
+      operationId: v3_courses_grading_retrieve
+      description: Returns the course's grading policy. With view=full the response
+        also lists the graded subsections of each assignment type, the default letter
+        grade names, and the course's credit and proctoring context.
+      summary: Get a course's grading settings
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Key of the course, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - full
+        description: Set to full to add the graded subsections per assignment type,
+          the default letter grade names, and the credit and proctoring context. Omit
+          it for the policy alone.
+      tags:
+      - openedx-platform-sdk
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/authoring_grading.CourseGradingRead.v3'
+          description: The grading policy, with the grading page's context fields
+            added when view=full.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The view parameter has an unknown value.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester cannot view the grading settings of this course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
     patch:
       operationId: v3_courses_grading_partial_update
-      description: Partially update the grading settings for the specified course.
+      description: Changes the fields present in the body and leaves the others as
+        stored. graders replaces every assignment type. A null grace_period or minimum_grade_credit
+        leaves that field unchanged. Unknown fields are ignored. Returns the stored
+        policy.
       summary: Update a course's grading settings
       parameters:
       - in: path
         name: course_key
         schema:
           type: string
-        description: OEP-68 course key (e.g. course-v1:org+course+run).
+        description: Key of the course, for example course-v1:edX+DemoX+Demo_Course.
         required: true
       tags:
       - openedx-platform-sdk
@@ -523,26 +1305,38 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGrading.v0'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGrading.v0'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGrading.v0'
+              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGradingUpdate.v3'
       responses:
         '200':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/authoring_grading.CourseGrading.v0'
-          description: Grading settings updated successfully.
+                $ref: '#/components/schemas/authoring_grading.CourseGrading.v3'
+          description: The grading policy as stored after the update.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The body is not a valid grading policy update.
         '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
           description: The requester is not authenticated.
         '403':
-          description: The requester cannot access the specified course.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester cannot edit the grading settings of this course.
         '404':
-          description: The requested course does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
   /api/authoring/v3/home/:
     get:
       operationId: v3_home_retrieve
@@ -784,6 +1578,7 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
     patch:
       operationId: v0_advanced_settings_partial_update
       description: |-
@@ -860,6 +1655,7 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
   /api/contentstore/v0/file_assets/{course_id}:
     get:
       operationId: v0_file_assets_retrieve
@@ -1034,6 +1830,14 @@ paths:
       description: |-
         Update a course's grading.
 
+        Deprecated: use ``PATCH /api/authoring/v3/courses/{course_key}/grading/``.
+        It takes the same body but answers 400 to some values this endpoint
+        stores: a null ``grade_cutoffs`` or a cutoff that is not a JSON number
+        (null included), a ``minimum_grade_credit`` that is neither a JSON
+        number nor null (``""`` and numeric strings included), and a grader
+        whose ``type`` is not a string or whose ``short_label`` is neither a
+        string nor null. See https://github.com/openedx/openedx-platform/issues/39128.
+
         **Example Request**
 
             POST /api/contentstore/v0/course_grading/{course_id}
@@ -1107,6 +1911,7 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
   /api/contentstore/v0/heartbeat:
     get:
       operationId: v0_heartbeat_retrieve
@@ -1829,6 +2634,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/VideoUpload'
           description: ''
+      deprecated: true
   /api/contentstore/v0/videos/uploads/{course_id}/{edx_video_id}:
     get:
       operationId: v0_videos_uploads_retrieve
@@ -1858,6 +2664,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/VideoUpload'
           description: ''
+      deprecated: true
     delete:
       operationId: v0_videos_uploads_destroy
       description: |-
@@ -1882,6 +2689,7 @@ paths:
       responses:
         '204':
           description: No response body
+      deprecated: true
   /api/contentstore/v0/xblock/{course_id}:
     post:
       operationId: v0_xblock_create
@@ -2189,6 +2997,7 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
   /api/contentstore/v1/container/{usage_key_string}/children:
     get:
       operationId: v1_container_children_retrieve
@@ -2319,6 +3128,8 @@ paths:
           description: ''
         '401':
           description: The requester is not authenticated.
+        '403':
+          description: The requester does not have view access to the course.
         '404':
           description: The requested locator does not exist.
   /api/contentstore/v1/container_handler/{usage_key_string}:
@@ -2577,6 +3388,10 @@ paths:
       description: |-
         Get an object containing course grading settings with model.
 
+        Deprecated: use ``GET /api/authoring/v3/courses/{course_key}/grading/?view=full``,
+        which returns the same fields with the grading policy at the top level.
+        See https://github.com/openedx/openedx-platform/issues/39128.
+
         **Example Request**
 
             GET /api/contentstore/v1/course_grading/{course_id}
@@ -2648,10 +3463,19 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
     post:
       operationId: v1_course_grading_create
       description: |-
         Update a course's grading.
+
+        Deprecated: use ``PATCH /api/authoring/v3/courses/{course_key}/grading/``.
+        It takes the same body but answers 400 to some values this endpoint
+        stores: a null ``grade_cutoffs`` or a cutoff that is not a JSON number
+        (null included), a ``minimum_grade_credit`` that is neither a JSON
+        number nor null (``""`` and numeric strings included), and a grader
+        whose ``type`` is not a string or whose ``short_label`` is neither a
+        string nor null. See https://github.com/openedx/openedx-platform/issues/39128.
 
         **Example Request**
 
@@ -2726,11 +3550,17 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
   /api/contentstore/v1/course_index/{course_id}:
     get:
       operationId: v1_course_index_retrieve
       description: |-
         Get an object containing course index for outline.
+
+        Deprecated: use ``GET /api/authoring/v2/courses/{course_key}/outline/?view=full``,
+        which returns these fields except ``initial_user_clipboard``. The clipboard is read
+        from ``GET /api/content-staging/v1/clipboard/``.
+        See https://github.com/openedx/openedx-platform/issues/39128.
 
         **Example Request**
 
@@ -2806,6 +3636,7 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
   /api/contentstore/v1/course_rerun/{course_id}:
     get:
       operationId: v1_course_rerun_retrieve
@@ -3040,7 +3871,7 @@ paths:
             "use_new_files_uploads_page": true,
             "use_new_video_uploads_page": false,
             "use_new_course_outline_page": true,
-            "use_new_unit_page": false,
+            "use_new_unit_page": true,
             "use_new_course_team_page": true,
             "use_new_certificates_page": true,
             "use_new_textbooks_page": true,
@@ -3209,6 +4040,7 @@ paths:
       responses:
         '200':
           description: No response body
+      deprecated: true
   /api/contentstore/v1/home:
     get:
       operationId: v1_home_retrieve
@@ -3494,6 +4326,7 @@ paths:
           description: The requester cannot access the specified course.
         '404':
           description: The requested course does not exist.
+      deprecated: true
   /api/contentstore/v1/videos/{course_id}:
     get:
       operationId: v1_videos_retrieve
@@ -3597,6 +4430,7 @@ paths:
           description: The requester cannot access the specified course
         '404':
           description: The requested course does not exist
+      deprecated: true
   /api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage:
     get:
       operationId: v1_videos_usage_retrieve
@@ -3695,8 +4529,6 @@ paths:
       description: Create a new xblock under a parent block. The ``parent_locator``
         field on the request body identifies the parent and (implicitly) the course.
       summary: Create an xblock
-      tags:
-      - openedx-platform-sdk
       requestBody:
         content:
           application/json:
@@ -3763,8 +4595,6 @@ paths:
           ``edited_on``, ``published`` …) and keeps only the structural fields (``id``,
           ``display_name``, ``category``, ``children``, ``has_children``, ``studio_url``).
           Omit the parameter to receive the full xblock response.
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -3793,8 +4623,6 @@ paths:
         description: Usage key identifying the xblock (e.g. ``block-v1:edX+DemoX+Demo_Course+type@vertical+block@abcd``).
           Also accepts legacy ``i4x://`` locators.
         required: true
-      tags:
-      - openedx-platform-sdk
       requestBody:
         content:
           application/json:
@@ -3837,8 +4665,6 @@ paths:
         description: Usage key identifying the xblock (e.g. ``block-v1:edX+DemoX+Demo_Course+type@vertical+block@abcd``).
           Also accepts legacy ``i4x://`` locators.
         required: true
-      tags:
-      - openedx-platform-sdk
       requestBody:
         content:
           application/json:
@@ -3880,8 +4706,6 @@ paths:
         description: Usage key identifying the xblock (e.g. ``block-v1:edX+DemoX+Demo_Course+type@vertical+block@abcd``).
           Also accepts legacy ``i4x://`` locators.
         required: true
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           description: The xblock was deleted successfully.
@@ -3908,11 +4732,16 @@ paths:
       operationId: v2_downstreams_summary_retrieve
       description: |-
         Fetches publishable entity links summary for given course key
+
+        `can_view_upstream_library` tells whether the current user can view the source library,
+        which is required to accept or ignore its updates. It is false if the library no longer exists.
+
         Example:
         [
             {
                 "upstream_context_title": "CS problems 3",
                 "upstream_context_key": "lib:OpenedX:CSPROB3",
+                "can_view_upstream_library": true,
                 "ready_to_sync_count": 11,
                 "total_count": 14
                 "last_published_at": "2025-05-02T20:20:44.989042Z"
@@ -3920,6 +4749,7 @@ paths:
             {
                 "upstream_context_title": "CS problems 2",
                 "upstream_context_key": "lib:OpenedX:CSPROB2",
+                "can_view_upstream_library": false,
                 "ready_to_sync_count": 15,
                 "total_count": 24,
                 "last_published_at": "2025-05-03T21:20:44.989042Z"
@@ -4156,43 +4986,111 @@ paths:
                 $ref: '#/components/schemas/NumericalInputValidationRequest'
           description: ''
   /api/contentstore/v3/authoring_grading/{course_key}/:
+    get:
+      operationId: v3_authoring_grading_retrieve
+      description: Returns the course's grading policy. With view=full the response
+        also lists the graded subsections of each assignment type, the default letter
+        grade names, and the course's credit and proctoring context.
+      summary: Get a course's grading settings
+      parameters:
+      - in: path
+        name: course_key
+        schema:
+          type: string
+        description: Key of the course, for example course-v1:edX+DemoX+Demo_Course.
+        required: true
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - full
+        description: Set to full to add the graded subsections per assignment type,
+          the default letter grade names, and the credit and proctoring context. Omit
+          it for the policy alone.
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/authoring_grading.CourseGradingRead.v3'
+          description: The grading policy, with the grading page's context fields
+            added when view=full.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The view parameter has an unknown value.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester is not authenticated.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester cannot view the grading settings of this course.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
+      deprecated: true
     patch:
       operationId: v3_authoring_grading_partial_update
-      description: Partially update the grading settings for the specified course.
+      description: Changes the fields present in the body and leaves the others as
+        stored. graders replaces every assignment type. A null grace_period or minimum_grade_credit
+        leaves that field unchanged. Unknown fields are ignored. Returns the stored
+        policy.
       summary: Update a course's grading settings
       parameters:
       - in: path
         name: course_key
         schema:
           type: string
-        description: OEP-68 course key (e.g. course-v1:org+course+run).
+        description: Key of the course, for example course-v1:edX+DemoX+Demo_Course.
         required: true
-      tags:
-      - openedx-platform-sdk
       requestBody:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGrading.v0'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGrading.v0'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGrading.v0'
+              $ref: '#/components/schemas/Patchedauthoring_grading.CourseGradingUpdate.v3'
       responses:
         '200':
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/authoring_grading.CourseGrading.v0'
-          description: Grading settings updated successfully.
+                $ref: '#/components/schemas/authoring_grading.CourseGrading.v3'
+          description: The grading policy as stored after the update.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The body is not a valid grading policy update.
         '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
           description: The requester is not authenticated.
         '403':
-          description: The requester cannot access the specified course.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The requester cannot edit the grading settings of this course.
         '404':
-          description: The requested course does not exist.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: The course does not exist.
       deprecated: true
   /api/contentstore/v3/course_details/{course_id}/:
     get:
@@ -4226,8 +5124,6 @@ paths:
           syllabus, description, instructor_info, learning_info, banner/video assets,
           license) leaving only identification, schedule, and flags. Omit the parameter
           to receive the full response.
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -4256,8 +5152,6 @@ paths:
           type: string
         description: Course ID
         required: true
-      tags:
-      - openedx-platform-sdk
       requestBody:
         content:
           application/json:
@@ -4309,8 +5203,6 @@ paths:
         schema:
           type: string
         description: Filter by course org
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -4335,8 +5227,6 @@ paths:
         schema:
           type: string
         description: Query param to filter by course org
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -4370,8 +5260,6 @@ paths:
         schema:
           type: string
         description: Query param to filter by course org
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -4432,8 +5320,6 @@ paths:
         schema:
           type: string
         description: Filter by course name, org, or number
-      tags:
-      - openedx-platform-sdk
       responses:
         '200':
           content:
@@ -4509,6 +5395,43 @@ components:
       description: |-
         * `all` - all
         * `single` - single
+    AdvancedSetting.v1:
+      type: object
+      description: One advanced setting of a course, as Studio presents it for editing.
+      properties:
+        value:
+          nullable: true
+          description: Current value of the setting. Its type depends on the setting.
+        display_name:
+          type: string
+          description: Name of the setting as Studio shows it.
+        help:
+          type: string
+          nullable: true
+          description: Text explaining what the setting does, or null when the setting
+            has none.
+        deprecated:
+          type: boolean
+          description: Whether the setting is deprecated.
+        hide_on_enabled_publisher:
+          type: boolean
+          description: Whether Studio hides the setting when the course is managed
+            by a publishing service.
+      required:
+      - deprecated
+      - display_name
+      - help
+      - hide_on_enabled_publisher
+      - value
+    AdvancedSettingUpdate.v1:
+      type: object
+      description: The new value of one advanced setting.
+      properties:
+        value:
+          nullable: true
+          description: New value of the setting. Its type depends on the setting.
+      required:
+      - value
     AdvancedSettingsField:
       type: object
       description: |-
@@ -4597,6 +5520,69 @@ components:
       - name
       - signatories
       - version
+    CertificateSettings:
+      type: object
+      description: The certificate configuration of one course and the context Studio
+        needs to edit it.
+      properties:
+        certificate_activation_handler_url:
+          type: string
+          description: Studio address that activates or deactivates the course's certificates.
+        certificate_web_view_url:
+          type: string
+          nullable: true
+          description: Address of the course's certificate preview in the learning
+            site. Null when the course has no mode that awards a certificate.
+        certificates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfiguredCertificate'
+          nullable: true
+          description: Certificates configured for the course, in stored order.
+        course_modes:
+          type: array
+          items:
+            type: string
+          description: Slugs of the course's enrollment modes that can award a certificate.
+            The audit mode is excluded.
+        has_certificate_modes:
+          type: boolean
+          description: Whether the course has at least one enrollment mode that can
+            award a certificate.
+        is_active:
+          type: boolean
+          description: Whether the course's certificates are active.
+        is_global_staff:
+          type: boolean
+          description: Whether the requester is a global staff member.
+        course_number:
+          type: string
+          description: Number of the course.
+        course_title:
+          type: string
+          description: Display name of the course.
+        course_number_override:
+          type: string
+          nullable: true
+          description: Course number shown in place of the course's own number. Null
+            when none is set.
+        can_manage:
+          type: boolean
+          readOnly: true
+          default: false
+          description: Whether the requester may change the course's certificate configuration.
+      required:
+      - can_manage
+      - certificate_activation_handler_url
+      - certificate_web_view_url
+      - certificates
+      - course_modes
+      - course_number
+      - course_number_override
+      - course_title
+      - has_certificate_modes
+      - is_active
+      - is_global_staff
     CertificateSignatory:
       type: object
       description: Serializer for representing certificate's signatory.
@@ -4631,6 +5617,89 @@ components:
       - display_name
       - url
       - usage_key
+    ConfiguredCertificate:
+      type: object
+      description: |-
+        A certificate configured for the course, with its signatories.
+
+        Courses imported from other sources can hold a certificate missing a field.
+        Such a certificate is returned with ``null`` for the missing value, ``false``
+        for a missing active flag and an empty signatory list, rather than failing
+        the whole response.
+      properties:
+        course_title:
+          type: string
+          description: Course title printed on the certificate. Absent when none is
+            stored.
+        description:
+          type: string
+          nullable: true
+          description: Description of the certificate. Null when the stored certificate
+            has none.
+        editing:
+          type: boolean
+          description: Whether the certificate was left open for editing in Studio.
+            Absent when none is stored.
+        id:
+          type: integer
+          nullable: true
+          description: Identifier of the certificate, unique within its course. Null
+            when the stored certificate has none.
+        is_active:
+          type: boolean
+          default: false
+          description: Whether the certificate is active for the course. False when
+            the stored certificate has no flag.
+        name:
+          type: string
+          nullable: true
+          description: Name of the certificate. Null when the stored certificate has
+            none.
+        signatories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfiguredCertificateSignatory'
+          nullable: true
+          description: People who sign the certificate, in display order. Empty when
+            the stored certificate has none.
+        version:
+          type: integer
+          nullable: true
+          description: Version of the certificate's stored schema. Null when the stored
+            certificate has none.
+    ConfiguredCertificateSignatory:
+      type: object
+      description: |-
+        A person whose name and signature appear on a configured certificate.
+
+        Courses imported from other sources can hold a signatory missing a field.
+        Such a signatory is returned with ``null`` for the missing value rather
+        than failing the whole response.
+      properties:
+        id:
+          type: integer
+          nullable: true
+          description: Identifier of the signatory, unique within its certificate.
+            Null when the stored signatory has none.
+        name:
+          type: string
+          nullable: true
+          description: Full name of the signatory. Null when the stored signatory
+            has none.
+        organization:
+          type: string
+          description: Organization the signatory represents. Absent when none is
+            stored.
+        signature_image_path:
+          type: string
+          nullable: true
+          description: Course asset path of the image of the signatory's signature.
+            Null when the stored signatory has none.
+        title:
+          type: string
+          nullable: true
+          description: Job title of the signatory. Null when the stored signatory
+            has none.
     ContainerChild:
       type: object
       description: Serializer for representing a xblock child of vertical container.
@@ -5164,6 +6233,12 @@ components:
             needs or that allows integration with external systems such as CRM software.
             Enter a dictionary of values in JSON format, such as { "my_custom_setting":
             "value", "other_setting": "value" }'
+    CourseAdvancedSettings.v1:
+      type: object
+      description: A course's advanced settings, keyed by setting name in the order
+        the course declares them.
+      additionalProperties:
+        $ref: '#/components/schemas/AdvancedSetting.v1'
     CourseCertificates:
       type: object
       description: Serializer for representing course's certificates.
@@ -5598,6 +6673,239 @@ components:
       - proctoring_errors
       - reindex_link
       - rerun_notification_id
+    CourseOutline:
+      type: object
+      description: One block of the course outline, with its children down to the
+        requested depth.
+      properties:
+        id:
+          type: string
+          description: Usage key of the block.
+        category:
+          type: string
+          description: 'Block type: course, chapter (section), sequential (subsection),
+            vertical (unit), another container such as split_test, or a component
+            such as problem placed directly in a section or subsection.'
+        display_name:
+          type: string
+          description: Name of the block shown to authors.
+        children_url:
+          type: string
+          format: uri
+          description: Address that returns this block with its children, one level
+            deep. Present instead of children on a container the outline opens whose
+            children lie below the requested depth.
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/CourseOutline'
+          description: Child blocks in course order. Present on a container the outline
+            opens when its children lie within the requested depth, and empty when
+            it has none. Units and components carry neither children nor children_url.
+      required:
+      - category
+      - display_name
+      - id
+    CourseOutlineDeprecatedBlocks:
+      type: object
+      description: Blocks of deprecated types that the course still uses.
+      properties:
+        deprecated_enabled_block_types:
+          type: array
+          items:
+            type: string
+          description: Deprecated block types enabled in the course's advanced settings.
+        blocks:
+          type: array
+          items:
+            type: array
+            items:
+              type: string
+              nullable: true
+          description: 'One pair per block of a deprecated type: the Studio address
+            of the unit holding it, then the block''s name, null when it has none.'
+        advance_settings_url:
+          type: string
+          description: Studio address of the course's advanced settings.
+      required:
+      - advance_settings_url
+      - blocks
+      - deprecated_enabled_block_types
+    CourseOutlineFull:
+      type: object
+      description: The course outline with everything the Studio outline page shows
+        beside it.
+      properties:
+        course_release_date:
+          type: string
+          description: Course start date formatted for display, or "Set Date" when
+            no start date is set.
+        course_structure:
+          type: object
+          additionalProperties: {}
+          description: 'The whole outline down to units, as the Studio outline builder
+            produces it: the course block, whose child_info.children holds its sections,
+            and so on down to units and to components placed directly in a section
+            or subsection. child_info is an object with category, display_name and
+            children on the course, sections and subsections, with children only on
+            other containers, and is absent on units and components. By default each
+            block carries the keys that create_xblock_info in cms/djangoapps/contentstore/xblock_storage_handlers/view_handlers.py
+            produces. Operators may replace that builder through the OVERRIDE_CREATE_XBLOCK_INFO
+            setting, and several keys appear or disappear with configuration, so the
+            exact set of keys on a block is not part of this contract.'
+        deprecated_blocks_info:
+          allOf:
+          - $ref: '#/components/schemas/CourseOutlineDeprecatedBlocks'
+          description: Blocks of deprecated types used in the course.
+        discussions_incontext_feedback_url:
+          type: string
+          description: Address where authors give feedback on in-context discussions.
+            Empty when not configured.
+        discussions_incontext_learnmore_url:
+          type: string
+          description: Address of the in-context discussions documentation. Empty
+            when not configured.
+        discussions_settings:
+          type: object
+          additionalProperties: {}
+          description: The course's discussion settings as stored, plus discussion_configuration_url,
+            the address of the discussion configuration page. A course that was never
+            configured carries enable_in_context, enable_graded_units and unit_level_visibility.
+            A configured course may also carry provider_type, provider, posting_restrictions
+            and an object of settings named after its provider.
+        initial_state:
+          allOf:
+          - $ref: '#/components/schemas/CourseOutlineInitialState'
+          nullable: true
+          description: The block requested with show and the blocks to expand. Null
+            without show or when no outline block has that key.
+        language_code:
+          type: string
+          description: Language the response is written in.
+        lms_link:
+          type: string
+          nullable: true
+          description: Address of the course in the LMS. Null when no LMS address
+            is configured.
+        mfe_proctored_exam_settings_url:
+          type: string
+          description: Address of the course's proctored exam settings. Empty when
+            proctoring is not available.
+        notification_dismiss_url:
+          type: string
+          nullable: true
+          description: Studio address that dismisses the rerun notification. Null
+            when there is none.
+        proctoring_errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/CourseOutlineProctoringError'
+          description: Problems found in the course's stored proctoring settings.
+        reindex_link:
+          type: string
+          nullable: true
+          description: Studio address that reindexes the course for search. Null when
+            search indexing is off or the requester may not reindex the course.
+        rerun_notification_id:
+          type: integer
+          nullable: true
+          description: Identifier of the course rerun status still shown to authors.
+            Null when there is none.
+        advance_settings_url:
+          type: string
+          description: Studio address of the course's advanced settings.
+        is_custom_relative_dates_active:
+          type: boolean
+          description: Whether custom relative due dates are enabled for the course.
+        created_on:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the course was created. Null when the course has no overview
+            record.
+      required:
+      - advance_settings_url
+      - course_release_date
+      - course_structure
+      - created_on
+      - deprecated_blocks_info
+      - discussions_incontext_feedback_url
+      - discussions_incontext_learnmore_url
+      - discussions_settings
+      - initial_state
+      - is_custom_relative_dates_active
+      - language_code
+      - lms_link
+      - mfe_proctored_exam_settings_url
+      - notification_dismiss_url
+      - proctoring_errors
+      - reindex_link
+      - rerun_notification_id
+    CourseOutlineInitialState:
+      type: object
+      description: The outline block to scroll to, and the blocks to show expanded
+        with it.
+      properties:
+        locator_to_show:
+          type: string
+          description: Usage key of the block requested with show.
+        expanded_locators:
+          type: array
+          items:
+            type: string
+          description: Usage keys of that block and every block below it, in outline
+            order.
+      required:
+      - expanded_locators
+      - locator_to_show
+    CourseOutlineProctoringError:
+      type: object
+      description: A problem found in the course's stored proctoring settings.
+      properties:
+        key:
+          type: string
+          description: Name of the advanced setting at fault, such as proctoring_provider.
+        message:
+          type: string
+          description: Description of the problem, for authors.
+        model:
+          allOf:
+          - $ref: '#/components/schemas/CourseOutlineProctoringSetting'
+          description: The setting at fault as stored.
+      required:
+      - key
+      - message
+      - model
+    CourseOutlineProctoringSetting:
+      type: object
+      description: The stored advanced setting a proctoring problem was found in.
+      properties:
+        deprecated:
+          type: boolean
+          description: Whether the setting is deprecated.
+        display_name:
+          type: string
+          description: Name of the setting shown to authors.
+        help:
+          type: string
+          description: Help text shown to authors for the setting.
+        hide_on_enabled_publisher:
+          type: boolean
+          description: Whether the setting is hidden when an external course publisher
+            is enabled.
+        value:
+          type: string
+          description: The setting's stored value.
+      required:
+      - deprecated
+      - display_name
+      - help
+      - hide_on_enabled_publisher
+      - value
+    CourseOutlineRead:
+      oneOf:
+      - $ref: '#/components/schemas/CourseOutline'
+      - $ref: '#/components/schemas/CourseOutlineFull'
     CourseRerun:
       type: object
       description: Serializer for course rerun
@@ -5866,6 +7174,112 @@ components:
             $ref: '#/components/schemas/CourseTextbookItem'
       required:
       - textbooks
+    CourseVideo:
+      type: object
+      description: One video asset attached to a course.
+      properties:
+        edx_video_id:
+          type: string
+          description: Identifier of the video.
+        client_video_id:
+          type: string
+          description: Original file name the video was uploaded under.
+        created:
+          type: string
+          format: date-time
+          nullable: true
+          description: Time the video record was created.
+        duration:
+          type: number
+          format: double
+          nullable: true
+          description: Length of the video in seconds; 0 until the video has been
+            processed.
+        status:
+          type: string
+          description: 'Processing state of the video, in stable English: for example
+            Uploading, In Progress, Ready, Failed, YouTube Duplicate.'
+        error_description:
+          type: string
+          nullable: true
+          description: Details of the processing failure, when the video failed to
+            process.
+        course_video_image_url:
+          type: string
+          nullable: true
+          description: Thumbnail image URL for this video in this course, or null
+            when none is set.
+        download_link:
+          type: string
+          description: URL of the desktop MP4 encoding, or an empty string when it
+            is not ready.
+        file_size:
+          type: integer
+          description: Size of the desktop MP4 encoding in bytes; 0 when it is not
+            ready.
+        transcripts:
+          type: array
+          items:
+            type: string
+          description: Language codes the video has transcripts for.
+        transcription_status:
+          type: string
+          description: Transcription state for courses on the current video workflow,
+            in stable English; empty for courses still using a course video upload
+            token.
+        transcript_urls:
+          type: object
+          additionalProperties:
+            type: string
+          description: Transcript download URL keyed by language code.
+      required:
+      - client_video_id
+      - course_video_image_url
+      - created
+      - download_link
+      - duration
+      - edx_video_id
+      - error_description
+      - file_size
+      - status
+      - transcript_urls
+      - transcription_status
+      - transcripts
+    CourseVideoMinimal:
+      type: object
+      description: One video asset, reduced to the fields that identify it.
+      properties:
+        edx_video_id:
+          type: string
+          description: Identifier of the video.
+        client_video_id:
+          type: string
+          description: Original file name the video was uploaded under.
+        created:
+          type: string
+          format: date-time
+          nullable: true
+          description: Time the video record was created.
+        duration:
+          type: number
+          format: double
+          nullable: true
+          description: Length of the video in seconds; 0 until the video has been
+            processed.
+        status:
+          type: string
+          description: 'Processing state of the video, in stable English: for example
+            Uploading, In Progress, Ready, Failed, YouTube Duplicate.'
+      required:
+      - client_video_id
+      - created
+      - duration
+      - edx_video_id
+      - status
+    CourseVideoRepresentation:
+      oneOf:
+      - $ref: '#/components/schemas/CourseVideo'
+      - $ref: '#/components/schemas/CourseVideoMinimal'
     CourseVideoSettings:
       type: object
       description: The course's video upload and transcript settings.
@@ -6278,40 +7692,83 @@ components:
     PaginatedCourseTextbookList:
       type: object
       required:
+      - next
+      - previous
       - count
       - num_pages
       - current_page
       - start
-      - next
-      - previous
       - results
       properties:
-        count:
-          type: integer
-          description: Total number of items.
-        num_pages:
-          type: integer
-          description: Total number of pages.
-        current_page:
-          type: integer
-          description: Number of this page, starting at 1.
-        start:
-          type: integer
-          description: Zero-based index of the first item on this page.
         next:
           type: string
-          format: uri
           nullable: true
-          description: Address of the next page, or null on the last page.
+          format: uri
+          example: http://api.example.org/accounts/?page=4
         previous:
           type: string
-          format: uri
           nullable: true
-          description: Address of the previous page, or null on the first page.
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
         results:
           type: array
           items:
             $ref: '#/components/schemas/CourseTextbook'
+    PaginatedCourseVideoRepresentationList:
+      type: object
+      required:
+      - next
+      - previous
+      - count
+      - num_pages
+      - current_page
+      - start
+      - results
+      properties:
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        count:
+          type: integer
+          example: 123
+        num_pages:
+          type: integer
+          description: Number of pages the results are divided into.
+          example: 13
+        current_page:
+          type: integer
+          description: Number of the page returned, starting at 1.
+          example: 4
+        start:
+          type: integer
+          description: Zero-based index of the first result on this page.
+          example: 30
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/CourseVideoRepresentation'
     PaginatedV4HomeCoursesResponse:
       type: object
       properties:
@@ -6711,6 +8168,15 @@ components:
             needs or that allows integration with external systems such as CRM software.
             Enter a dictionary of values in JSON format, such as { "my_custom_setting":
             "value", "other_setting": "value" }'
+    PatchedCourseAdvancedSettingsUpdate.v1:
+      type: object
+      description: |-
+        New values for some of a course's advanced settings, keyed by setting name.
+
+        Settings that authors do not edit are ignored, whatever their entry holds;
+        settings the course does not have are ignored once their entry is valid.
+      additionalProperties:
+        $ref: '#/components/schemas/AdvancedSettingUpdate.v1'
     PatchedXblock:
       type: object
       description: |-
@@ -6875,32 +8341,38 @@ components:
         hide_from_toc:
           type: boolean
           nullable: true
-    Patchedauthoring_grading.CourseGrading.v0:
+    Patchedauthoring_grading.CourseGradingUpdate.v3:
       type: object
-      description: Serializer for course grading model data
+      description: |-
+        A change to a course's grading policy.
+
+        Every field is optional, and a field left out keeps its stored value.
       properties:
         graders:
           type: array
           items:
-            $ref: '#/components/schemas/authoring_grading.Graders.v0'
-          nullable: true
+            $ref: '#/components/schemas/authoring_grading.GraderUpdate.v3'
+          description: Replaces every assignment type, in the order given.
         grade_cutoffs:
           type: object
           additionalProperties:
             type: number
             format: double
-          description: Mapping of letter grade to minimum score (0.0–1.0). Required
-            by CourseGradingModel.update_from_json — must be included in every PATCH.
+          description: Lowest score, from 0 to 1, that earns each letter grade, keyed
+            by the grade's name.
+          minProperties: 1
         grace_period:
           allOf:
-          - $ref: '#/components/schemas/authoring_grading.GracePeriod.v0'
+          - $ref: '#/components/schemas/authoring_grading.GracePeriodUpdate.v3'
           nullable: true
-          description: Grace period duration. Pass null to clear the grace period.
+          description: Grace period after each due date. Null leaves the stored grace
+            period unchanged; a grace period cannot be removed here.
         minimum_grade_credit:
           type: number
           format: double
           nullable: true
-          description: Minimum passing score for credit eligibility (0.0–1.0).
+          description: Lowest course score, from 0 to 1, that earns course credit.
+            Null leaves it unchanged.
     ProctoringErrorList:
       type: object
       description: Serializer for proctoring error list.
@@ -7552,6 +9024,74 @@ components:
             $ref: '#/components/schemas/FileSpec'
       required:
       - files
+    VideoUploadContentTypeEnum:
+      enum:
+      - video/mp4
+      - video/quicktime
+      type: string
+      description: |-
+        * `video/mp4` - video/mp4
+        * `video/quicktime` - video/quicktime
+    VideoUploadFile:
+      type: object
+      description: 'One requested upload slot: the file the caller intends to PUT.'
+      properties:
+        file_name:
+          type: string
+          description: Name of the video file being uploaded. ASCII characters only.
+        content_type:
+          allOf:
+          - $ref: '#/components/schemas/VideoUploadContentTypeEnum'
+          description: |-
+            MIME type of the video file. Only these types can be stored.
+
+            * `video/mp4` - video/mp4
+            * `video/quicktime` - video/quicktime
+      required:
+      - content_type
+      - file_name
+    VideoUploadLink:
+      type: object
+      description: One created upload slot.
+      properties:
+        file_name:
+          type: string
+          description: Name of the video file, echoed from the request.
+        upload_url:
+          type: string
+          description: Short-lived pre-signed URL to PUT the video file to. Expires
+            after 24 hours.
+        edx_video_id:
+          type: string
+          description: Identifier assigned to the video. Use it to address the video
+            afterwards.
+      required:
+      - edx_video_id
+      - file_name
+      - upload_url
+    VideoUploadRequest:
+      type: object
+      description: Request body for creating upload slots.
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/VideoUploadFile'
+          description: Files to create upload slots for. One slot is returned per
+            entry, in order.
+      required:
+      - files
+    VideoUploadResponse:
+      type: object
+      description: Response body for creating upload slots.
+      properties:
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/VideoUploadLink'
+          description: Created upload slots, one per requested file, in request order.
+      required:
+      - files
     VideoUsage:
       type: object
       description: Serializer for video usage
@@ -7904,6 +9444,111 @@ components:
           description: Minimum passing score for credit eligibility (0.0–1.0).
       required:
       - graders
+    authoring_grading.CourseGrading.v3:
+      type: object
+      description: The grading policy of a course.
+      properties:
+        graders:
+          type: array
+          items:
+            $ref: '#/components/schemas/authoring_grading.Grader.v3'
+          description: The assignment types, in stored order.
+        grade_cutoffs:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+            nullable: true
+          nullable: true
+          description: Lowest score, from 0 to 1, that earns each letter grade, keyed
+            by the grade's name. The cutoffs, or a single cutoff, are null when the
+            policy was stored that way.
+        grace_period:
+          allOf:
+          - $ref: '#/components/schemas/authoring_grading.GracePeriod.v3'
+          nullable: true
+          description: Grace period after each due date, or null when the course has
+            none.
+        minimum_grade_credit:
+          type: number
+          format: double
+          nullable: true
+          description: Lowest course score, from 0 to 1, that earns course credit,
+            or null when none is set.
+      required:
+      - grace_period
+      - grade_cutoffs
+      - graders
+      - minimum_grade_credit
+    authoring_grading.CourseGradingRead.v3:
+      type: object
+      description: |-
+        The grading policy of a course as a read returns it.
+
+        With ``view=full`` the read adds the context the Studio grading page shows
+        beside the policy. Those fields are optional: a value that lacks them is
+        serialized without them, so one serializer covers both representations.
+      properties:
+        graders:
+          type: array
+          items:
+            $ref: '#/components/schemas/authoring_grading.Grader.v3'
+          description: The assignment types, in stored order.
+        grade_cutoffs:
+          type: object
+          additionalProperties:
+            type: number
+            format: double
+            nullable: true
+          nullable: true
+          description: Lowest score, from 0 to 1, that earns each letter grade, keyed
+            by the grade's name. The cutoffs, or a single cutoff, are null when the
+            policy was stored that way.
+        grace_period:
+          allOf:
+          - $ref: '#/components/schemas/authoring_grading.GracePeriod.v3'
+          nullable: true
+          description: Grace period after each due date, or null when the course has
+            none.
+        minimum_grade_credit:
+          type: number
+          format: double
+          nullable: true
+          description: Lowest course score, from 0 to 1, that earns course credit,
+            or null when none is set.
+        course_assignment_lists:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          description: For each assignment type in use, its graded subsections as
+            '<section> - <subsection>'. Present only with view=full.
+        default_grade_designations:
+          type: array
+          items:
+            type: string
+          description: Letter grade names offered for new grade cutoffs. Present only
+            with view=full.
+        is_credit_course:
+          type: boolean
+          description: Whether the course offers course credit. Present only with
+            view=full.
+        show_credit_eligibility:
+          type: boolean
+          description: 'Whether the minimum grade for credit applies: true for a credit
+            course when credit eligibility is enabled on the platform. Present only
+            with view=full.'
+        mfe_proctored_exam_settings_url:
+          type: string
+          description: Path of the course's proctored exam settings page in the authoring
+            app, or an empty string when that page is not available. Present only
+            with view=full.
+      required:
+      - grace_period
+      - grade_cutoffs
+      - graders
+      - minimum_grade_credit
     authoring_grading.GracePeriod.v0:
       type: object
       description: Serializer for grace period (hours / minutes / seconds).
@@ -7917,6 +9562,102 @@ components:
         seconds:
           type: integer
           default: 0
+    authoring_grading.GracePeriod.v3:
+      type: object
+      description: How long after a due date a submission is still accepted.
+      properties:
+        hours:
+          type: integer
+          description: Whole hours, with whole days counted as 24 hours.
+        minutes:
+          type: integer
+          description: Minutes beyond the whole hours.
+        seconds:
+          type: integer
+          description: Seconds beyond the whole minutes.
+      required:
+      - hours
+      - minutes
+      - seconds
+    authoring_grading.GracePeriodUpdate.v3:
+      type: object
+      description: A grace period in an update. A unit left out counts as 0.
+      properties:
+        hours:
+          type: integer
+          default: 0
+          description: Whole hours.
+        minutes:
+          type: integer
+          default: 0
+          description: Minutes beyond the whole hours.
+        seconds:
+          type: integer
+          default: 0
+          description: Seconds beyond the whole minutes.
+    authoring_grading.Grader.v3:
+      type: object
+      description: One assignment type of a course's grading policy.
+      properties:
+        type:
+          type: string
+          nullable: true
+          description: Name of the assignment type, for example Homework, or null
+            when the policy stores none.
+        min_count:
+          type: integer
+          description: Number of assignments of this type the course expects.
+        drop_count:
+          type: integer
+          description: Number of lowest-scoring assignments of this type left out
+            of the grade.
+        short_label:
+          type: string
+          nullable: true
+          description: Abbreviation shown with the assignment type, for example HW.
+        weight:
+          type: integer
+          description: Share of the course grade, in percent. The stored fraction
+            is multiplied by 100 and truncated to a whole number.
+        id:
+          type: integer
+          description: Position of the assignment type in the policy, starting at
+            0.
+      required:
+      - drop_count
+      - id
+      - min_count
+      - short_label
+      - type
+      - weight
+    authoring_grading.GraderUpdate.v3:
+      type: object
+      description: One assignment type in a grading policy update.
+      properties:
+        type:
+          type: string
+          description: Name of the assignment type, for example Homework.
+        min_count:
+          type: integer
+          description: Number of assignments of this type the course expects. Defaults
+            to 0.
+        drop_count:
+          type: integer
+          description: Number of lowest-scoring assignments of this type left out
+            of the grade. Defaults to 0.
+        short_label:
+          type: string
+          nullable: true
+          description: Abbreviation shown with the assignment type, for example HW.
+        weight:
+          type: integer
+          description: Share of the course grade, in percent. Defaults to 0.
+        id:
+          type: integer
+          description: 'Ignored: a grader''s position in the list is its id. Accepted
+            so that graders read from this endpoint can be sent back unchanged.'
+      required:
+      - type
     authoring_grading.Graders.v0:
       type: object
       description: Serializer for graders
