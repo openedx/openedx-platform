@@ -2,26 +2,20 @@
 
 import json
 
-from django.test import TestCase, override_settings
+from django.test import TestCase
 from opaque_keys.edx.keys import CourseKey
 from xblock.field_data import DictFieldData
 from xblock.fields import ScopeIds
+from xblock_poll_question import PollBlock
 
 from openedx.core.lib.safe_lxml import etree
-from xmodule import poll_block
 
 from . import get_test_system
 from .test_import import DummyModuleStoreRuntime
 
 
-class _PollBlockTestBase(TestCase):
+class PollBlockTest(TestCase):
     """Logic tests for Poll Xmodule."""
-    __test__ = False
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.poll_block_class = poll_block.reset_class()
 
     raw_field_data = {
         'poll_answers': {'Yes': 1, 'Dont_know': 0, 'No': 0},
@@ -36,7 +30,7 @@ class _PollBlockTestBase(TestCase):
         usage_key = course_key.make_usage_key('poll_question', 'test_loc')
         # ScopeIds has 4 fields: user_id, block_type, def_id, usage_id
         self.scope_ids = ScopeIds(1, 'poll_question', usage_key, usage_key)
-        self.xblock = self.poll_block_class(
+        self.xblock = PollBlock(
             self.system, DictFieldData(self.raw_field_data), self.scope_ids
         )
 
@@ -77,7 +71,7 @@ class _PollBlockTestBase(TestCase):
         '''
         node = etree.fromstring(sample_poll_xml)
 
-        output = self.poll_block_class.parse_xml(node, module_system, self.scope_ids)
+        output = PollBlock.parse_xml(node, module_system, self.scope_ids)
         # Update the answer with invalid character.
         invalid_characters_poll_answer = output.answers[0]
         # Invalid less-than character.
@@ -90,13 +84,3 @@ class _PollBlockTestBase(TestCase):
         child_texts = xml.xpath('//text()')
         # Last index of child_texts contains text of answer tag.
         assert child_texts[(- 1)] == '< 18'
-
-
-@override_settings(USE_EXTRACTED_POLL_QUESTION_BLOCK=True)
-class PollBlockTestExtracted(_PollBlockTestBase):
-    __test__ = True
-
-
-@override_settings(USE_EXTRACTED_POLL_QUESTION_BLOCK=False)
-class PollBlockTestBuiltIn(_PollBlockTestBase):
-    __test__ = True
