@@ -141,7 +141,7 @@ class TestGetExtendedProfileForm(TestCase):
         form, errors = get_extended_profile_form(extended_profile_fields_data, self.user)
 
         assert form is None
-        assert errors == {}
+        assert not errors
 
     @patch("openedx.core.djangoapps.user_api.accounts.forms.get_extended_profile_model")
     def test_get_extended_profile_form_model_has_no_objects(self, mock_get_model: Mock):
