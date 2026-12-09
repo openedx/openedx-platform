@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import threading
 import time
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -1725,3 +1726,73 @@ class TestDocumentWriteWaitTimeout(TestCase):
         assert mock_wait.call_count == 3
         for wait_call in mock_wait.call_args_list:
             assert wait_call.kwargs == {"timeout": None}
+
+
+@skip_unless_cms
+@override_settings(MEILISEARCH_ENABLED=True)
+class TestMeilisearchClientThreads(TestCase):
+    """
+    Tests for ``_get_meilisearch_client`` when two threads build a client at once.
+    """
+    # pylint: disable=protected-access
+
+    def setUp(self) -> None:
+        super().setUp()
+        api.clear_meilisearch_client()
+        self.addCleanup(api.clear_meilisearch_client)
+
+    def test_failed_check_on_another_thread_does_not_return_none(self) -> None:
+        """
+        Thread A's check succeeds while thread B's fails: A must still return a client.
+        """
+        both_built = threading.Barrier(2, timeout=5)
+        a_checking, b_failed = threading.Event(), threading.Event()
+        clients = {}
+
+        def make_client(*args, **kwargs):
+            client = MagicMock()
+            name = threading.current_thread().name
+            clients[name] = client
+            if name == "A":
+                def health():
+                    a_checking.set()
+                    assert b_failed.wait(5)
+            else:
+                def health():
+                    assert a_checking.wait(5)
+                    raise MeilisearchError("down")
+            client.health.side_effect = health
+            both_built.wait()
+            return client
+
+        results = {}
+
+        def get_client():
+            try:
+                results[threading.current_thread().name] = api._get_meilisearch_client()
+            except ConnectionError as err:
+                results[threading.current_thread().name] = err
+            finally:
+                if threading.current_thread().name == "B":
+                    b_failed.set()
+
+        with patch.object(api, "MeilisearchClient", side_effect=make_client):
+            threads = [threading.Thread(target=get_client, name=name) for name in ("A", "B")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+
+        assert isinstance(results["B"], ConnectionError)
+        assert results["A"] is clients["A"]
+        assert api._MEILI_CLIENT is clients["A"]
+
+    def test_failed_check_keeps_no_client(self) -> None:
+        """
+        On one thread, a failed check raises and leaves no client behind, as before.
+        """
+        with patch.object(api, "MeilisearchClient") as mock_client:
+            mock_client.return_value.health.side_effect = MeilisearchError("down")
+            with pytest.raises(ConnectionError):
+                api._get_meilisearch_client()
+        assert api._MEILI_CLIENT is None
