@@ -142,6 +142,7 @@ jobs:
           uv run python manage.py cms spectacular --file docs/cms-openapi.yaml
 
       - name: Open pull request if schemas changed
+        id: cpr
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
         with:
           # The default GITHUB_TOKEN is scoped to this repository and cannot
@@ -179,6 +180,27 @@ jobs:
             operations it generates a client for.
 
             **Do not edit these files by hand** — they will be overwritten on the next run.
+
+            This PR is approved by the workflow and merges itself once the
+            required checks pass.
           add-paths: |
             docs/lms-openapi.yaml
             docs/cms-openapi.yaml
+
+      # The PR is kept for tracking, but nobody needs to review it: it only holds
+      # generated schemas. github-actions approves it, as edx-requirements-bot
+      # opened it and cannot approve its own PR. Auto-merge is turned on with the
+      # bot's token because a merge made with GITHUB_TOKEN would not start the
+      # push workflows on master. Forks open the PR with GITHUB_TOKEN, which then
+      # cannot approve it either, so both steps run only here.
+      - name: Approve the schema PR
+        if: github.repository == 'openedx/openedx-platform' && steps.cpr.outputs.pull-request-operation == 'created'
+        run: gh pr review --approve "${{ steps.cpr.outputs.pull-request-number }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Merge the schema PR once the required checks pass
+        if: github.repository == 'openedx/openedx-platform' && steps.cpr.outputs.pull-request-operation == 'created'
+        run: gh pr merge --squash --auto "${{ steps.cpr.outputs.pull-request-number }}"
+        env:
+          GH_TOKEN: ${{ secrets.REQUIREMENTS_BOT_GITHUB_TOKEN }}
