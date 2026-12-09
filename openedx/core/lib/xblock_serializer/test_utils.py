@@ -3,10 +3,15 @@ Test the OLX serialization utils
 """
 from __future__ import annotations
 
+import threading
 import unittest
+from types import SimpleNamespace
 
 import ddt
+import pytest
 from opaque_keys.edx.keys import CourseKey
+
+from xmodule.xml_block import XmlMixin
 
 from . import utils
 
@@ -123,3 +128,43 @@ class TestUtils(unittest.TestCase):
             "mario.png"
         ]
         assert utils._extract_static_assets(html_file_content) == expected  # pylint: disable=protected-access
+
+    def test_override_export_fs_is_per_thread(self):
+        """
+        Overlapping override_export_fs() calls only affect their own thread.
+        """
+        entered = [threading.Event(), threading.Event()]
+        release = threading.Event()
+        inside = []
+
+        def serialize(i):
+            with utils.override_export_fs(SimpleNamespace(runtime=SimpleNamespace(export_fs=None))):
+                entered[i].set()
+                inside.append(XmlMixin().export_to_file())
+                release.wait(5)
+
+        threads = [threading.Thread(target=serialize, args=(i,)) for i in range(2)]
+        try:
+            for i, thread in enumerate(threads):
+                thread.start()
+                assert entered[i].wait(5)
+            assert XmlMixin().export_to_file()
+        finally:
+            release.set()
+            for thread in threads:
+                thread.join(5)
+        assert inside == [False, False]
+        assert XmlMixin().export_to_file()
+
+    def test_override_export_fs_restores_on_error(self):
+        """
+        An exception inside override_export_fs() restores export_fs and export_to_file().
+        """
+        block = XmlMixin()
+        original = block.export_to_file
+        block.runtime = SimpleNamespace(export_fs="original")
+        with pytest.raises(RuntimeError, match="boom"), utils.override_export_fs(block):
+            raise RuntimeError("boom")
+        assert block.runtime.export_fs == "original"
+        assert block.export_to_file == original
+        assert XmlMixin().export_to_file()
