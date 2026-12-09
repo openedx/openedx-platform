@@ -323,13 +323,14 @@ OAUTH_ENFORCE_CLIENT_SECURE = True
 OAUTH_EXPIRE_DELTA = datetime.timedelta(days=OAUTH_EXPIRE_CONFIDENTIAL_CLIENT_DAYS)  # noqa: F405
 OAUTH_EXPIRE_DELTA_PUBLIC = datetime.timedelta(days=OAUTH_EXPIRE_PUBLIC_CLIENT_DAYS)  # noqa: F405
 
-if (
+if SEARCH_ENGINE is None and (  # noqa: F405
    ENABLE_COURSEWARE_SEARCH or  # noqa: F405
    ENABLE_DASHBOARD_SEARCH or  # noqa: F405
    ENABLE_COURSE_DISCOVERY or  # noqa: F405
    ENABLE_TEAMS  # noqa: F405
    ):
-    # Use ElasticSearch as the search engine herein
+    # Default to ElasticSearch, but keep any SEARCH_ENGINE set in LMS_CFG
+    # (e.g. Typesense or Meilisearch).
     SEARCH_ENGINE = "search.elastic.ElasticSearchEngine"
 
 # TODO: Once we have successfully upgraded to ES7, switch this back to ELASTIC_SEARCH_CONFIG.
