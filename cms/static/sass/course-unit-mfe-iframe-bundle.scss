@@ -626,11 +626,14 @@ body,
       }
     }
 
+    // leave room for action buttons on the tabs container so the steps panel keeps bottom: 0
+    #openassessment-editor .openassessment_editor_content_and_tabs {
+      height: calc(100% - 70px);
+    }
+
     #openassessment-editor .oa_editor_content_wrapper {
-      // make room for action buttons
-      bottom: 70px;
-      // make room for tabs above after shifting everything up due to action buttons
-      height: calc(100% - 112px);
+      bottom: 0;
+      height: calc(100% - 42px);
     }
 
     #openassessment-editor #openassessment_editor_header {
