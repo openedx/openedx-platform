@@ -10,6 +10,7 @@ from django.conf import settings
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
+from oauth2_provider.models import Application
 
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import ApplicationFactory
 from openedx.core.djangolib.testing.utils import skip_unless_lms
@@ -30,7 +31,11 @@ class LogoutTests(TestCase):
 
     def _create_oauth_client(self):
         """ Creates a trusted OAuth client. """
-        return ApplicationFactory(redirect_uris='https://www.example.com/logout/', skip_authorization=True)
+        return ApplicationFactory(
+            redirect_uris='https://www.example.com/logout/',
+            skip_authorization=True,
+            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+        )
 
     def _assert_session_logged_out(self, oauth_client, **logout_headers):
         """ Authenticates a user via OAuth 2.0, logs out, and verifies the session is logged out. """
