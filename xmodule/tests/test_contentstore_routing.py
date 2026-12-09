@@ -123,11 +123,6 @@ class TestRoutingContentStore(SimpleTestCase):
         else:
             assert result is backend_method.return_value
 
-    def test_delete_by_legacy_id(self):
-        """Deleting by a MongoContentStore internal ID (not an AssetKey) goes to the legacy store."""
-        self.router.delete("some-mongo-id")
-        self.legacy.delete.assert_called_once_with("some-mongo-id")
-
     def test_global_methods(self):
         self.legacy.remove_redundant_content_for_courses.return_value = 3
         assert self.router.remove_redundant_content_for_courses() == 3

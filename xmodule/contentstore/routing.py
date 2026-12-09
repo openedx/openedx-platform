@@ -83,12 +83,8 @@ class RoutingContentStore(ContentStore):
             location, throw_on_not_found=throw_on_not_found, as_stream=as_stream
         )
 
-    def delete(self, location: AssetKey | Any) -> None:
-        if not isinstance(location, AssetKey):
-            # MongoContentStore also accepts its own internal IDs.
-            self._legacy_store.delete(location)
-        else:
-            self._store_for_asset(location).delete(location)
+    def delete(self, location: AssetKey) -> None:
+        self._store_for_asset(location).delete(location)
 
     def get_attrs(self, location: AssetKey) -> dict[str, Any]:
         return self._store_for_asset(location).get_attrs(location)
