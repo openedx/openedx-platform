@@ -4,7 +4,7 @@ import re
 
 from drf_spectacular.openapi import AutoSchema
 
-# Legacy operations superseded by a conforming address under /api/authoring/.
+# Legacy operations superseded by a conforming address, under /api/authoring/ or another standardized API.
 # A route whose regex makes its final character optional is listed in the
 # truncated spelling as well as the full one: both addresses resolve, and
 # which one the generator emits depends on how it renders that regex.
@@ -22,6 +22,12 @@ SUPERSEDED_PATHS = (
     "/api/contentstore/v1/videos/{course_id}",  # → /api/authoring/v2/courses/{course_key}/video_settings/
     # → /api/authoring/v1/courses/{course_key}/advanced_settings/
     "/api/contentstore/v0/advanced_settings/{course_id}",
+    # → /api/authoring/v1/custom_pages/?course_key={course_key}
+    "/api/contentstore/v0/tabs/{course_id}",
+    # → /api/authoring/v1/courses/{course_key}/custom_page_order/
+    "/api/contentstore/v0/tabs/{course_id}/reorder",
+    # → PATCH /api/course_apps/v1/apps/{course_id} (the course apps API)
+    "/api/contentstore/v0/tabs/{course_id}/settings",
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for
