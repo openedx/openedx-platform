@@ -86,7 +86,6 @@ dependencies = [
     "lti-consumer-xblock>=11.0.0",
     "mako", # Primary template language used for server-side page rendering
     "Markdown", # Convert text markup to HTML; used in capa problems, forums, and course wikis
-    "meilisearch", # Library to access Meilisearch search engine (will replace ElasticSearch)
     "mongoengine", # Object-document mapper for MongoDB, used in the LMS dashboard
     "mysqlclient", # Driver for the default production relational database
     "nh3", # Python bindings to the ammonia (whitelist-based HTML sanitizing library); used for capa and LTI
@@ -255,6 +254,9 @@ ci = [
 [tool.uv.sources]
 # openedx-search is not on PyPI yet (https://github.com/openedx/openedx-search/issues/17). This pins
 # the head of https://github.com/openedx/openedx-search/pull/39, which carries both engine adapters.
+# Studio search also needs CredentialScope(unrestricted=True) from
+# https://github.com/openedx/openedx-search/pull/44, which is not in this rev yet; move the pin to a
+# commit carrying both before merging.
 openedx-search = { git = "https://github.com/mitodl/openedx-search", rev = "c5e070465030a25c2fd40f2c43da57b323a60899" }
 
 [tool.uv]

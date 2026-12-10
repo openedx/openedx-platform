@@ -873,9 +873,7 @@ mccabe==0.7.0
 mdurl==0.1.2
     # via markdown-it-py
 meilisearch==0.43.0
-    # via
-    #   edx-search
-    #   openedx-platform
+    # via edx-search
 mistune==3.4.0
     # via sphinx-mdinclude
 mock==5.2.0

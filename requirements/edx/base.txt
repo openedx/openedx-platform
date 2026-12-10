@@ -775,9 +775,7 @@ markupsafe==3.0.4
 maxminddb==3.3.0
     # via geoip2
 meilisearch==0.43.0
-    # via
-    #   edx-search
-    #   openedx-platform
+    # via edx-search
 mongoengine==0.29.3
     # via openedx-platform
 monotonic==1.6
