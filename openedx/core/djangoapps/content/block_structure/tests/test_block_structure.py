@@ -4,20 +4,23 @@ Tests for block_structure.py
 
 
 import itertools
+from base64 import b64decode
 
 # pylint: disable=protected-access
 from collections import namedtuple
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest import TestCase
 
 import ddt
+from dateutil.tz import tzlocal
 
 from openedx.core.lib.graph_traversals import traverse_post_order
 
-from ..block_structure import BlockStructure, BlockStructureModulestoreData
+from ..block_structure import BlockData, BlockStructure, BlockStructureModulestoreData, TransformerDataMap
 from ..exceptions import TransformerException
-from .helpers import ChildrenMapTestMixin, MockTransformer, MockXBlock
+from ..store import BlockStructureStore
+from .helpers import ChildrenMapTestMixin, MockCache, MockTransformer, MockXBlock
 
 
 @ddt.ddt
@@ -293,3 +296,142 @@ class TestBlockStructureData(TestCase, ChildrenMapTestMixin):
         _set_value(new_copy, 'edit2')
         assert _get_value(block_structure) == 'edit1'
         assert _get_value(new_copy) == 'edit2'
+
+
+@ddt.ddt
+class TestBlockStructureFieldData(TestCase):
+    """
+    Tests for reading collected xBlock fields and transformer data, including
+    after the data is pickled the way BlockStructureStore does it.
+    """
+    START = datetime(2020, 1, 1, 12, 30, tzinfo=UTC)
+    DUE = datetime(2020, 2, 1, 23, 59, tzinfo=UTC)
+    CHILDREN = {'course': ['chapter'], 'chapter': ['problem'], 'problem': []}
+    XBLOCK_FIELDS = {
+        'course': {'display_name': 'Course', 'start': START, 'self_paced': False},
+        'chapter': {'display_name': 'Chapter', 'start': START, 'days_early_for_beta': None, 'format': ''},
+        # usage_key is also the name of a BlockData property.
+        'problem': {'display_name': 'Problem', 'due': DUE, 'weight': 2.5, 'graded': True, 'usage_key': 'other'},
+    }
+    FIELD_NAMES = [
+        'display_name', 'start', 'due', 'self_paced', 'days_early_for_beta', 'format', 'weight', 'graded', 'usage_key',
+    ]
+
+    # What BlockStructureStore._serialize() returned for build_block_structure()
+    # (a zlib-compressed pickle) before FieldData had a __setstate__ and
+    # before get_xblock_field() read the collected fields directly. Structures
+    # that earlier versions put in the cache must still load.
+    PICKLED_BY_EARLIER_VERSION = b64decode(
+        'eJxtUl2L00AUbbrdptkttCioCPogCF3Q+rrsCooVfCgrsvi6DJPMbSZumoT5UCsI+qCrMKCw13/oD/HOpLK1mDCQO3Pm3HPPyafe'
+        'r3s7nfB8xInrZ7VVGtA9qRuoQLyfZrWCqXjDq7zmTaOprgxUZpqWdXbOtFE2M5YgWzW6EXvmt06h5KaoK42XePAZfZO44YooNJ6h'
+        'G2SyKAWVvogzyRsDCrlN5b7stXgZn6GMuEw8olF1WsIyIMb/IPYDwqZWdt2114pXelGrJajn3PAT3rTt3eiENG2cIqFHW+i/Sl1/'
+        'UUApdBA9YG9BaRoE55EbaDCmqHJ/5GKoOGkS+E1bnWqvJyLWJIy/yTeRdzzTUBS6KfmKVXxJPvVna8v3NJQL1vCMqL67XW24MmSQ'
+        '4AZM4ZFXn5c424t/R9Hwrg8O5UM38Psf6sqfUZn4UkAZms87/r3AU/xC6yst6wYkLuRC1rqxuTKACa9Y3iDFIYT7G9LlgYtn64jc'
+        'dcFXmgFX5YrRVZYC3XspH8gj8o2oOInvoJXHRPI48Mlb8nZg82QuyVVtG1aQvz9wMo/m3Z+a7Au5bjd9tU7dJVbzHNg5rNDt1kZ6'
+        'ITvCAspH3pFudPO4deTQj+n6ueLCJ+P676DIpcEXT3vt3+6Fjf8rbEgu5CBYG4A8alXZC5z+AX3bM6Q='
+    )
+
+    @classmethod
+    def build_block_structure(cls):
+        """
+        Returns a collected block structure with xBlock fields and transformer
+        data of several types.
+        """
+        block_structure = BlockStructureModulestoreData(root_block_usage_key='course')
+        for block_key, children in cls.CHILDREN.items():
+            block_structure._add_xblock(block_key, MockXBlock(block_key, cls.XBLOCK_FIELDS[block_key]))
+            for child_key in children:
+                block_structure._add_relation(block_key, child_key)
+        block_structure.request_xblock_fields(*cls.FIELD_NAMES)
+        block_structure._collect_requested_xblock_fields()
+
+        transformer = MockTransformer()
+        block_structure._add_transformer(transformer)
+        block_structure.set_transformer_data(transformer, 'settings', {'enabled': True})
+        block_structure.set_transformer_block_field('chapter', transformer, 'group_ids', {1, 2})
+        block_structure.set_transformer_block_field('problem', transformer, 'merged_start', cls.START)
+        return block_structure
+
+    def assert_same_data(self, expected, actual):
+        """
+        Asserts that the two block structures have the same blocks, relations,
+        xBlock fields and transformer data.
+        """
+        assert actual.root_block_usage_key == expected.root_block_usage_key
+        assert set(actual) == set(expected) == set(self.CHILDREN)
+        assert actual._get_transformer_data_version(MockTransformer) == MockTransformer.WRITE_VERSION
+        assert actual.get_transformer_data(MockTransformer, 'settings') == {'enabled': True}
+        for block_key in expected:
+            assert actual.get_children(block_key) == expected.get_children(block_key)
+            assert actual.get_parents(block_key) == expected.get_parents(block_key)
+
+            assert isinstance(actual[block_key], BlockData)
+            assert isinstance(actual[block_key].transformer_data, TransformerDataMap)
+            assert vars(actual[block_key]).keys() == {'fields', 'location', 'transformer_data'}
+            assert actual[block_key].fields == expected[block_key].fields
+            for name in [*self.FIELD_NAMES, 'location', 'missing']:
+                expected_value = expected.get_xblock_field(block_key, name, 'default')
+                assert actual.get_xblock_field(block_key, name, 'default') == expected_value
+
+            # Transformer data can be looked up by transformer class or name.
+            for transformer in (MockTransformer, MockTransformer.name()):
+                for key in ('group_ids', 'merged_start', 'missing'):
+                    expected_value = expected.get_transformer_block_field(block_key, transformer, key, 'default')
+                    assert actual.get_transformer_block_field(block_key, transformer, key, 'default') == expected_value
+
+    def test_get_xblock_field(self):
+        block_structure = self.build_block_structure()
+        assert block_structure.get_xblock_field('problem', 'display_name') == 'Problem'
+        assert block_structure.get_xblock_field('problem', 'due') == self.DUE
+        assert block_structure.get_xblock_field('problem', 'weight') == 2.5
+        assert block_structure.get_xblock_field('chapter', 'format', 'default') == ''
+
+        # Fields that weren't collected, and blocks that aren't in the structure.
+        assert block_structure.get_xblock_field('course', 'due') is None
+        assert block_structure.get_xblock_field('course', 'due', 'default') == 'default'
+        assert block_structure.get_xblock_field('unknown', 'display_name', 'default') == 'default'
+
+        # A collected value of None is returned rather than the default.
+        assert block_structure.get_xblock_field('chapter', 'days_early_for_beta', 'default') is None
+
+        # Names of BlockData's own attributes get those attributes, even when a
+        # field with that name was collected.
+        assert block_structure.get_xblock_field('problem', 'location') == 'problem'
+        assert block_structure.get_xblock_field('problem', 'usage_key') == 'problem'
+        assert block_structure.get_xblock_field('problem', 'fields') is block_structure['problem'].fields
+
+        block_structure.override_xblock_field('course', 'due', self.DUE)
+        assert block_structure.get_xblock_field('course', 'due') == self.DUE
+
+    def test_get_xblock_field_old_tzlocal(self):
+        """
+        Datetimes with a tzlocal pickled by older versions of python-dateutil,
+        which have no _hasdst, are rebuilt with a current tzlocal.
+        """
+        old_tzlocal = tzlocal()
+        del old_tzlocal._hasdst
+        start = datetime(2020, 1, 1, 12, 30, 15, tzinfo=old_tzlocal)
+        block_structure = BlockStructureModulestoreData(root_block_usage_key='course')
+        block_structure._add_xblock('course', MockXBlock('course', {'start': start}))
+        block_structure.request_xblock_fields('start')
+        block_structure._collect_requested_xblock_fields()
+
+        value = block_structure.get_xblock_field('course', 'start')
+        assert value.replace(tzinfo=None) == start.replace(tzinfo=None)
+        assert isinstance(value.tzinfo, tzlocal)
+        assert hasattr(value.tzinfo, '_hasdst')
+
+    @ddt.data('store', 'copy')
+    def test_round_trip(self, how):
+        block_structure = self.build_block_structure()
+        if how == 'store':
+            store = BlockStructureStore(MockCache())
+            loaded = store._deserialize(store._serialize(block_structure), 'course')
+        else:
+            loaded = block_structure.copy()
+        self.assert_same_data(block_structure, loaded)
+
+    def test_load_data_pickled_by_earlier_version(self):
+        store = BlockStructureStore(MockCache())
+        loaded = store._deserialize(self.PICKLED_BY_EARLIER_VERSION, 'course')
+        self.assert_same_data(self.build_block_structure(), loaded)
