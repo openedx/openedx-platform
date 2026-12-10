@@ -3,7 +3,14 @@ Tests for Course Blocks serializers
 """
 
 
+import itertools
 from unittest.mock import MagicMock
+
+import ddt
+from django.test import TestCase
+from django.test.client import RequestFactory
+from opaque_keys.edx.keys import CourseKey, UsageKey
+from rest_framework.reverse import reverse
 
 from common.djangoapps.student.roles import CourseStaffRole
 from common.djangoapps.student.tests.factories import UserFactory
@@ -15,7 +22,7 @@ from xmodule.modulestore.tests.django_utils import (
 )
 from xmodule.modulestore.tests.factories import ToyCourseFactory  # pylint: disable=wrong-import-order
 
-from ..serializers import BlockDictSerializer, BlockSerializer
+from ..serializers import BlockDictSerializer, BlockSerializer, JumpToUrlBuilder
 from ..transformers.blocks_api import BlocksAPITransformer
 from .helpers import deserialize_usage_key
 
@@ -238,3 +245,32 @@ class TestBlockDictSerializer(TestBlockSerializerBase):
             self.assert_extended_block(serialized_block)
             self.assert_staff_fields(serialized_block)
         assert len(serializer.data['blocks']) == 29
+
+
+@ddt.ddt
+class TestJumpToUrlBuilder(TestCase):
+    """
+    JumpToUrlBuilder must return exactly what reverse('jump_to', ...) returns.
+    """
+
+    USAGE_KEYS = [
+        UsageKey.from_string('block-v1:edX+DemoX+Demo_Course+type@problem+block@0123456789abcdef'),
+        # Punctuation that keys allow
+        UsageKey.from_string('block-v1:edX+Demo.X~1+2026-T1+type@vertical+block@a.b-c~d:e_f'),
+        # Non-ASCII characters, which reverse() percent-encodes
+        UsageKey.from_string('block-v1:Écoles+DemoX+2026+type@html+block@ñandú_δ'),
+        # Deprecated keys, which use slashes and may contain "%"
+        CourseKey.from_string('edX/DemoX/Demo_Course').make_usage_key('problem', 'a%20b'),
+    ]
+
+    @ddt.data(*itertools.product(range(len(USAGE_KEYS)), (True, False)))
+    @ddt.unpack
+    def test_matches_reverse(self, key_index, with_request):
+        usage_key = self.USAGE_KEYS[key_index]
+        request = RequestFactory().get('/dummy', HTTP_HOST='learning.example.com') if with_request else None
+        expected = reverse(
+            'jump_to',
+            kwargs={'course_id': str(usage_key.course_key), 'location': str(usage_key)},
+            request=request,
+        )
+        assert JumpToUrlBuilder(request).url(usage_key) == expected

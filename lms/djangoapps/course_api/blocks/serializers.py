@@ -2,7 +2,10 @@
 Serializers for Course Blocks related return objects.
 """
 
+from urllib.parse import quote
+
 from django.conf import settings
+from django.utils.http import RFC3986_SUBDELIMS
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
@@ -120,6 +123,46 @@ FIELDS_ALLOWED_IN_AUTH_DENIED_CONTENT = [
 ]
 
 
+class JumpToUrlBuilder:
+    """
+    Build the absolute ``jump_to`` URL for many blocks with a single ``reverse()`` call.
+
+    ``reverse('jump_to', ..., request=request)`` matches the URL pattern and builds an
+    absolute URI on every call, which adds up when serializing every block in a large
+    course. This reverses ``jump_to`` once with placeholder keys, then fills in each
+    block's course and usage keys, quoted the same way Django's ``reverse()`` quotes them.
+    """
+
+    # The placeholders must match the jump_to URL pattern, and must contain only
+    # characters that reverse() leaves unquoted, so they appear verbatim in its result.
+    COURSE_ID_PLACEHOLDER = 'COURSE+ID+PLACEHOLDER'
+    LOCATION_PLACEHOLDER = 'LOCATION-PLACEHOLDER'
+
+    # The characters that Django's reverse() leaves unquoted in URL arguments.
+    SAFE_CHARS = RFC3986_SUBDELIMS + '/~:@'
+
+    def __init__(self, request):
+        url = reverse(
+            'jump_to',
+            kwargs={'course_id': self.COURSE_ID_PLACEHOLDER, 'location': self.LOCATION_PLACEHOLDER},
+            request=request,
+        )
+        self._before_course_id, rest = url.split(self.COURSE_ID_PLACEHOLDER, 1)
+        self._before_location, self._after_location = rest.split(self.LOCATION_PLACEHOLDER, 1)
+
+    def url(self, block_key):
+        """
+        Return the same URL as ``reverse('jump_to', ...)`` for the given usage key.
+        """
+        return (
+            self._before_course_id
+            + quote(str(block_key.course_key), safe=self.SAFE_CHARS)
+            + self._before_location
+            + quote(str(block_key), safe=self.SAFE_CHARS)
+            + self._after_location
+        )
+
+
 class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """
     Serializer for single course block
@@ -153,26 +196,31 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
         authorization_denial_reason = block_structure.get_xblock_field(block_key, 'authorization_denial_reason')
         authorization_denial_message = block_structure.get_xblock_field(block_key, 'authorization_denial_message')
 
-        jump_to_courseware_url = reverse(
-            'jump_to',
-            kwargs={
-                'course_id': str(block_key.course_key),
-                'location': str(block_key),
-            },
-            request=self.context['request'],
-        )
+        jump_to_url_builder = self.context.get('jump_to_url_builder')
+        if jump_to_url_builder:
+            jump_to_courseware_url = jump_to_url_builder.url(block_key)
+        else:
+            jump_to_courseware_url = reverse(
+                'jump_to',
+                kwargs={
+                    'course_id': str(block_key.course_key),
+                    'location': str(block_key),
+                },
+                request=self.context['request'],
+            )
 
         data = {
             'id': str(block_key),
             'block_id': str(block_key.block_id),
             'lms_web_url': jump_to_courseware_url,
-            'legacy_web_url': jump_to_courseware_url + '?experience=legacy',
-            'student_view_url': reverse(
+        }
+        if not self.context.get('only_lms_web_url'):
+            data['legacy_web_url'] = jump_to_courseware_url + '?experience=legacy'
+            data['student_view_url'] = reverse(
                 'render_xblock',
                 kwargs={'usage_key_string': str(block_key)},
                 request=self.context['request'],
-            ),
-        }
+            )
 
         if settings.ENABLE_LTI_PROVIDER and 'lti_url' in self.context['requested_fields']:
             data['lti_url'] = reverse(
