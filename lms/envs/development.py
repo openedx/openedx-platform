@@ -118,6 +118,9 @@ CSRF_TRUSTED_ORIGINS = [
 
 # Cookie Related Settings
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
+# The LMS and Studio share SESSION_COOKIE_DOMAIN, so they need different session cookie names or
+# each one overwrites the other's session (logging in to Studio would log you out of the LMS).
+SESSION_COOKIE_NAME = 'lms_sessionid'
 
 # MFE Development URLs
 # Apps built on frontend-base are all served by one frontend site, each under its own path. In
