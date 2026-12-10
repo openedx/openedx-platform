@@ -33,10 +33,10 @@ Decision
 
 Studio content is stored in two indexes:
 
-* ``<MEILISEARCH_INDEX_PREFIX>studio_content``: course blocks
+* ``<CONTENT_SEARCH_INDEX_PREFIX>studio_content``: course blocks
   (``DocType.course_block``). This is the original index name, so upgrading does
   not require reindexing course content.
-* ``<MEILISEARCH_INDEX_PREFIX>studio_library_content``: library blocks, library
+* ``<CONTENT_SEARCH_INDEX_PREFIX>studio_library_content``: library blocks, library
   containers and collections.
 
 Both indexes use the same settings. Every write is routed by document type or by
