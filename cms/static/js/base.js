@@ -94,6 +94,13 @@ function(
             var $subnav = $(this).find('.wrapper-nav-sub'),
                 $title = $(this).find('.title');
 
+            // An item inside a dropdown has no dropdown of its own. When it is already
+            // in the page at this point (an XBlock's actions menu can be), it matches the
+            // selector too: let its click through to the item's own handlers.
+            if (!$subnav.length) {
+                return;
+            }
+
             if ($subnav.hasClass('is-shown')) {
                 $subnav.removeClass('is-shown');
                 $title.removeClass('is-selected');
