@@ -9,6 +9,7 @@ from textwrap import dedent
 
 from cms.envs.common import (  # pylint: disable=unused-import
     ADVANCED_PROBLEM_TYPES,  # noqa: F401
+    CONTENT_SEARCH_INDEX_PREFIX,  # noqa: F401
     COURSE_IMPORT_EXPORT_STORAGE,  # noqa: F401
     ENABLE_SEND_XBLOCK_LIFECYCLE_EVENTS_OVER_BUS,  # noqa: F401
     FRONTEND_REGISTER_URL,  # noqa: F401
