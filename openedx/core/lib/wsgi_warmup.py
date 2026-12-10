@@ -5,7 +5,8 @@ Web server workers import those modules once and then serve requests for a long 
 so it pays to do two things before the first request arrives:
 
 * Warm up: load the code that every worker's first requests would otherwise load
-  (the URLconf, and the modulestore classes along with every installed XBlock class).
+  (the URLconf, the modulestore classes and every installed XBlock class, mixed with
+  each runtime's mixins).
 * Tune garbage collection: startup leaves roughly 700,000 long-lived objects behind.
   With default settings, every full collection walks all of them again, which costs
   hundreds of milliseconds per collection. Freezing them after startup takes them out
@@ -52,7 +53,7 @@ def warm_up_service_and_freeze_gc(thresholds=GC_THRESHOLDS):
         return
 
     try:
-        for step in (_load_urls, _import_stores):
+        for step in (_load_urls, _import_stores, _mix_xblock_classes):
             try:
                 step()
             except Exception:  # pylint: disable=broad-exception-caught
@@ -96,3 +97,28 @@ def _import_stores():
     engines += [store["ENGINE"] for store in modulestore_settings.get("OPTIONS", {}).get("stores", [])]
     for engine in engines:
         import_module(engine.rsplit(".", 1)[0])
+
+
+def _mix_xblock_classes():
+    """
+    Mix every XBlock class and build its lazy class properties, which aren't thread-safe.
+    """
+    from django.conf import settings  # pylint: disable=import-outside-toplevel
+    from xblock.core import XBlock, XBlockAside  # pylint: disable=import-outside-toplevel
+    from xblock.runtime import Mixologist  # pylint: disable=import-outside-toplevel
+
+    from openedx.core.djangoapps.xblock.api import OpenedXContentRuntime  # pylint: disable=import-outside-toplevel
+
+    mixologists = [Mixologist(settings.XBLOCK_MIXINS), Mixologist(OpenedXContentRuntime.MIXINS)]
+    # load_class() also picks up classes registered as overrides; asides aren't mixed.
+    plugins = [(XBlock, name, mixologists) for name, _ in XBlock.load_classes()]
+    plugins += [(XBlockAside, name, [None]) for name, _ in XBlockAside.load_classes()]
+    for plugin, name, mixes in plugins:
+        try:
+            cls = plugin.load_class(name)
+            for mixologist in mixes:
+                mixed = mixologist.mix(cls) if mixologist else cls
+                for prop in ("fields", "_combined_services", "_class_tags", "_combined_asides"):
+                    getattr(mixed, prop, None)
+        except Exception:  # pylint: disable=broad-exception-caught
+            log.exception("WSGI warm-up couldn't mix XBlock class %s.", name)

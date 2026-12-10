@@ -2,6 +2,7 @@
 Tests for wsgi_warmup.py
 """
 import gc
+import inspect
 import sys
 from unittest.mock import call, patch
 
@@ -9,7 +10,10 @@ from django.conf import settings
 from django.test import SimpleTestCase
 from django.test.utils import override_settings
 from django.urls import get_resolver
+from xblock.core import XBlock, XBlockAside
+from xblock.runtime import _CLASS_CACHE, Mixologist
 
+from openedx.core.djangoapps.xblock.api import OpenedXContentRuntime
 from openedx.core.lib.wsgi_warmup import GC_THRESHOLDS, _import_stores, _load_urls, warm_up_service_and_freeze_gc
 
 MODULESTORE = {
@@ -148,3 +152,23 @@ class TestWarmUpForReal(RestoreGCMixin, SimpleTestCase):
             warm_up_service_and_freeze_gc()
 
         self.assert_gc_frozen_and_enabled()
+
+    @patch.dict("xblock.plugin.PLUGIN_CACHE", clear=True)
+    @patch.dict("xblock.runtime._CLASS_CACHE", clear=True)
+    def test_mix_xblock_classes(self):
+        # pylint: disable=protected-access
+        warm_up_service_and_freeze_gc()
+        mixed_count = len(_CLASS_CACHE)
+
+        mixologists = [Mixologist(settings.XBLOCK_MIXINS), Mixologist(OpenedXContentRuntime.MIXINS)]
+        classes = [m.mix(cls) for _, cls in XBlock.load_classes() for m in mixologists]
+        classes += [cls for _, cls in XBlockAside.load_classes()]
+
+        assert len(_CLASS_CACHE) == mixed_count
+        unbuilt = [
+            (cls, name)
+            for cls in classes
+            for name in ("fields", "_combined_services", "_class_tags", "_combined_asides")
+            if (prop := inspect.getattr_static(cls, name, None)) and cls not in prop._LazyClassProperty__cache
+        ]
+        assert not unbuilt
