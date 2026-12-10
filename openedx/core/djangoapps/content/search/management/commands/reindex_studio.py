@@ -2,7 +2,7 @@
 Command to queue incremental population of the Studio search indexes.
 
 Index creation, configuration, and schema reconciliation are handled
-automatically via the post_migrate signal. This command is solely
+automatically by openedx-search after ``migrate``. This command is solely
 responsible for enqueuing the population task in Celery.
 
 See also cms/djangoapps/contentstore/management/commands/reindex_course.py which

@@ -8,11 +8,15 @@ does with its result and when it runs.
 
 from __future__ import annotations
 
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, patch
 
 import pytest
-from django.test import TestCase, override_settings
+from django.apps import apps
+from django.db import DEFAULT_DB_ALIAS
+from django.db.models.signals import post_migrate
+from django.test import TestCase
 from openedx_search.adapters import AdapterError, ReconcileResult
+from openedx_search.apps import reconcile_on_migrate
 
 from openedx.core.djangolib.testing.utils import skip_unless_cms
 
@@ -20,8 +24,6 @@ from .search_engine import start_in_memory_search
 
 try:
     from .. import api
-    from ..apps import ContentSearchConfig
-    from ..handlers import handle_post_migrate
 except RuntimeError:
     pass
 
@@ -78,60 +80,24 @@ class TestReconcileIndexes(TestCase):
 
 
 @skip_unless_cms
-class TestHandlePostMigrate(TestCase):
-    """Tests for the handle_post_migrate signal handler."""
+class TestReconcileOnMigrate(TestCase):
+    """openedx-search reconciles the Studio indexes after ``migrate``; the platform connects no handler of its own."""
 
     def setUp(self):
         super().setUp()
-        start_in_memory_search(self)
-        self.sender = Mock()
-        self.sender.label = ContentSearchConfig.label
+        self.engine = start_in_memory_search(self)
 
-    @patch("openedx.core.djangoapps.content.search.handlers.reconcile_indexes")
-    def test_calls_reconcile_for_search_app(self, mock_reconcile):
-        """Handler calls reconcile_indexes when sender is the search app."""
-        handle_post_migrate(sender=self.sender)
+    def test_migrate_reconciles_the_studio_indexes(self):
+        reconcile_on_migrate(sender=apps.get_app_config("openedx_search"), using=DEFAULT_DB_ALIAS, plan=[])
 
-        mock_reconcile.assert_called_once()
+        assert self.engine.calls_named("reconcile") == [
+            ("reconcile", api.STUDIO_COURSE_INDEX_NAME),
+            ("reconcile", api.STUDIO_LIBRARY_INDEX_NAME),
+        ]
 
-    @patch("openedx.core.djangoapps.content.search.handlers.reconcile_indexes")
-    def test_skips_wrong_sender(self, mock_reconcile):
-        """Handler does nothing when sender is a different app."""
-        sender = Mock()
-        sender.label = "some_other_app"
+    def test_only_openedx_search_reconciles_on_migrate(self):
+        receivers = [entry[1]() for entry in post_migrate.receivers if entry[1]() is not None]
 
-        handle_post_migrate(sender=sender)
-
-        mock_reconcile.assert_not_called()
-
-    @override_settings(OPENEDX_SEARCH_DEFAULT_BACKEND=None)
-    @patch("openedx.core.djangoapps.content.search.handlers.reconcile_indexes")
-    def test_skips_when_disabled(self, mock_reconcile):
-        """Handler does nothing when no search backend is configured."""
-        handle_post_migrate(sender=self.sender)
-
-        mock_reconcile.assert_not_called()
-
-    @patch("openedx.core.djangoapps.content.search.handlers.log")
-    @patch("openedx.core.djangoapps.content.search.handlers.reconcile_indexes")
-    def test_catches_engine_errors(self, mock_reconcile, mock_log):
-        """An unreachable or unreconcilable engine is logged, so migrate still completes."""
-        for error in (AdapterError("Cannot connect"), RuntimeError("Unexpected")):
-            mock_reconcile.side_effect = error
-
-            handle_post_migrate(sender=self.sender)
-
-            assert mock_log.warning.call_args == call(
-                "Studio search index reconciliation failed during post_migrate: %s. Will retry on next migrate run.",
-                error,
-            )
-
-    def test_signal_connected(self):
-        """Verify post_migrate signal is connected to handle_post_migrate."""
-        from django.db.models.signals import post_migrate
-
-        from ..handlers import handle_post_migrate as handler_fn
-
-        # Check that the handler is in the receivers
-        receiver_funcs = [r[1]() for r in post_migrate.receivers if r[1]() is not None]
-        assert handler_fn in receiver_funcs, "handle_post_migrate should be connected to post_migrate signal"
+        assert reconcile_on_migrate in receivers
+        platform_receivers = [r for r in receivers if r.__module__.startswith("openedx.core.djangoapps.content.search")]
+        assert not platform_receivers

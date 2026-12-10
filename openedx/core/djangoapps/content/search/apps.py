@@ -14,7 +14,6 @@ class ContentSearchConfig(AppConfig):
 
     def ready(self):
         # pylint: disable=import-outside-toplevel
-        from django.db.models.signals import post_migrate
         from openedx_search.registry import register_use_case
 
         from . import handlers  # pylint: disable=unused-import  # noqa: F401
@@ -23,6 +22,3 @@ class ContentSearchConfig(AppConfig):
         # replace=True keeps repeated ready() calls in tests and dev reloads from failing.
         for registration in studio_registrations():
             register_use_case(registration, replace=True)
-
-        # No sender= argument here; the handler filters by sender.label internally.
-        post_migrate.connect(handlers.handle_post_migrate)

@@ -60,8 +60,9 @@ Upgrading
 
 On an instance that already has a populated ``studio_content`` index:
 
-#. ``./manage.py cms migrate``. The ``post_migrate`` reconciliation creates and
-   configures the empty library index.
+#. ``./manage.py cms migrate``. openedx-search reconciles every registered
+   index after ``migrate``, which creates and configures the empty library
+   index.
 #. ``./manage.py cms reindex_studio --libraries-only``. This enqueues a Celery
    task that rebuilds the library index, then deletes every document with
    ``type != "course_block"`` from the course index. Courses are not reindexed.

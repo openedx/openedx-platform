@@ -351,7 +351,8 @@ def reconcile_indexes(status_cb: StatusCallback | None = None, warn_cb: StatusCa
     It never deletes documents: an index it cannot reconcile in place (e.g. a Meilisearch index with another
     primary key) raises, and needs a rebuild with ``reindex_studio``.
 
-    This is the primary reconciliation entry point, called from post_migrate and init_index().
+    ``migrate`` does not call this: openedx-search reconciles every registered index, these included, after
+    ``migrate`` of the default database. This backs init_index().
     """
     if status_cb is None:
         status_cb = log.info

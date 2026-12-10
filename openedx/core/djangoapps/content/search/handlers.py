@@ -48,9 +48,7 @@ from xmodule.modulestore.django import SignalHandler
 
 from .api import (
     SYNC_INDEX_WAIT_TIMEOUT,
-    is_studio_search_enabled,
     only_if_studio_search_enabled,
-    reconcile_indexes,
     upsert_content_object_index_doc,
 )
 from .tasks import (
@@ -67,31 +65,6 @@ from .tasks import (
 )
 
 log = logging.getLogger(__name__)
-
-
-def handle_post_migrate(sender, **kwargs):
-    """
-    Reconcile the Studio search indexes after Django migrations run.
-
-    Filters on sender.label to only execute for the search app's post_migrate signal.
-    Tolerant of search engine unavailability — logs a warning and continues.
-    """
-    from .apps import ContentSearchConfig  # pylint: disable=import-outside-toplevel
-
-    if sender.label != ContentSearchConfig.label:
-        return
-
-    if not is_studio_search_enabled():
-        return
-
-    try:
-        reconcile_indexes(status_cb=log.info, warn_cb=log.warning)
-    except Exception as exc:  # pylint: disable=broad-except
-        log.warning(
-            "Studio search index reconciliation failed during post_migrate: %s. "
-            "Will retry on next migrate run.",
-            exc,
-        )
 
 
 # Using post_delete here because there is no COURSE_DELETED event defined.
