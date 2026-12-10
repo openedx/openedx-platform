@@ -124,6 +124,12 @@ class CourseOutlineTestCase(CacheIsolationTestCase):
         replace_course_outline(empty_section_outline)
         assert empty_section_outline == get_course_outline(self.course_key)
 
+    def test_long_title(self):
+        """A title longer than the 255-character column is stored truncated instead of failing the replace."""
+        long_title_outline = attr.evolve(self.course_outline, title="T" * 300)
+        replace_course_outline(long_title_outline)
+        assert get_course_outline(self.course_key) == attr.evolve(long_title_outline, title="T" * 255)
+
     def test_cached_response(self):
         # First lets seed the data...
         replace_course_outline(self.course_outline)
