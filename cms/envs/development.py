@@ -89,6 +89,9 @@ CSRF_TRUSTED_ORIGINS = [
 
 # Cookie Related Settings
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
+# The LMS and Studio share SESSION_COOKIE_DOMAIN, so they need different session cookie names or
+# each one overwrites the other's session (logging in to Studio would log you out of the LMS).
+SESSION_COOKIE_NAME = 'studio_sessionid'
 
 ################ Using LMS SSO for login to Studio ################
 # Studio logs users in through the LMS as an OAuth2 provider. The key and secret must match the
