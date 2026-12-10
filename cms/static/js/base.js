@@ -94,10 +94,11 @@ function(
             var $subnav = $(this).find('.wrapper-nav-sub'),
                 $title = $(this).find('.title');
 
-            // An item inside a dropdown has no dropdown of its own. When it is already
-            // in the page at this point (an XBlock's actions menu can be), it matches the
-            // selector too: let its click through to the item's own handlers.
-            if (!$subnav.length) {
+            // An XBlock's actions menu is toggled by its own view (container.js,
+            // course_outline.js), and an item inside a dropdown has no dropdown of its
+            // own. Either can already be in the page at this point and match the
+            // selector: leave their clicks to their own handlers.
+            if (!$subnav.length || $(this).hasClass('action-actions-menu')) {
                 return;
             }
 
