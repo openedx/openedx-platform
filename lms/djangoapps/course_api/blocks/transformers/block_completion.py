@@ -133,8 +133,12 @@ class BlockCompletionTransformer(BlockStructureTransformer):
                 block_key, self, self.COMPLETION, completion_value
             )
 
-        complete_blocks = completions.filter(completion=1.0)
-        latest_complete_key = complete_blocks.latest()[0] if complete_blocks else None
+        # Ask for the latest complete block directly. Testing whether any
+        # blocks are complete first would fetch and parse every complete row.
+        try:
+            latest_complete_key = completions.filter(completion=1.0).latest()[0]
+        except BlockCompletion.DoesNotExist:
+            latest_complete_key = None
         if latest_complete_key:
             complete_keys = {key for key, completion in completions_dict.items() if completion == 1.0}
             for block_key in block_structure.post_order_traversal():
