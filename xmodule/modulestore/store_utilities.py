@@ -25,6 +25,8 @@ def rewrite_nonportable_content_links(source_course_id, dest_course_id, text):
     """
     rewrite any non-portable links to (->) relative links:
          /c4x/<org>/<course>/asset/<name> -> /static/<name>
+         [<host>]/asset-v1:<org>+<course>+<run>+type@asset+block@<name> -> /static/<name>
+         [<host>]/assets/courseware/v1/<hash>/asset-v1:<org>+<course>+<run>+type@asset+block/<name> -> /static/<name>
          /jump_to/i4x://<org>/<course>/<category>/<name> -> /jump_to_id/<id>
     """
 
@@ -49,6 +51,23 @@ def rewrite_nonportable_content_links(source_course_id, dest_course_id, text):
         text = _prefix_only_url_replace_regex(asset_block_pattern).sub(portable_asset_link_subtitution, text)
     except Exception as exc:  # pylint: disable=broad-except
         logging.warning("Error producing regex substitution %r for text = %r.\n\nError msg = %s", asset_block_pattern, text, str(exc))  # pylint: disable=line-too-long
+
+    # Links to the course's assets by their new-style key, as copied from Studio's "Web URL" or the LMS.
+    # The pattern above is not regex-escaped, so it only works for old-style keys; build the new-style
+    # asset key prefix by hand.
+    if all(getattr(source_course_id, field, None) for field in ('org', 'course', 'run')):
+        asset_v1_prefix = re.escape(
+            f'asset-v1:{source_course_id.org}+{source_course_id.course}+{source_course_id.run}+type@asset+block'
+        )
+        asset_v1_pattern = (
+            r'(?:(?:https?:)?//[^/\'"\s]+)?(?:/assets/courseware/v1/[0-9a-f]+)?/'
+            + asset_v1_prefix
+            + r'[@/](?P<block_id>[^\'"]*?)'
+        )
+        try:
+            text = _prefix_only_url_replace_regex(asset_v1_pattern).sub(portable_asset_link_subtitution, text)
+        except Exception as exc:  # pylint: disable=broad-except
+            logging.warning("Error producing regex substitution %r for text = %r.\n\nError msg = %s", asset_v1_pattern, text, str(exc))  # lint-amnesty, pylint: disable=line-too-long
 
     placeholder_category = f'cat_{uuid.uuid4().hex}'
     usage_block_pattern = str(source_course_id.make_usage_key(placeholder_category, placeholder_id))
