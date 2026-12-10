@@ -29,6 +29,8 @@ from xmodule.modulestore.tests.django_utils import (
     ModuleStoreTestCase,
 )
 
+from .search_engine import BACKENDS, start_in_memory_search
+
 try:
     # This import errors in the lms because content.search is not an installed app there.
     from .. import api, handlers
@@ -36,10 +38,11 @@ try:
 except RuntimeError:
     SearchAccess = {}
 
+# Every indexed document is complete, so items without tags, collections or parent units carry empty values.
+EMPTY_TAGS = {"taxonomy": [], "level0": [], "level1": [], "level2": [], "level3": []}
+NO_MEMBERSHIP = {"display_name": [], "key": []}
 
-@patch("openedx.core.djangoapps.content.search.api._wait_for_meili_task", new=MagicMock(return_value=None))
-@patch("openedx.core.djangoapps.content.search.api.MeilisearchClient")
-@override_settings(MEILISEARCH_ENABLED=True)
+
 @skip_unless_cms
 class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
     """
@@ -55,10 +58,12 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
         self.user_id = self.user.id
 
         self.orgA = OrganizationFactory.create(short_name="orgA")
+        self.engine = start_in_memory_search(self)
 
-        api.clear_meilisearch_client()  # Clear the Meilisearch client to avoid leaking state from other tests
+    def stored(self, index_name: str, doc: dict) -> dict | None:
+        return self.engine.document(index_name, doc["id"])
 
-    def test_create_delete_xblock(self, meilisearch_client):
+    def test_create_delete_xblock(self):
         # Create course
         course = self.store.create_course(
             self.orgA.short_name,
@@ -92,10 +97,10 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
             "content": {},
             "access_id": course_access.id,
             "modified": created_date.timestamp(),
+            "tags": EMPTY_TAGS,
         }
 
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([doc_sequential])
-        meilisearch_client.return_value.index.assert_called_with(api.STUDIO_COURSE_INDEX_NAME)
+        assert self.stored(api.STUDIO_COURSE_INDEX_NAME, doc_sequential) == api.prepare_document(doc_sequential)
 
         with freeze_time(created_date), self.captureOnCommitCallbacks(execute=True):
             vertical = self.store.create_child(self.user_id, sequential.location, "vertical", "test_vertical")
@@ -120,9 +125,10 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
             "content": {},
             "access_id": course_access.id,
             "modified": created_date.timestamp(),
+            "tags": EMPTY_TAGS,
         }
 
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([doc_vertical])
+        assert self.stored(api.STUDIO_COURSE_INDEX_NAME, doc_vertical) == api.prepare_document(doc_vertical)
 
         # Update the XBlock
         sequential = self.store.get_item(sequential.location, self.user_id)  # Refresh the XBlock
@@ -136,23 +142,18 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
         doc_vertical["breadcrumbs"][1]["display_name"] = "Updated Sequential"
         doc_sequential["modified"] = modified_date.timestamp()
 
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([
-            doc_sequential,
-            doc_vertical,
-        ])
+        assert self.stored(api.STUDIO_COURSE_INDEX_NAME, doc_sequential) == api.prepare_document(doc_sequential)
+        assert self.stored(api.STUDIO_COURSE_INDEX_NAME, doc_vertical) == api.prepare_document(doc_vertical)
 
         # Delete the XBlock
         with self.captureOnCommitCallbacks(execute=True):
             self.store.delete_item(vertical.location, self.user_id)
 
-        meilisearch_client.return_value.index.return_value.delete_document.assert_called_with(
-            "block-v1orgatest_coursetest_runtypeverticalblocktest_vertical-011f143b"
-        )
-        assert {c.args[0] for c in meilisearch_client.return_value.index.call_args_list} == {
-            api.STUDIO_COURSE_INDEX_NAME
-        }
+        assert self.stored(api.STUDIO_COURSE_INDEX_NAME, doc_vertical) is None
+        assert self.stored(api.STUDIO_COURSE_INDEX_NAME, doc_sequential) is not None
+        assert set(self.engine.indexes) == {api.STUDIO_COURSE_INDEX_NAME}
 
-    def test_library_creation_creates_search_access(self, meilisearch_client):
+    def test_library_creation_creates_search_access(self):
         """
         Test that creating a library automatically creates a SearchAccess record.
         This is required for course creators to search library content immediately after creation.
@@ -169,7 +170,7 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
         search_access = SearchAccess.objects.get(context_key=library.key)
         assert search_access.context_key == library.key
 
-    def test_create_delete_library_block(self, meilisearch_client):
+    def test_create_delete_library_block(self):
         # Create library
         library = library_api.create_library(
             org=self.orgA,
@@ -203,23 +204,26 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
             "created": created_date.timestamp(),
             "modified": created_date.timestamp(),
             "publish_status": "never",
+            "tags": EMPTY_TAGS,
+            "collections": NO_MEMBERSHIP,
+            "units": NO_MEMBERSHIP,
         }
 
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([doc_problem])
+        assert self.stored(api.STUDIO_LIBRARY_INDEX_NAME, doc_problem) == api.prepare_document(doc_problem)
 
         # Rename the content library
         library_api.update_library(library.key, title="Updated Library Org A")
 
         # The breadcrumbs should be updated (but nothing else)
         doc_problem["breadcrumbs"][0]["display_name"] = "Updated Library Org A"
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([doc_problem])
+        assert self.stored(api.STUDIO_LIBRARY_INDEX_NAME, doc_problem) == api.prepare_document(doc_problem)
 
         # Edit the problem block, freezing the date so we can verify modified date serializes correctly
         modified_date = datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone.utc)  # noqa: UP017
         with freeze_time(modified_date), self.captureOnCommitCallbacks(execute=True):
             library_api.set_library_block_olx(problem.usage_key, "<problem />")
         doc_problem["modified"] = modified_date.timestamp()
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([doc_problem])
+        assert self.stored(api.STUDIO_LIBRARY_INDEX_NAME, doc_problem) == api.prepare_document(doc_problem)
 
         # Publish the content library, freezing the date so we can verify last_published date serializes correctly
         published_date = datetime(2024, 6, 7, 8, 9, 10, tzinfo=timezone.utc)  # noqa: UP017
@@ -228,31 +232,27 @@ class TestUpdateIndexHandlers(ModuleStoreTestCase, LiveServerTestCase):
         doc_problem["last_published"] = published_date.timestamp()
         doc_problem["published"] = {"display_name": "Blank Problem"}
         doc_problem["publish_status"] = "published"
-        meilisearch_client.return_value.index.return_value.update_documents.assert_called_with([doc_problem])
+        assert self.stored(api.STUDIO_LIBRARY_INDEX_NAME, doc_problem) == api.prepare_document(doc_problem)
 
         # Delete the Library Block
         with self.captureOnCommitCallbacks(execute=True):
             library_api.delete_library_block(problem.usage_key)
 
-        meilisearch_client.return_value.index.return_value.delete_document.assert_called_with(
-            "lborgalib_aproblemproblem1-ca3186e9"
-        )
+        assert self.stored(api.STUDIO_LIBRARY_INDEX_NAME, doc_problem) is None
 
         # Restore the Library Block
         with self.captureOnCommitCallbacks(execute=True):
             library_api.restore_library_block(problem.usage_key)
-        meilisearch_client.return_value.index.return_value.update_documents.assert_any_call([doc_problem])
-        assert {c.args[0] for c in meilisearch_client.return_value.index.call_args_list} == {
-            api.STUDIO_LIBRARY_INDEX_NAME
-        }
+        assert self.stored(api.STUDIO_LIBRARY_INDEX_NAME, doc_problem) == api.prepare_document(doc_problem)
+        assert set(self.engine.indexes) == {api.STUDIO_LIBRARY_INDEX_NAME}
 
 
-@override_settings(MEILISEARCH_ENABLED=True)
+@override_settings(OPENEDX_SEARCH_BACKENDS=BACKENDS, OPENEDX_SEARCH_DEFAULT_BACKEND="default")
 @skip_unless_cms
 class TestInlineWritesBoundTheWait(TestCase):
     """
-    The handlers that index library changes inline pass SYNC_INDEX_WAIT_TIMEOUT, so a backed-up Meilisearch
-    task queue cannot hold the Studio request open.
+    The handlers that index library changes inline pass SYNC_INDEX_WAIT_TIMEOUT, so a backed-up search
+    engine write queue cannot hold the Studio request open.
     """
 
     library_key = LibraryLocatorV2.from_string("lib:orgA:lib1")
@@ -316,14 +316,16 @@ class TestInlineWritesBoundTheWait(TestCase):
         handlers.library_container_deleted(library_container=LibraryContainerData(container_key=self.container_key))
         self.assert_bounded(task)
 
-    @patch("openedx.core.djangoapps.content.search.handlers.upsert_item_containers_index_docs")
-    @patch("openedx.core.djangoapps.content.search.handlers.upsert_item_collections_index_docs")
-    @patch("openedx.core.djangoapps.content.search.handlers.upsert_content_object_tags_index_doc")
-    def test_content_object_associations_changed(self, tags, collections, containers):
+    @patch("openedx.core.djangoapps.content.search.handlers.upsert_content_object_index_doc")
+    def test_content_object_associations_changed(self, upsert):
         handlers.content_object_associations_changed_handler(
             content_object=ContentObjectChangedData(object_id=str(self.usage_key))
         )
-        for upsert in (tags, collections, containers):
-            for upsert_call in upsert.call_args_list:
-                assert upsert_call.kwargs == {"wait_timeout": api.SYNC_INDEX_WAIT_TIMEOUT}
-        assert containers.call_count == 3
+        upsert.assert_called_once_with(self.usage_key, wait_timeout=api.SYNC_INDEX_WAIT_TIMEOUT)
+
+    @patch("openedx.core.djangoapps.content.search.handlers.upsert_content_object_index_doc")
+    def test_unrelated_association_change_is_ignored(self, upsert):
+        handlers.content_object_associations_changed_handler(
+            content_object=ContentObjectChangedData(object_id=str(self.usage_key), changes=["something_else"])
+        )
+        upsert.assert_not_called()

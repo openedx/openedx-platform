@@ -124,13 +124,10 @@ LEARNING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2000/learning"
 COURSE_AUTHORING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2001/authoring"
 CATALOG_MICROFRONTEND_URL = "http://apps.local.openedx.io:1998/catalog"
 
-#################### Studio Search (Meilisearch) ####################
-# Enable Studio/library content search (the content.search app behind /api/content_search),
-# pointing at a local Meilisearch on :7700. MEILISEARCH_URL is used by the Python backend;
-# MEILISEARCH_PUBLIC_URL is the URL the browser uses to query Meilisearch directly.
-MEILISEARCH_ENABLED = True
-MEILISEARCH_URL = "http://localhost:7700"
-MEILISEARCH_PUBLIC_URL = "http://localhost:7700"
+#################### Studio Search ####################
+# Enable Studio/library content search (the content.search app behind /api/content_search) on a local
+# Meilisearch on :7700. "url" is used by the Python backend; "public_url" is the URL the browser uses to
+# query Meilisearch directly.
 
 # Namespace the Studio search indexes so a dev instance doesn't collide with other indexes on a shared
 # Meilisearch. "openedx_" is a sensible default; the base default in cms/envs/common.py is "".
@@ -159,9 +156,17 @@ CONTENT_SEARCH_INDEX_PREFIX = "openedx_"
 # These are insecure, dev-only values.
 MEILISEARCH_MASTER_KEY = "openedx-insecure-meilisearch-master-key"
 MEILISEARCH_API_KEY_UID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
-MEILISEARCH_API_KEY = hmac.new(
-    MEILISEARCH_MASTER_KEY.encode(), MEILISEARCH_API_KEY_UID.encode(), hashlib.sha256
-).hexdigest()
+OPENEDX_SEARCH_BACKENDS = {
+    "default": {
+        "engine": "meilisearch",
+        "url": "http://localhost:7700",
+        "public_url": "http://localhost:7700",
+        "api_key": hmac.new(
+            MEILISEARCH_MASTER_KEY.encode(), MEILISEARCH_API_KEY_UID.encode(), hashlib.sha256
+        ).hexdigest(),
+    },
+}
+OPENEDX_SEARCH_DEFAULT_BACKEND = "default"
 
 #######################################################################################################################
 #### DERIVE ANY DERIVED SETTINGS

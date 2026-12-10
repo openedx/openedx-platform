@@ -64,9 +64,12 @@ class HomePageViewTest(CourseTestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
         self.assertDictEqual(self.expected_response, response.data)  # noqa: PT009
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_home_page_studio_with_meilisearch_enabled(self):
-        """Check response content when Meilisearch is enabled"""
+    @override_settings(
+        OPENEDX_SEARCH_BACKENDS={"default": {"engine": "meilisearch", "url": "http://search", "api_key": "key"}},
+        OPENEDX_SEARCH_DEFAULT_BACKEND="default",
+    )
+    def test_home_page_studio_with_search_enabled(self):
+        """Check response content when Studio search is enabled"""
         response = self.client.get(self.url)
 
         expected_response = self.expected_response

@@ -13,7 +13,7 @@ from openedx_content.api import get_all_drafts, get_draft_version
 from openedx_content.models_api import DraftChangeLogRecord, PublishableEntity, PublishableEntityVersion
 from xblock.plugin import PluginMissingError
 
-from openedx.core.djangoapps.content.search.api import fetch_block_types, get_all_blocks_from_context
+from openedx.core.djangoapps.content.search.api import count_course_blocks, get_all_blocks_from_context
 from openedx.core.djangoapps.content_libraries.api import (
     BlockLimitReachedError,
     ContentLibrary,
@@ -270,14 +270,14 @@ def preview_migration(source_key: SourceContextKey, target_key: LibraryLocatorV2
     - 'partial': The migration will be partial, because there are unsupported blocks.
     - 'block_limit_reached': The migration cannot be performed because the block limit per library has been reached.
 
-    This runs Meilisiearch queries to speed up the response, as it's a summary/analysis.
+    This runs search index queries to speed up the response, as it's a summary/analysis.
     The decision has been made not to run a "migration" for each analysis to obtain this summary.
 
     TODO: For now, the repeat_handling_strategy is not taken into account. This can be taken into
     account for a more advanced summary.
     """
     # Get all containers and components from the source key
-    blocks = get_all_blocks_from_context(str(source_key), ["block_type", "block_id"])
+    blocks = get_all_blocks_from_context(str(source_key))
 
     unsupported_blocks = []
     total_blocks = 0
@@ -325,18 +325,14 @@ def preview_migration(source_key: SourceContextKey, target_key: LibraryLocatorV2
             units += 1
 
     # Gets the count of children of unsupported blocks
-    quoted_keys = ','.join(f'"{key}"' for key in unsupported_blocks)
-    unsupportedBlocksChildren = fetch_block_types(
-        [
-            f'context_key = "{source_key}"',
-            f'breadcrumbs.usage_key IN [{quoted_keys}]'
-        ],
+    unsupported_children_count = count_course_blocks(
+        str(source_key), ancestor_usage_keys=[str(key) for key in unsupported_blocks],
     )
     # Final unsupported blocks count
     # The unsupported children are subtracted from the totals since they have already been counted in the first query.
     unsupported_blocks_count = len(unsupported_blocks)
-    total_blocks -= unsupportedBlocksChildren["estimatedTotalHits"]
-    total_components -= unsupportedBlocksChildren["estimatedTotalHits"]
+    total_blocks -= unsupported_children_count
+    total_components -= unsupported_children_count
     unsupported_percentage = (unsupported_blocks_count / total_blocks) * 100
 
     state = "success"

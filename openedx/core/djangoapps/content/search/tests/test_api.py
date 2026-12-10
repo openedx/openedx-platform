@@ -6,20 +6,21 @@ from __future__ import annotations
 import copy
 import importlib
 import time
-from collections import defaultdict
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, Mock, call, patch
+from unittest.mock import Mock, patch
 
 import ddt
 import pytest
 from django.apps import apps
 from django.test import TestCase, override_settings
 from freezegun import freeze_time
-from meilisearch.errors import MeilisearchApiError, MeilisearchError
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from opaque_keys.edx.locator import LibraryCollectionLocator, LibraryContainerLocator, LibraryLocatorV2
 from openedx_content import api as content_api
 from openedx_content import models_api as content_models
+from openedx_search import api as search_api
+from openedx_search.adapters import FilterGroup, FilterTerm, WriteFailed, WriteReceipt
+from openedx_search.config import BackendNotConfigured
 from organizations.tests.factories import OrganizationFactory
 
 from common.djangoapps.student.tests.factories import UserFactory
@@ -28,6 +29,8 @@ from openedx.core.djangoapps.content_libraries import api as library_api
 from openedx.core.djangoapps.content_tagging import api as tagging_api
 from openedx.core.djangolib.testing.utils import skip_unless_cms
 from xmodule.modulestore.tests.django_utils import TEST_DATA_SPLIT_MODULESTORE, ModuleStoreTestCase
+
+from .search_engine import InMemoryAdapter, start_in_memory_search
 
 try:
     # This import errors in the lms because content.search is not an installed app there.
@@ -44,15 +47,21 @@ EMPTY_TAGS = {
     "level2": [],
     "level3": [],
 }
+NO_MEMBERSHIP = {"display_name": [], "key": []}
+
+
+def _with(doc: dict, **fields) -> dict:
+    """A deep copy of ``doc`` with ``fields`` set."""
+    return {**copy.deepcopy(doc), **copy.deepcopy(fields)}
 
 
 @ddt.ddt
 @skip_unless_cms
-@patch("openedx.core.djangoapps.content.search.api._wait_for_meili_task", new=MagicMock(return_value=None))
-@patch("openedx.core.djangoapps.content.search.api.MeilisearchClient")
 class TestSearchApi(ModuleStoreTestCase):
     """
     Tests for the Studio content search and index API.
+
+    Search is enabled at the end of setUp, so the content created there is not indexed by the signal handlers.
     """
 
     MODULESTORE = TEST_DATA_SPLIT_MODULESTORE
@@ -68,9 +77,6 @@ class TestSearchApi(ModuleStoreTestCase):
         )
         self.addCleanup(self.modulestore_patcher.stop)
         self.modulestore_patcher.start()
-
-        # Clear the Meilisearch client to avoid side effects from other tests
-        api.clear_meilisearch_client()
 
         modified_date = datetime(2024, 5, 6, 7, 8, 9, tzinfo=UTC)
         # Create course
@@ -337,122 +343,123 @@ class TestSearchApi(ModuleStoreTestCase):
             # "published" is not set since we haven't published it yet
         }
 
+
+        # The complete documents a rebuild writes: each item plus its tags, collections and containers.
+        self.full_doc_sequential = _with(self.doc_sequential, tags=EMPTY_TAGS)
+        self.full_doc_vertical = _with(self.doc_vertical, tags=EMPTY_TAGS)
+        self.full_doc_problem1 = _with(
+            self.doc_problem1, tags=EMPTY_TAGS, collections=NO_MEMBERSHIP, units=NO_MEMBERSHIP,
+        )
+        self.full_doc_problem2 = _with(
+            self.doc_problem2, tags=EMPTY_TAGS, collections=NO_MEMBERSHIP, units=NO_MEMBERSHIP,
+        )
+        self.full_collection = _with(self.collection_dict, tags=EMPTY_TAGS)
+        self.full_unit = _with(
+            self.unit_dict,
+            tags=EMPTY_TAGS,
+            collections=NO_MEMBERSHIP,
+            subsections={"display_name": ["Subsection 1"], "key": [self.subsection_key]},
+        )
+        self.full_subsection = _with(
+            self.subsection_dict,
+            tags=EMPTY_TAGS,
+            collections=NO_MEMBERSHIP,
+            sections={"display_name": ["Section 1"], "key": [self.section_key]},
+        )
+        self.full_section = _with(self.section_dict, tags=EMPTY_TAGS, collections=NO_MEMBERSHIP)
+
+        self.engine = start_in_memory_search(self)
+
     def tearDown(self):
         content_models.Container.reset_cache()
         return super().tearDown()
 
-    def _mock_indexes(self, mock_meilisearch) -> defaultdict:
-        """
-        Give each index name its own mock, so tests can assert which index a call went to.
-        """
-        indexes = defaultdict(MagicMock)
-        mock_meilisearch.return_value.index.side_effect = lambda name: indexes[name]
-        return indexes
+    def library_docs(self) -> list[dict]:
+        return self.engine.documents(api.STUDIO_LIBRARY_INDEX_NAME)
 
-    def _indexes_used(self, mock_meilisearch) -> set[str]:
-        """
-        Names of all indexes that were written to via client.index(name).
-        """
-        return {c.args[0] for c in mock_meilisearch.return_value.index.call_args_list}
+    def course_docs(self) -> list[dict]:
+        return self.engine.documents(api.STUDIO_COURSE_INDEX_NAME)
 
-    @override_settings(MEILISEARCH_ENABLED=False)
-    def test_reindex_meilisearch_disabled(self, mock_meilisearch) -> None:
-        with self.assertRaises(RuntimeError):  # noqa: PT027
-            api.rebuild_index()
+    def assert_indexed(self, index_name: str, *docs: dict) -> None:
+        """Each document is stored in the index exactly as the schema-ready form of ``doc``."""
+        for doc in docs:
+            assert self.engine.document(index_name, doc["id"]) == api.prepare_document(doc)
 
-        mock_meilisearch.return_value.swap_indexes.assert_not_called()
+    def assert_library_indexed(self, *docs: dict) -> None:
+        self.assert_indexed(api.STUDIO_LIBRARY_INDEX_NAME, *docs)
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_reindex_meilisearch(self, mock_meilisearch) -> None:
+    def assert_course_indexed(self, *docs: dict) -> None:
+        self.assert_indexed(api.STUDIO_COURSE_INDEX_NAME, *docs)
 
-        # Add tags field to doc, since reindex calls includes tags
-        doc_sequential = copy.deepcopy(self.doc_sequential)
-        doc_sequential["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_vertical = copy.deepcopy(self.doc_vertical)
-        doc_vertical["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem1 = copy.deepcopy(self.doc_problem1)
-        doc_problem1["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem1["collections"] = {'display_name': [], 'key': []}
-        doc_problem1["units"] = {'display_name': [], 'key': []}
-        doc_problem2 = copy.deepcopy(self.doc_problem2)
-        doc_problem2["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem2["collections"] = {'display_name': [], 'key': []}
-        doc_problem2["units"] = {'display_name': [], 'key': []}
-        doc_collection = copy.deepcopy(self.collection_dict)
-        doc_collection["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_unit = copy.deepcopy(self.unit_dict)
-        doc_unit["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_unit["collections"] = {'display_name': [], 'key': []}
-        doc_unit["subsections"] = {'display_name': ['Subsection 1'], 'key': ['lct:org1:lib:subsection:subsection-1']}
-        doc_subsection = copy.deepcopy(self.subsection_dict)
-        doc_subsection["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_subsection["collections"] = {'display_name': [], 'key': []}
-        doc_subsection["sections"] = {'display_name': ['Section 1'], 'key': ['lct:org1:lib:section:section-1']}
-        doc_section = copy.deepcopy(self.section_dict)
-        doc_section["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_section["collections"] = {'display_name': [], 'key': []}
+    def upserted_indexes(self) -> set[str]:
+        return {entry[1] for entry in self.engine.calls_named("upsert")}
 
-        indexes = self._mock_indexes(mock_meilisearch)
+    def test_reindex_disabled(self) -> None:
+        with override_settings(OPENEDX_SEARCH_DEFAULT_BACKEND=None):
+            assert not api.is_studio_search_enabled()
+            with pytest.raises(BackendNotConfigured):
+                api.rebuild_index()
+
+    def test_reindex(self) -> None:
         api.rebuild_index()
 
-        # Library content goes to a temporary library index, course content to a temporary course index
-        library_temp_index = indexes[api.STUDIO_LIBRARY_INDEX_NAME + "_new"]
-        course_temp_index = indexes[api.STUDIO_COURSE_INDEX_NAME + "_new"]
-        assert library_temp_index.add_documents.call_count == 3
-        library_temp_index.add_documents.assert_has_calls(
-            [
-                call([doc_problem1, doc_problem2]),
-                call([doc_collection]),
-                call([doc_unit, doc_subsection, doc_section]),
-            ],
-            any_order=True,
-        )
-        course_temp_index.add_documents.assert_called_once_with([doc_sequential, doc_vertical])
-        library_temp_index.update_filterable_attributes.assert_called_once_with(api.INDEX_FILTERABLE_ATTRIBUTES)
-        course_temp_index.update_filterable_attributes.assert_called_once_with(api.INDEX_FILTERABLE_ATTRIBUTES)
-        # Each temporary index is swapped into its own live index
-        assert mock_meilisearch.return_value.swap_indexes.call_args_list == [
-            call([{"indexes": [api.STUDIO_LIBRARY_INDEX_NAME + "_new", api.STUDIO_LIBRARY_INDEX_NAME]}]),
-            call([{"indexes": [api.STUDIO_COURSE_INDEX_NAME + "_new", api.STUDIO_COURSE_INDEX_NAME]}]),
+        assert self.library_docs() == [
+            api.prepare_document(doc) for doc in sorted(
+                [
+                    self.full_doc_problem1, self.full_doc_problem2, self.full_collection,
+                    self.full_unit, self.full_subsection, self.full_section,
+                ],
+                key=lambda doc: doc["id"],
+            )
+        ]
+        assert self.course_docs() == [
+            api.prepare_document(self.full_doc_sequential), api.prepare_document(self.full_doc_vertical),
+        ]
+        # Each index is rebuilt in a target and swapped in by openedx-search
+        assert self.engine.calls_named("commit_rebuild") == [
+            ("commit_rebuild", api.STUDIO_LIBRARY_INDEX_NAME),
+            ("commit_rebuild", api.STUDIO_COURSE_INDEX_NAME),
         ]
         # Library documents left over from the single shared index are removed from the course index
-        indexes[api.STUDIO_COURSE_INDEX_NAME].delete_documents.assert_called_once_with(
-            filter='type != "course_block"'
-        )
-        indexes[api.STUDIO_LIBRARY_INDEX_NAME].delete_documents.assert_not_called()
+        assert self.engine.calls_named("delete") == [(
+            "delete",
+            api.STUDIO_COURSE_INDEX_NAME,
+            None,
+            (FilterGroup((FilterTerm("type", ("library_block", "library_container", "collection")),)),),
+        )]
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_reindex_meilisearch_libraries_only(self, mock_meilisearch) -> None:
+    def test_reindex_removes_library_docs_from_course_index(self) -> None:
+        leftover = api.prepare_document(self.full_doc_problem1)
+        self.engine.indexes[api.STUDIO_COURSE_INDEX_NAME] = {leftover["id"]: leftover}
+
+        api.rebuild_index(include_courses=False)
+
+        assert self.course_docs() == []
+
+    def test_reindex_libraries_only(self) -> None:
         """
         include_courses=False rebuilds the library index and cleans up the course index without reindexing courses.
         """
-        indexes = self._mock_indexes(mock_meilisearch)
         api.rebuild_index(include_courses=False)
 
-        assert indexes[api.STUDIO_LIBRARY_INDEX_NAME + "_new"].add_documents.call_count == 3
-        mock_meilisearch.return_value.swap_indexes.assert_called_once_with(
-            [{"indexes": [api.STUDIO_LIBRARY_INDEX_NAME + "_new", api.STUDIO_LIBRARY_INDEX_NAME]}]
-        )
-        assert api.STUDIO_COURSE_INDEX_NAME + "_new" not in indexes
-        course_index = indexes[api.STUDIO_COURSE_INDEX_NAME]
-        course_index.add_documents.assert_not_called()
-        course_index.delete_documents.assert_called_once_with(filter='type != "course_block"')
+        assert len(self.library_docs()) == 6
+        assert self.engine.calls_named("commit_rebuild") == [("commit_rebuild", api.STUDIO_LIBRARY_INDEX_NAME)]
+        assert self.course_docs() == []
+        assert len(self.engine.calls_named("delete")) == 1
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_reindex_library_write_error_aborts_before_swap(self, mock_meilisearch) -> None:
+    def test_reindex_library_write_error_aborts_before_swap(self) -> None:
         """
         A failed library write must not swap in the partial library index or clean up the course index.
         """
-        indexes = self._mock_indexes(mock_meilisearch)
-        indexes[api.STUDIO_LIBRARY_INDEX_NAME + "_new"].add_documents.side_effect = MeilisearchError("write failed")
+        with patch.object(InMemoryAdapter, "upsert", side_effect=WriteFailed("write failed")):
+            with pytest.raises(WriteFailed):
+                api.rebuild_index(include_courses=False)
 
-        with pytest.raises(MeilisearchError):
-            api.rebuild_index(include_courses=False)
+        assert self.engine.calls_named("commit_rebuild") == []
+        assert self.engine.calls_named("abort_rebuild") == [("abort_rebuild", api.STUDIO_LIBRARY_INDEX_NAME)]
+        assert self.engine.calls_named("delete") == []
 
-        mock_meilisearch.return_value.swap_indexes.assert_not_called()
-        indexes[api.STUDIO_COURSE_INDEX_NAME].delete_documents.assert_not_called()
-
-    def test_migration_clears_library_incremental_checkpoints(self, mock_meilisearch) -> None:
+    def test_migration_clears_library_incremental_checkpoints(self) -> None:
         """
         Library checkpoints from before the index split are dropped so incremental rebuilds reindex those libraries.
         """
@@ -466,54 +473,20 @@ class TestSearchApi(ModuleStoreTestCase):
 
         assert list(IncrementalIndexCompleted.objects.values_list("context_key", flat=True)) == [self.course.id]
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_reindex_meilisearch_incremental(self, mock_meilisearch) -> None:
-
-        # Add tags field to doc, since reindex calls includes tags
-        doc_sequential = copy.deepcopy(self.doc_sequential)
-        doc_sequential["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_vertical = copy.deepcopy(self.doc_vertical)
-        doc_vertical["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem1 = copy.deepcopy(self.doc_problem1)
-        doc_problem1["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem1["collections"] = {"display_name": [], "key": []}
-        doc_problem1["units"] = {'display_name': [], 'key': []}
-        doc_problem2 = copy.deepcopy(self.doc_problem2)
-        doc_problem2["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem2["collections"] = {"display_name": [], "key": []}
-        doc_problem2["units"] = {'display_name': [], 'key': []}
-        doc_collection = copy.deepcopy(self.collection_dict)
-        doc_collection["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_unit = copy.deepcopy(self.unit_dict)
-        doc_unit["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_unit["collections"] = {"display_name": [], "key": []}
-        doc_unit["subsections"] = {'display_name': ['Subsection 1'], 'key': ['lct:org1:lib:subsection:subsection-1']}
-        doc_subsection = copy.deepcopy(self.subsection_dict)
-        doc_subsection["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_subsection["collections"] = {'display_name': [], 'key': []}
-        doc_subsection["sections"] = {'display_name': ['Section 1'], 'key': ['lct:org1:lib:section:section-1']}
-        doc_section = copy.deepcopy(self.section_dict)
-        doc_section["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_section["collections"] = {'display_name': [], 'key': []}
-
-        indexes = self._mock_indexes(mock_meilisearch)
-        library_index = indexes[api.STUDIO_LIBRARY_INDEX_NAME]
-        course_index = indexes[api.STUDIO_COURSE_INDEX_NAME]
-
+    def test_reindex_incremental(self) -> None:
         api.rebuild_index(incremental=True)
+
         # Incremental rebuilds write straight into the live indexes
-        mock_meilisearch.return_value.swap_indexes.assert_not_called()
-        assert library_index.add_documents.call_count == 3
-        library_index.add_documents.assert_has_calls(
-            [
-                call([doc_problem1, doc_problem2]),
-                call([doc_collection]),
-                call([doc_unit, doc_subsection, doc_section]),
-            ],
-            any_order=True,
-        )
-        course_index.add_documents.assert_called_once_with([doc_sequential, doc_vertical])
-        course_index.delete_documents.assert_called_once_with(filter='type != "course_block"')
+        assert self.engine.calls_named("begin_rebuild") == []
+        assert len(self.library_docs()) == 6
+        assert len(self.course_docs()) == 2
+
+        def upserts(index_name):
+            return [entry for entry in self.engine.calls_named("upsert") if entry[1] == index_name]
+
+        # Blocks, collections and containers are written in separate batches
+        assert len(upserts(api.STUDIO_LIBRARY_INDEX_NAME)) == 3
+        assert len(upserts(api.STUDIO_COURSE_INDEX_NAME)) == 1
 
         # Now we simulate interruption by passing this function to the status_cb argument
         def simulated_interruption(message):
@@ -525,117 +498,59 @@ class TestSearchApi(ModuleStoreTestCase):
             api.rebuild_index(simulated_interruption, incremental=True)
 
         # The library was indexed again (blocks, collections and containers); no courses were
-        assert library_index.add_documents.call_count == 6
-        assert course_index.add_documents.call_count == 1
+        assert len(upserts(api.STUDIO_LIBRARY_INDEX_NAME)) == 6
+        assert len(upserts(api.STUDIO_COURSE_INDEX_NAME)) == 1
         assert IncrementalIndexCompleted.objects.all().count() == 1
         api.rebuild_index(incremental=True)
         assert IncrementalIndexCompleted.objects.all().count() == 0
         # one missing course indexed, the already-indexed library skipped
-        assert course_index.add_documents.call_count == 2
-        assert library_index.add_documents.call_count == 6
+        assert len(upserts(api.STUDIO_COURSE_INDEX_NAME)) == 2
+        assert len(upserts(api.STUDIO_LIBRARY_INDEX_NAME)) == 6
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_reset_meilisearch_index(self, mock_meilisearch) -> None:
-        api.reset_index(api.STUDIO_LIBRARY_INDEX_NAME)
-        mock_meilisearch.return_value.swap_indexes.assert_called_once_with(
-            [{"indexes": [api.STUDIO_LIBRARY_INDEX_NAME + "_new", api.STUDIO_LIBRARY_INDEX_NAME]}]
+    def test_reconcile_indexes(self) -> None:
+        status_cb, warn_cb = Mock(), Mock()
+
+        api.reconcile_indexes(status_cb, warn_cb)
+
+        assert set(self.engine.indexes) == {api.STUDIO_COURSE_INDEX_NAME, api.STUDIO_LIBRARY_INDEX_NAME}
+        assert warn_cb.call_count == 2
+        warn_cb.assert_any_call(
+            f"Studio search index '{api.STUDIO_LIBRARY_INDEX_NAME}' was created or had its settings updated. "
+            "If it is new or empty, run './manage.py cms reindex_studio --libraries-only' to populate it."
         )
-        mock_meilisearch.return_value.create_index.assert_called_once_with(
-            api.STUDIO_LIBRARY_INDEX_NAME + "_new", {"primaryKey": "id"}
-        )
-        mock_meilisearch.return_value.delete_index.call_count = 2
-        api.reset_index(api.STUDIO_LIBRARY_INDEX_NAME)
-        mock_meilisearch.return_value.delete_index.call_count = 4
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_init_meilisearch_index(self, mock_meilisearch) -> None:
-        # Test index already exists, is populated, and correctly configured
-        mock_index = Mock()
-        mock_index.primary_key = "id"
-        mock_index.get_stats.return_value = Mock(number_of_documents=100)
-        mock_index.get_settings.return_value = {
-            "distinctAttribute": "usage_key",
-            "filterableAttributes": list(api.INDEX_FILTERABLE_ATTRIBUTES),
-            "searchableAttributes": list(api.INDEX_SEARCHABLE_ATTRIBUTES),
-            "sortableAttributes": list(api.INDEX_SORTABLE_ATTRIBUTES),
-            "rankingRules": list(api.INDEX_RANKING_RULES),
-        }
-        mock_meilisearch.return_value.get_index.return_value = mock_index
+        # Nothing left to change: the deprecated init_index() wrapper reports both indexes as configured
+        status_cb.reset_mock()
+        warn_cb.reset_mock()
+        api.init_index(status_cb, warn_cb)
+        warn_cb.assert_not_called()
+        assert status_cb.call_count == 2
 
-        api.init_index()
-        mock_meilisearch.return_value.swap_indexes.assert_not_called()
-        mock_meilisearch.return_value.create_index.assert_not_called()
-        mock_meilisearch.return_value.delete_index.assert_not_called()
-
-        # Test index already exists and is empty but correctly configured
-        mock_index.get_stats.return_value = Mock(number_of_documents=0)
-        api.init_index()
-        mock_meilisearch.return_value.swap_indexes.assert_not_called()
-        mock_meilisearch.return_value.create_index.assert_not_called()
-        mock_meilisearch.return_value.delete_index.assert_not_called()
-
-        # Test the library index does not exist (upgrade from a single shared index) — should create only that one
-        created_indexes = set()
-
-        def get_index(name):
-            if name == api.STUDIO_COURSE_INDEX_NAME or name in created_indexes:
-                return mock_index
-            raise MeilisearchApiError("Testing reindex", Mock(text='{"code":"index_not_found"}'))
-
-        mock_meilisearch.return_value.get_index.side_effect = get_index
-        mock_meilisearch.return_value.create_index.side_effect = lambda name, *args: created_indexes.add(name)
-        api.init_index()
-        mock_meilisearch.return_value.swap_indexes.assert_called_once_with(
-            [{"indexes": [api.STUDIO_LIBRARY_INDEX_NAME + "_new", api.STUDIO_LIBRARY_INDEX_NAME]}]
-        )
-        assert created_indexes == {api.STUDIO_LIBRARY_INDEX_NAME + "_new", api.STUDIO_LIBRARY_INDEX_NAME}
-        mock_meilisearch.return_value.delete_index.assert_called_once_with(api.STUDIO_LIBRARY_INDEX_NAME + "_new")
-
-    @override_settings(MEILISEARCH_ENABLED=True)
     @patch(
         "openedx.core.djangoapps.content.search.api.searchable_doc_for_collection",
         Mock(side_effect=Exception("Failed to generate document")),
     )
-    def test_reindex_meilisearch_collection_error(self, mock_meilisearch) -> None:
-
+    def test_reindex_collection_error(self) -> None:
         mock_logger = Mock()
         api.rebuild_index(mock_logger)
-        assert call(
-            [self.collection_dict]
-        ) not in mock_meilisearch.return_value.index.return_value.add_documents.mock_calls
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.collection_dict["id"]) is None
         mock_logger.assert_any_call(
             f"Error indexing collection {self.collection}: Failed to generate document"
         )
 
-    @override_settings(MEILISEARCH_ENABLED=True)
     @patch(
         "openedx.core.djangoapps.content.search.api.searchable_doc_for_container",
         Mock(side_effect=Exception("Failed to generate document")),
     )
-    def test_reindex_meilisearch_container_error(self, mock_meilisearch) -> None:
-
+    def test_reindex_container_error(self) -> None:
         mock_logger = Mock()
         api.rebuild_index(mock_logger)
-        assert call(
-            [self.unit_dict]
-        ) not in mock_meilisearch.return_value.index.return_value.add_documents.mock_calls
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.unit_dict["id"]) is None
         mock_logger.assert_any_call(
             "Error indexing container unit-1: Failed to generate document"
         )
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_reindex_meilisearch_library_block_error(self, mock_meilisearch) -> None:
-
-        # Add tags field to doc, since reindex calls includes tags
-        doc_sequential = copy.deepcopy(self.doc_sequential)
-        doc_sequential["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_vertical = copy.deepcopy(self.doc_vertical)
-        doc_vertical["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem2 = copy.deepcopy(self.doc_problem2)
-        doc_problem2["tags"] = copy.deepcopy(EMPTY_TAGS)
-        doc_problem2["collections"] = {'display_name': [], 'key': []}
-        doc_problem2["units"] = {'display_name': [], 'key': []}
-
+    def test_reindex_library_block_error(self) -> None:
         orig_from_component = library_api.LibraryXBlockMetadata.from_component
 
         def mocked_from_component(lib_key, component):
@@ -652,202 +567,185 @@ class TestSearchApi(ModuleStoreTestCase):
         ):
             api.rebuild_index()
 
-        mock_meilisearch.return_value.index.return_value.add_documents.assert_has_calls(
-            [
-                call([doc_sequential, doc_vertical]),
-                # Problem 1 should not be indexed
-                call([doc_problem2]),
-            ],
-            any_order=True,
+        # Problem 1 should not be indexed
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.doc_problem1["id"]) is None
+        self.assert_library_indexed(self.full_doc_problem2)
+        self.assert_course_indexed(self.full_doc_sequential, self.full_doc_vertical)
+
+    def test_reindex_skips_documents_the_schema_rejects(self) -> None:
+        """
+        A document the schema rejects is reported and skipped instead of failing the whole rebuild.
+        """
+        orig_doc = api.searchable_doc_for_library_block
+
+        def doc_with_unknown_field(metadata):
+            doc = orig_doc(metadata)
+            if metadata.usage_key == self.problem1.usage_key:
+                doc["unknown_field"] = "x"
+            return doc
+
+        mock_logger = Mock()
+        with patch.object(api, "searchable_doc_for_library_block", doc_with_unknown_field):
+            api.rebuild_index(mock_logger, include_courses=False)
+
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.doc_problem1["id"]) is None
+        self.assert_library_indexed(self.full_doc_problem2)
+        assert any(
+            "Skipping a document the search schema rejects" in call.args[0] and self.doc_problem1["id"] in call.args[0]
+            for call in mock_logger.call_args_list
         )
 
-        # Check that the sorting-related settings were updated to support sorting on the expected fields
-        mock_meilisearch.return_value.index.return_value.update_sortable_attributes.assert_called_with([
-            "display_name",
-            "created",
-            "modified",
-            "last_published",
-        ])
-        mock_meilisearch.return_value.index.return_value.update_ranking_rules.assert_called_with([
-            "sort",
-            "words",
-            "typo",
-            "proximity",
-            "attribute",
-            "exactness",
-        ])
+    def test_prepare_document(self) -> None:
+        """
+        Null values are dropped, and the free-form content values the schema can't hold become strings or go away.
+        """
+        doc = {
+            "id": "x",
+            "last_published": None,
+            "breadcrumbs": [{"display_name": "Course"}],
+            "content": {
+                "problem_types": ["multiplechoiceresponse"],
+                "capa_content": "text",
+                "transcripts": ["one", "two"],
+                "weight": 1.5,
+                "graded": True,
+                "nested": {"a": "b"},
+                "missing": None,
+            },
+            "published": {"content": {"child_usage_keys": ["k"], "count": 2}},
+        }
+        assert api.prepare_document(doc) == {
+            "id": "x",
+            "breadcrumbs": [{"display_name": "Course"}],
+            "content": {
+                "problem_types": ["multiplechoiceresponse"],
+                "capa_content": "text",
+                "transcripts": "one two",
+                "weight": "1.5",
+            },
+            "published": {"content": {"child_usage_keys": ["k"], "count": "2"}},
+        }
 
     @ddt.data(
         True,
         False
     )
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_xblock_metadata(self, recursive, mock_meilisearch) -> None:
+    def test_index_xblock_metadata(self, recursive) -> None:
         """
         Test indexing an XBlock.
         """
         api.upsert_xblock_index_doc(self.sequential.usage_key, recursive=recursive)
 
         if recursive:
-            expected_docs = [self.doc_sequential, self.doc_vertical]
+            expected_docs = [self.full_doc_sequential, self.full_doc_vertical]
         else:
-            expected_docs = [self.doc_sequential]
+            expected_docs = [self.full_doc_sequential]
 
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_called_once_with(expected_docs)
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_COURSE_INDEX_NAME}
+        assert self.course_docs() == [api.prepare_document(doc) for doc in expected_docs]
+        assert self.upserted_indexes() == {api.STUDIO_COURSE_INDEX_NAME}
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_no_index_excluded_xblocks(self, mock_meilisearch) -> None:
+    def test_no_index_excluded_xblocks(self) -> None:
         api.upsert_xblock_index_doc(UsageKey.from_string(self.course_block_key))
 
-        mock_meilisearch.return_value.index.return_value.update_document.assert_not_called()
+        assert self.engine.calls_named("upsert") == []
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_xblock_tags(self, mock_meilisearch) -> None:
+    def test_index_xblock_tags(self) -> None:
         """
         Test indexing an XBlock with tags.
         """
-        # Tag XBlock (these internally call `upsert_content_object_tags_index_doc`)
+        # Tag XBlock (these internally call `upsert_content_object_index_doc`)
         tagging_api.tag_object(str(self.sequential.usage_key), self.taxonomyA, ["one", "two"])
+        self.assert_course_indexed(_with(self.full_doc_sequential, tags={
+            'taxonomy': ['A'],
+            'level0': ['A > one', 'A > two'],
+            'level1': [],
+            'level2': [],
+            'level3': [],
+        }))
+
         tagging_api.tag_object(str(self.sequential.usage_key), self.taxonomyB, ["three", "four"])
+        self.assert_course_indexed(_with(self.full_doc_sequential, tags={
+            'taxonomy': ['A', 'B'],
+            'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
+            'level1': [],
+            'level2': [],
+            'level3': [],
+        }))
+        assert len(self.engine.calls_named("upsert")) == 2
+        assert self.upserted_indexes() == {api.STUDIO_COURSE_INDEX_NAME}
 
-        # Build expected docs with tags at each stage
-        doc_sequential_with_tags1 = {
-            "id": self.doc_sequential["id"],
-            "tags": {
-                'taxonomy': ['A'],
-                'level0': ['A > one', 'A > two'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
-        doc_sequential_with_tags2 = {
-            "id": self.doc_sequential["id"],
-            "tags": {
-                'taxonomy': ['A', 'B'],
-                'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
-
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 2
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_sequential_with_tags1]),
-                call([doc_sequential_with_tags2]),
-            ],
-            any_order=True,
-        )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_COURSE_INDEX_NAME}
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_remove_xblock_tag_clears_index_tags(self, mock_meilisearch) -> None:
+    def test_remove_xblock_tag_clears_index_tags(self) -> None:
         """
         Test that removing tags from an XBlock clears tag facets in the index.
         """
         # Add a tag first so we can verify it is later cleared.
         tagging_api.tag_object(str(self.sequential.usage_key), self.taxonomyA, ["one"])
+        self.assert_course_indexed(_with(self.full_doc_sequential, tags={
+            "taxonomy": ["A"],
+            "level0": ["A > one"],
+            "level1": [],
+            "level2": [],
+            "level3": [],
+        }))
 
         # Remove all tags for taxonomyA from this object.
         tagging_api.tag_object(str(self.sequential.usage_key), self.taxonomyA, [])
 
-        doc_with_tag = {
-            "id": self.doc_sequential["id"],
-            "tags": {
-                "taxonomy": ["A"],
-                "level0": ["A > one"],
-                "level1": [],
-                "level2": [],
-                "level3": [],
-            },
-        }
-        doc_without_tags = {
-            "id": self.doc_sequential["id"],
-            "tags": copy.deepcopy(EMPTY_TAGS),
-        }
+        self.assert_course_indexed(self.full_doc_sequential)
 
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 2
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_with_tag]),
-                call([doc_without_tags]),
-            ],
-            any_order=True,
-        )
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_delete_index_xblock(self, mock_meilisearch) -> None:
+    def test_delete_index_xblock(self) -> None:
         """
         Test deleting an XBlock doc and its children docs from the index.
         """
+        api.upsert_xblock_index_doc(self.sequential.usage_key)
+        assert len(self.course_docs()) == 2
+
         api.delete_index_doc(self.sequential.usage_key, delete_children=True)
 
-        mock_meilisearch.return_value.index.return_value.delete_document.assert_called_once_with(
-            self.doc_sequential['id']
-        )
+        assert self.course_docs() == []
+        assert self.engine.calls_named("delete") == [
+            ("delete", api.STUDIO_COURSE_INDEX_NAME, (self.doc_sequential["id"],), None),
+            (
+                "delete",
+                api.STUDIO_COURSE_INDEX_NAME,
+                None,
+                (FilterGroup((FilterTerm("breadcrumbs.usage_key", (str(self.sequential.usage_key),)),)),),
+            ),
+        ]
 
-        mock_meilisearch.return_value.index.return_value.delete_documents.assert_called_once_with(
-            filter=f'breadcrumbs.usage_key = "{self.sequential.usage_key}"'
-        )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_COURSE_INDEX_NAME}
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_library_block_metadata(self, mock_meilisearch) -> None:
+    def test_index_library_block_metadata(self) -> None:
         """
         Test indexing a Library Block.
         """
         api.upsert_library_block_index_doc(self.problem1.usage_key)
 
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_called_once_with([self.doc_problem1])
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
+        assert self.library_docs() == [api.prepare_document(self.full_doc_problem1)]
+        assert self.upserted_indexes() == {api.STUDIO_LIBRARY_INDEX_NAME}
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_library_block_tags(self, mock_meilisearch) -> None:
+    def test_index_library_block_tags(self) -> None:
         """
         Test indexing an Library Block with tags.
         """
-
-        # Tag XBlock (these internally call `upsert_block_tags_index_docs`)
         tagging_api.tag_object(str(self.problem1.usage_key), self.taxonomyA, ["one", "two"])
+        self.assert_library_indexed(_with(self.full_doc_problem1, tags={
+            'taxonomy': ['A'],
+            'level0': ['A > one', 'A > two'],
+            'level1': [],
+            'level2': [],
+            'level3': [],
+        }))
+
         tagging_api.tag_object(str(self.problem1.usage_key), self.taxonomyB, ["three", "four"])
+        self.assert_library_indexed(_with(self.full_doc_problem1, tags={
+            'taxonomy': ['A', 'B'],
+            'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
+            'level1': [],
+            'level2': [],
+            'level3': [],
+        }))
+        assert self.upserted_indexes() == {api.STUDIO_LIBRARY_INDEX_NAME}
 
-        # Build expected docs with tags at each stage
-        doc_problem_with_tags1 = {
-            "id": self.doc_problem1["id"],
-            "tags": {
-                'taxonomy': ['A'],
-                'level0': ['A > one', 'A > two'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
-        doc_problem_with_tags2 = {
-            "id": self.doc_problem1["id"],
-            "tags": {
-                'taxonomy': ['A', 'B'],
-                'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
-
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 2
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_problem_with_tags1]),
-                call([doc_problem_with_tags2]),
-            ],
-            any_order=True,
-        )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_library_block_and_collections(self, mock_meilisearch) -> None:
+    def test_index_library_block_and_collections(self) -> None:
         """
         Test indexing an Library Block and the Collections it's in.
         """
@@ -872,203 +770,126 @@ class TestSearchApi(ModuleStoreTestCase):
                 description="Second Collection",
             )
 
-        # Add Problem1 to both Collections (these internally call `upsert_item_collections_index_docs` and
+        lib_access, _ = SearchAccess.objects.get_or_create(context_key=self.library.key)
+        doc_collection1 = {
+            "id": "lib-collectionorg1libcol1-283a79c9",
+            "block_id": collection1.collection_code,
+            "usage_key": f"lib-collection:org1:lib:{collection1.collection_code}",
+            "type": "collection",
+            "display_name": "Collection 1",
+            "description": "First Collection",
+            "num_children": 0,
+            "context_key": "lib:org1:lib",
+            "org": "org1",
+            "created": created_date.timestamp(),
+            "modified": created_date.timestamp(),
+            "access_id": lib_access.id,
+            "published": {
+                "num_children": 0
+            },
+            "breadcrumbs": [{"display_name": "Library"}],
+            "tags": EMPTY_TAGS,
+        }
+        doc_collection2 = _with(
+            doc_collection1,
+            id="lib-collectionorg1libcol2-46823d4d",
+            block_id=collection2.collection_code,
+            usage_key=f"lib-collection:org1:lib:{collection2.collection_code}",
+            display_name="Collection 2",
+            description="Second Collection",
+        )
+        self.assert_library_indexed(doc_collection1, doc_collection2)
+
+        # Add Problem1 to both Collections (these internally call `upsert_content_object_index_doc` and
         # `upsert_library_collection_index_doc`)
         # (adding in reverse order to test sorting of collection tag)
         updated_date = datetime(2023, 6, 7, 8, 9, 10, tzinfo=UTC)
-        for collection in (collection2, collection1):
-            with freeze_time(updated_date), self.captureOnCommitCallbacks(execute=True):
-                library_api.update_library_collection_items(
-                    self.library.key,
-                    collection_key=collection.collection_code,
-                    opaque_keys=[
-                        self.problem1.usage_key,
-                    ],
-                )
-
-        # Build expected docs at each stage
-        lib_access, _ = SearchAccess.objects.get_or_create(context_key=self.library.key)
-        doc_collection1_created = {
-            "id": "lib-collectionorg1libcol1-283a79c9",
-            "block_id": collection1.collection_code,
-            "usage_key": f"lib-collection:org1:lib:{collection1.collection_code}",
-            "type": "collection",
-            "display_name": "Collection 1",
-            "description": "First Collection",
-            "num_children": 0,
-            "context_key": "lib:org1:lib",
-            "org": "org1",
-            "created": created_date.timestamp(),
-            "modified": created_date.timestamp(),
-            "access_id": lib_access.id,
-            "published": {
-                "num_children": 0
-            },
-            "breadcrumbs": [{"display_name": "Library"}],
-        }
-        doc_collection2_created = {
-            "id": "lib-collectionorg1libcol2-46823d4d",
-            "block_id": collection2.collection_code,
-            "usage_key": f"lib-collection:org1:lib:{collection2.collection_code}",
-            "type": "collection",
-            "display_name": "Collection 2",
-            "description": "Second Collection",
-            "num_children": 0,
-            "context_key": "lib:org1:lib",
-            "org": "org1",
-            "created": created_date.timestamp(),
-            "modified": created_date.timestamp(),
-            "access_id": lib_access.id,
-            "published": {
-                "num_children": 0
-            },
-            "breadcrumbs": [{"display_name": "Library"}],
-        }
-        doc_collection2_updated = {
-            "id": "lib-collectionorg1libcol2-46823d4d",
-            "block_id": collection2.collection_code,
-            "usage_key": f"lib-collection:org1:lib:{collection2.collection_code}",
-            "type": "collection",
-            "display_name": "Collection 2",
-            "description": "Second Collection",
-            "num_children": 1,
-            "context_key": "lib:org1:lib",
-            "org": "org1",
-            "created": created_date.timestamp(),
-            "modified": updated_date.timestamp(),
-            "access_id": lib_access.id,
-            "published": {
-                "num_children": 0
-            },
-            "breadcrumbs": [{"display_name": "Library"}],
-        }
-        doc_collection1_updated = {
-            "id": "lib-collectionorg1libcol1-283a79c9",
-            "block_id": collection1.collection_code,
-            "usage_key": f"lib-collection:org1:lib:{collection1.collection_code}",
-            "type": "collection",
-            "display_name": "Collection 1",
-            "description": "First Collection",
-            "num_children": 1,
-            "context_key": "lib:org1:lib",
-            "org": "org1",
-            "created": created_date.timestamp(),
-            "modified": updated_date.timestamp(),
-            "access_id": lib_access.id,
-            "published": {
-                "num_children": 0
-            },
-            "breadcrumbs": [{"display_name": "Library"}],
-        }
-        doc_problem_with_collection1 = {
-            "id": self.doc_problem1["id"],
-            "collections": {
-                "display_name": ["Collection 2"],
-                "key": ["COL2"],
-            },
-        }
-        doc_problem_with_collection2 = {
-            "id": self.doc_problem1["id"],
-            "collections": {
-                "display_name": ["Collection 1", "Collection 2"],
-                "key": ["COL1", "COL2"],
-            },
-        }
-
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 6
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_collection1_created]),
-                call([doc_collection2_created]),
-                call([doc_collection2_updated]),
-                call([doc_collection1_updated]),
-                call([doc_problem_with_collection1]),
-                call([doc_problem_with_collection2]),
-            ],
-            any_order=True,
+        with freeze_time(updated_date), self.captureOnCommitCallbacks(execute=True):
+            library_api.update_library_collection_items(
+                self.library.key,
+                collection_key=collection2.collection_code,
+                opaque_keys=[self.problem1.usage_key],
+            )
+        self.assert_library_indexed(
+            _with(self.full_doc_problem1, collections={"display_name": ["Collection 2"], "key": ["COL2"]}),
         )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_delete_index_library_block(self, mock_meilisearch) -> None:
+        with freeze_time(updated_date), self.captureOnCommitCallbacks(execute=True):
+            library_api.update_library_collection_items(
+                self.library.key,
+                collection_key=collection1.collection_code,
+                opaque_keys=[self.problem1.usage_key],
+            )
+
+        self.assert_library_indexed(
+            _with(doc_collection1, num_children=1, modified=updated_date.timestamp()),
+            _with(doc_collection2, num_children=1, modified=updated_date.timestamp()),
+            _with(
+                self.full_doc_problem1,
+                collections={"display_name": ["Collection 1", "Collection 2"], "key": ["COL1", "COL2"]},
+            ),
+        )
+        assert self.upserted_indexes() == {api.STUDIO_LIBRARY_INDEX_NAME}
+
+    def test_delete_index_library_block(self) -> None:
         """
         Test deleting a Library Block doc from the index.
         """
+        api.upsert_library_block_index_doc(self.problem1.usage_key)
+
         api.delete_index_doc(self.problem1.usage_key)
 
-        mock_meilisearch.return_value.index.return_value.delete_document.assert_called_once_with(
-            self.doc_problem1['id']
-        )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
+        assert self.library_docs() == []
+        assert self.engine.calls_named("delete") == [
+            ("delete", api.STUDIO_LIBRARY_INDEX_NAME, (self.doc_problem1["id"],), None),
+        ]
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_delete_docs_with_context_key(self, mock_meilisearch) -> None:
+    def test_delete_docs_with_context_key(self) -> None:
         """
         Test deleting a all Block docs from the index using context_key.
         """
-        indexes = self._mock_indexes(mock_meilisearch)
+        api.rebuild_index()
 
         api.delete_docs_with_context_key(self.course.id)
+        assert self.course_docs() == []
+        assert len(self.library_docs()) == 6
+
         api.delete_docs_with_context_key(self.library.key)
+        assert self.library_docs() == []
 
-        indexes[api.STUDIO_COURSE_INDEX_NAME].delete_documents.assert_called_once_with(
-            filter=f'context_key = "{self.course.id}"'
-        )
-        indexes[api.STUDIO_LIBRARY_INDEX_NAME].delete_documents.assert_called_once_with(
-            filter=f'context_key = "{self.library.key}"'
-        )
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_content_library_metadata(self, mock_meilisearch) -> None:
+    def test_index_content_library_metadata(self) -> None:
         """
         Test indexing a whole content library.
         """
         api.upsert_content_library_index_docs(self.library.key)
 
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_called_once_with(
-            [self.doc_problem1, self.doc_problem2]
-        )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
+        assert self.library_docs() == [
+            api.prepare_document(self.full_doc_problem1), api.prepare_document(self.full_doc_problem2),
+        ]
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_tags_in_collections(self, mock_meilisearch) -> None:
-        # Tag collection
+    def test_index_full_content_library(self) -> None:
+        """
+        A full index of one library also writes its collections and containers.
+        """
+        api.upsert_content_library_index_docs(self.library.key, full_index=True)
+
+        assert len(self.library_docs()) == 6
+        self.assert_library_indexed(self.full_collection, self.full_unit, self.full_subsection, self.full_section)
+
+    def test_index_tags_in_collections(self) -> None:
         tagging_api.tag_object(str(self.collection_key), self.taxonomyA, ["one", "two"])
         tagging_api.tag_object(str(self.collection_key), self.taxonomyB, ["three", "four"])
 
-        # Build expected docs with tags at each stage
-        doc_collection_with_tags1 = {
-            "id": "lib-collectionorg1libmycol-5b647617",
-            "tags": {
-                'taxonomy': ['A'],
-                'level0': ['A > one', 'A > two'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
-        doc_collection_with_tags2 = {
-            "id": "lib-collectionorg1libmycol-5b647617",
-            "tags": {
-                'taxonomy': ['A', 'B'],
-                'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
+        self.assert_library_indexed(_with(self.full_collection, tags={
+            'taxonomy': ['A', 'B'],
+            'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
+            'level1': [],
+            'level2': [],
+            'level3': [],
+        }))
+        assert len(self.engine.calls_named("upsert")) == 2
 
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 2
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_collection_with_tags1]),
-                call([doc_collection_with_tags2]),
-            ],
-            any_order=True,
-        )
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_delete_collection(self, mock_meilisearch) -> None:
+    def test_delete_collection(self) -> None:
         """
         Test soft-deleting, restoring, and hard-deleting a collection.
         """
@@ -1086,35 +907,16 @@ class TestSearchApi(ModuleStoreTestCase):
                 ],
             )
 
-        doc_collection = copy.deepcopy(self.collection_dict)
-        doc_collection["num_children"] = 2
-        doc_collection["modified"] = updated_date.timestamp()
-        doc_problem_with_collection = {
-            "id": self.doc_problem1["id"],
-            "collections": {
-                "display_name": [self.collection.title],
-                "key": [self.collection.collection_code],
-            },
-        }
-        doc_unit_with_collection = {
-            "id": self.unit_dict["id"],
-            "collections": {
-                "display_name": [self.collection.title],
-                "key": [self.collection.collection_code],
-            },
-        }
+        in_collection = {"display_name": [self.collection.title], "key": [self.collection.collection_code]}
+        problem_in_collection = _with(self.full_doc_problem1, collections=in_collection)
+        unit_in_collection = _with(self.full_unit, collections=in_collection)
 
         # Should update the collection and its component
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 3
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_collection]),
-                call([doc_problem_with_collection]),
-                call([doc_unit_with_collection]),
-            ],
-            any_order=True,
+        self.assert_library_indexed(
+            _with(self.full_collection, num_children=2, modified=updated_date.timestamp()),
+            problem_in_collection,
+            unit_in_collection,
         )
-        mock_meilisearch.return_value.index.reset_mock()
 
         # Soft-delete the collection
         with self.captureOnCommitCallbacks(execute=True):
@@ -1123,32 +925,9 @@ class TestSearchApi(ModuleStoreTestCase):
                 self.collection.collection_code,
             )
 
-        doc_problem_without_collection = {
-            "id": self.doc_problem1["id"],
-            "collections": {'display_name': [], 'key': []},
-        }
-        doc_unit_without_collection = {
-            "id": self.unit_dict["id"],
-            "collections": {'display_name': [], 'key': []},
-        }
-
-        # Should delete the collection document
-        mock_meilisearch.return_value.index.return_value.delete_document.assert_called_once_with(
-            self.collection_dict["id"],
-        )
-        # ...and update the component's "collections" field
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_problem_without_collection]),
-                call([doc_unit_without_collection]),
-            ],
-            any_order=True,
-        )
-        mock_meilisearch.return_value.index.reset_mock()
-
-        # We need to mock get_document here so that when we restore the collection below, meilisearch knows the
-        # collection is being re-added, so it will update its components too.
-        mock_meilisearch.return_value.get_index.return_value.get_document.return_value = None
+        # Should delete the collection document and update the component's "collections" field
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.collection_dict["id"]) is None
+        self.assert_library_indexed(self.full_doc_problem1, self.full_unit)
 
         # Restore the collection
         restored_date = datetime(2023, 8, 9, 10, 11, 12, tzinfo=UTC)
@@ -1158,21 +937,12 @@ class TestSearchApi(ModuleStoreTestCase):
                 self.collection.collection_code,
             )
 
-        doc_collection = copy.deepcopy(self.collection_dict)
-        doc_collection["num_children"] = 2
-        doc_collection["modified"] = restored_date.timestamp()
-
         # Should update the collection and its component's "collections" field
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 3
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_collection]),
-                call([doc_problem_with_collection]),
-                call([doc_unit_with_collection]),
-            ],
-            any_order=True,
+        self.assert_library_indexed(
+            _with(self.full_collection, num_children=2, modified=restored_date.timestamp()),
+            problem_in_collection,
+            unit_in_collection,
         )
-        mock_meilisearch.return_value.index.reset_mock()
 
         # Hard-delete the collection
         with self.captureOnCommitCallbacks(execute=True):
@@ -1182,27 +952,17 @@ class TestSearchApi(ModuleStoreTestCase):
                 hard_delete=True,
             )
 
-        # Should delete the collection document
-        mock_meilisearch.return_value.index.return_value.delete_document.assert_called_once_with(
-            self.collection_dict["id"],
-        )
-        # ...and cascade delete updates the "collections" field for the associated components
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_problem_without_collection]),
-                call([doc_unit_without_collection]),
-            ],
-            any_order=True,
-        )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
+        # Should delete the collection document, and the cascade updates the "collections" field of its items
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.collection_dict["id"]) is None
+        self.assert_library_indexed(self.full_doc_problem1, self.full_unit)
+        assert self.upserted_indexes() == {api.STUDIO_LIBRARY_INDEX_NAME}
 
     @ddt.data(
         "unit",
         "subsection",
         "section",
     )
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_delete_index_container(self, container_type, mock_meilisearch) -> None:
+    def test_delete_index_container(self, container_type) -> None:
         """
         Test that the search index is updated correctly when a container is deleted.
 
@@ -1210,145 +970,71 @@ class TestSearchApi(ModuleStoreTestCase):
 
         Then test reverting/restoring the container.
         """
+        api.rebuild_index(include_courses=False)
         container = getattr(self, container_type)
         container_dict = getattr(self, f"{container_type}_dict")
-        update_doc_calls = []
 
         def clear_contents(data: dict):
-            return {
-                **data,
-                "num_children": 0,
-                "content": {
-                    "child_usage_keys": [],
-                    "child_display_names": [],
-                },
-            }
+            return _with(data, num_children=0, content={"child_usage_keys": [], "child_display_names": []})
+
         if container_type == "unit":
             # The parent subsection's "child_usage_keys" and "child_display_names" should be cleared:
-            update_doc_calls.append(call([clear_contents(self.subsection_dict)]))
+            updated_after_delete = [clear_contents(self.full_subsection)]
         elif container_type == "subsection":
-            # The parent section's "child_usage_keys" and "child_display_names" should be cleared:
-            update_doc_calls.append(call([clear_contents(self.section_dict)]))
-            # The subsection gets removed from the child unit's "subsections this is used in":
-            update_doc_calls.append(call([{
-                'id': self.unit_dict['id'],
-                'subsections': {'display_name': [], 'key': []},
-            }]))
-        elif container_type == "section":
-            # The subsection gets removed from the child unit's "subsections this is used in":
-            update_doc_calls.append(call([{
-                'id': self.subsection_dict['id'],
-                'sections': {'display_name': [], 'key': []},
-            }]))
+            updated_after_delete = [
+                # The parent section's "child_usage_keys" and "child_display_names" should be cleared:
+                clear_contents(self.full_section),
+                # The subsection gets removed from the child unit's "subsections this is used in":
+                _with(self.full_unit, subsections=NO_MEMBERSHIP),
+            ]
+        else:
+            # The section gets removed from the child subsection's "sections this is used in":
+            updated_after_delete = [_with(self.full_subsection, sections=NO_MEMBERSHIP)]
 
         # Note: because TestCase keeps the transaction open, we need self.captureOnCommitCallbacks(execute=True) to
         # ensure events get emitted here as if this part were its own transaction as it normally would be.
         with self.captureOnCommitCallbacks(execute=True):
             library_api.delete_container(container.container_key)
 
-        mock_meilisearch.return_value.index.return_value.delete_document.assert_called_once_with(
-            container_dict["id"],
-        )
-        # Parent containers index data is updated.
-        if update_doc_calls:
-            mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-                update_doc_calls,
-                any_order=True,
-            )
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, container_dict["id"]) is None
+        self.assert_library_indexed(*updated_after_delete)
 
-        # Restore
+        # Restore: the parent containers' index data is updated again.
         with self.captureOnCommitCallbacks(execute=True):
             library_api.restore_container(container.container_key)
-        if container_type == "unit":
-            update_doc_calls.append(call([self.subsection_dict]))
-        elif container_type == "subsection":
-            update_doc_calls.append(call([self.section_dict]))
-            update_doc_calls.append(call([{
-                'id': self.unit_dict['id'],
-                'subsections': {
-                    'display_name': [self.subsection_dict['display_name']],
-                    'key': [self.subsection_key],
-                },
-            }]))
-        elif container_type == "section":
-            update_doc_calls.append(call([{
-                'id': self.subsection_dict['id'],
-                'sections': {
-                    'display_name': [self.section_dict['display_name']],
-                    'key': [self.section_key],
-                },
-            }]))
-        # Parent containers index data is updated on restore again.
-        if update_doc_calls:
-            mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-                update_doc_calls,
-                any_order=True,
-            )
+        self.assert_library_indexed(self.full_unit, self.full_subsection, self.full_section)
 
     @ddt.data(
         "unit",
         "subsection",
         "section",
     )
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_library_container_metadata(self, container_type, mock_meilisearch) -> None:
+    def test_index_library_container_metadata(self, container_type) -> None:
         """
         Test indexing a Library Container.
         """
         container = getattr(self, container_type)
-        container_dict = getattr(self, f"{container_type}_dict")
         api.upsert_library_container_index_doc(container.container_key)
 
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_called_once_with([container_dict])
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
+        assert self.library_docs() == [api.prepare_document(getattr(self, f"full_{container_type}"))]
 
-    @ddt.data(
-        ("unit", "lctorg1libunitunit-1-e4527f7c"),
-        ("subsection", "lctorg1libsubsectionsubsection-1-cf808309"),
-        ("section", "lctorg1libsectionsection-1-dc4791a4"),
-    )
-    @ddt.unpack
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_index_tags_in_containers(self, container_type, container_id, mock_meilisearch) -> None:
+    @ddt.data("unit", "subsection", "section")
+    def test_index_tags_in_containers(self, container_type) -> None:
         container_key = getattr(self, f"{container_type}_key")
 
-        # Tag container
         tagging_api.tag_object(container_key, self.taxonomyA, ["one", "two"])
         tagging_api.tag_object(container_key, self.taxonomyB, ["three", "four"])
 
-        # Build expected docs with tags at each stage
-        doc_unit_with_tags1 = {
-            "id": container_id,
-            "tags": {
-                'taxonomy': ['A'],
-                'level0': ['A > one', 'A > two'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
-        doc_unit_with_tags2 = {
-            "id": container_id,
-            "tags": {
-                'taxonomy': ['A', 'B'],
-                'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
-                'level1': [],
-                'level2': [],
-                'level3': [],
-            }
-        }
+        self.assert_library_indexed(_with(getattr(self, f"full_{container_type}"), tags={
+            'taxonomy': ['A', 'B'],
+            'level0': ['A > one', 'A > two', 'B > four', 'B > three'],
+            'level1': [],
+            'level2': [],
+            'level3': [],
+        }))
+        assert len(self.engine.calls_named("upsert")) == 2
 
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 2
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                call([doc_unit_with_tags1]),
-                call([doc_unit_with_tags2]),
-            ],
-            any_order=True,
-        )
-
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_block_in_units(self, mock_meilisearch) -> None:
+    def test_block_in_units(self) -> None:
         """Test that search index is updated correctly when we add a problem block to a unit"""
         # Note: because TestCase keeps the transaction open, we need self.captureOnCommitCallbacks(execute=True) to
         # ensure events get emitted here as if this part were its own transaction as it normally would be.
@@ -1359,48 +1045,29 @@ class TestSearchApi(ModuleStoreTestCase):
                 None,
             )
 
-        doc_block_with_units = {
-            "id": self.doc_problem1["id"],
-            "units": {
-                "display_name": [self.unit.display_name],
-                "key": [self.unit_key],
-            },
-        }
-        new_unit_dict = {
-            **self.unit_dict,
-            "num_children": 1,
-            'content': {
+        self.assert_library_indexed(
+            # The problem block's index document gets updated so that its "[parent] units" field lists the new unit
+            _with(self.full_doc_problem1, units={"display_name": [self.unit.display_name], "key": [self.unit_key]}),
+            # Update the parent unit so that the problem block is in "child_usage_keys" and "child_display_names"
+            _with(self.full_unit, num_children=1, content={
                 'child_usage_keys': [self.doc_problem1["usage_key"]],
                 'child_display_names': [self.doc_problem1["display_name"]],
-            }
-        }
-
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 4
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                # The problem block's index document gets updated so that its "[parent] units" field lists the new unit
-                call([doc_block_with_units]),
-                # Update the parent unit so that the problem block is in "child_usage_keys" and "child_display_names"
-                call([new_unit_dict]),
-                # The ancestor containers are updated too, because they're included as dependencies in the event.
-                # We don't really need this.
-                call([self.subsection_dict]),
-                call([self.section_dict]),
-            ],
-            any_order=True,
+            }),
+            # The ancestor containers are updated too, because they're included as dependencies in the event.
+            self.full_subsection,
+            self.full_section,
         )
-        assert self._indexes_used(mock_meilisearch) == {api.STUDIO_LIBRARY_INDEX_NAME}
+        assert self.upserted_indexes() == {api.STUDIO_LIBRARY_INDEX_NAME}
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_units_in_subsection(self, mock_meilisearch) -> None:
+    def test_units_in_subsection(self) -> None:
         """Test adding a unit to a subsection"""
 
         # First, remove all children from the subsection:
         with self.captureOnCommitCallbacks(execute=False):  # suppress events
             library_api.update_container_children(self.subsection.container_key, [], None)
 
-        # We suppresssed events just now so we don't expect Meilisearch to have updated
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 0
+        # We suppresssed events just now so we don't expect the index to have been updated
+        assert self.engine.calls_named("upsert") == []
 
         # Now add the unit to the subsection - this is what we want to test.
         # Note: because TestCase keeps the transaction open, we need self.captureOnCommitCallbacks(execute=True) to
@@ -1412,43 +1079,23 @@ class TestSearchApi(ModuleStoreTestCase):
                 None,
             )
 
-        doc_block_with_subsections = {
-            "id": self.unit_dict["id"],
-            "subsections": {
-                "display_name": [self.subsection.display_name],
-                "key": [self.subsection_key],
-            },
-        }
-        new_subsection_dict = {
-            **self.subsection_dict,
-            "num_children": 1,
-            'content': {
-                'child_usage_keys': [self.unit_key],
-                'child_display_names': [self.unit.display_name]
-            }
-        }
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 3
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                # The unit isn't directly modified but its "parent subsections: ..." field must be updated:
-                call([doc_block_with_subsections]),
-                # Update the parent subsection so that the new unit is in "child_usage_keys" and "child_display_names"
-                call([new_subsection_dict]),
-                # The ancestor section is updated too because it's included in the event. We don't really need this.
-                call([self.section_dict]),
-            ],
-            any_order=True,
+        self.assert_library_indexed(
+            # The unit isn't directly modified but its "parent subsections: ..." field must be updated:
+            self.full_unit,
+            # Update the parent subsection so that the new unit is in "child_usage_keys" and "child_display_names"
+            self.full_subsection,
+            # The ancestor section is updated too because it's included in the event. We don't really need this.
+            self.full_section,
         )
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_section_in_subsections(self, mock_meilisearch) -> None:
+    def test_section_in_subsections(self) -> None:
         """Test that search index is updated correctly when we add a subsection to a section"""
 
         # Setup: first, remove all children from the section:
         with self.captureOnCommitCallbacks(execute=False):  # suppress events
             library_api.update_container_children(self.section.container_key, [], None)
-        # We suppresssed events just now so we don't expect Meilisearch to have updated
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 0
+        # We suppresssed events just now so we don't expect the index to have been updated
+        assert self.engine.calls_named("upsert") == []
 
         # Now add the subsection to the section - this is what we want to test.
         # Note: because TestCase keeps the transaction open, we need self.captureOnCommitCallbacks(execute=True) to
@@ -1460,98 +1107,39 @@ class TestSearchApi(ModuleStoreTestCase):
                 None,
             )
 
-        doc_block_with_sections = {
-            "id": self.subsection_dict["id"],
-            "sections": {
-                "display_name": [self.section.display_name],
-                "key": [self.section_key],
-            },
-        }
-        new_section_dict = {
-            **self.section_dict,
-            "num_children": 1,
-            'content': {
-                'child_usage_keys': [self.subsection_key],
-                'child_display_names': [self.subsection.display_name],
-            }
-        }
-        assert mock_meilisearch.return_value.index.return_value.update_documents.call_count == 2
-        mock_meilisearch.return_value.index.return_value.update_documents.assert_has_calls(
-            [
-                # The subsection isn't directly modified but its "parent sections: ..." field must be updated:
-                call([doc_block_with_sections]),
-                # Update the parent section so that the new subsection is in "child_usage_keys" & "child_display_names"
-                call([new_section_dict]),
-            ],
-            any_order=True,
+        self.assert_library_indexed(
+            # The subsection isn't directly modified but its "parent sections: ..." field must be updated:
+            self.full_subsection,
+            # Update the parent section so that the new subsection is in "child_usage_keys" & "child_display_names"
+            self.full_section,
         )
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_fetch_block_types(self, mock_meilisearch):
-        from openedx.core.djangoapps.content.search.api import fetch_block_types
+    def test_count_course_blocks(self) -> None:
+        api.index_course(self.course.id)
 
-        mock_index = mock_meilisearch.return_value.get_index.return_value
-        fetch_block_types('context_key = test')
-
-        mock_meilisearch.return_value.get_index.assert_called_once_with(api.STUDIO_COURSE_INDEX_NAME)
-        mock_index.search.assert_called_once_with(
-            "",
-            {
-                "facets": ["block_type"],
-                "filter": ['context_key = test'],
-                "limit": 0,
-            }
+        count = api.count_course_blocks(
+            str(self.course.id), ancestor_usage_keys=[str(self.sequential.usage_key)],
         )
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_get_all_blocks_from_context(self, mock_meilisearch):
-        from openedx.core.djangoapps.content.search.api import get_all_blocks_from_context
+        # The vertical sits under the sequential
+        assert count == 1
+        assert api.count_course_blocks(str(self.course.id), ancestor_usage_keys=[]) == 0
 
-        mock_index = mock_meilisearch.return_value.get_index.return_value
-        expected_result = [
-            {"usage_key": "block-v1:test+type@html+block@1"},
-            {"usage_key": "block-v1:test+type@video+block@2"},
+    def test_get_all_blocks_from_context(self) -> None:
+        api.index_course(self.course.id)
+
+        # Pages of SEARCH_PAGE_SIZE, so a page size of 1 takes one query per block plus none past the end
+        with patch.object(api, "SEARCH_PAGE_SIZE", 1):
+            result = list(api.get_all_blocks_from_context(context_key=str(self.course.id)))
+
+        assert [block["usage_key"] for block in result] == [
+            self.doc_sequential["usage_key"], self.doc_vertical["usage_key"],
+        ] or [block["usage_key"] for block in result] == [
+            self.doc_vertical["usage_key"], self.doc_sequential["usage_key"],
         ]
-
-        # Simulate two pages: one with results and one empty (while loop ends)
-        mock_index.search.side_effect = [
-            {
-                "hits": expected_result,
-                "estimatedTotalHits": 1200,
-            },
-            {
-                "hits": [],
-                "estimatedTotalHits": 1200,
-            },
-        ]
-
-        result = list(get_all_blocks_from_context(
-            context_key="course-v1:TestOrg+TestCourse+TestRun",
-            extra_attributes_to_retrieve=["display_name"],
-        ))
-
-        assert result == expected_result
-        assert mock_index.search.call_count == 2
-        mock_index.search.assert_any_call(
-            "",
-            {
-                "filter": ['context_key = "course-v1:TestOrg+TestCourse+TestRun"'],
-                "limit": 1000,
-                "offset": 0,
-                "attributesToRetrieve": ["usage_key", "display_name"],
-            }
-        )
-
-        mock_index.search.assert_any_call(
-            "",
-            {
-                "filter": ['context_key = "course-v1:TestOrg+TestCourse+TestRun"'],
-                "limit": 1000,
-                "offset": 1000,
-                "attributesToRetrieve": ["usage_key", "display_name"],
-            }
-        )
-        mock_meilisearch.return_value.get_index.assert_called_once_with(api.STUDIO_COURSE_INDEX_NAME)
+        searches = self.engine.calls_named("search")
+        assert len(searches) == 2
+        assert {entry[1] for entry in searches} == {api.STUDIO_COURSE_INDEX_NAME}
 
     @ddt.data(
         (CourseKey, "course-v1:org1+test_course+test_run", "course"),
@@ -1563,88 +1151,54 @@ class TestSearchApi(ModuleStoreTestCase):
         (LibraryContainerLocator, "lct:org1:lib:unit:unit-1", "library"),
     )
     @ddt.unpack
-    def test_index_name_for_key(self, key_type, key_str, expected, mock_meilisearch) -> None:
+    def test_use_case_for_key(self, key_type, key_str, expected) -> None:
         """
         Modulestore content (courses, legacy libraries) routes to the course index, Libraries V2 content to the
         library index.
         """
-        expected_index = {"course": api.STUDIO_COURSE_INDEX_NAME, "library": api.STUDIO_LIBRARY_INDEX_NAME}[expected]
-        assert api._index_name_for_key(key_type.from_string(key_str)) == expected_index  # pylint: disable=protected-access
+        expected_use_case = {"course": api.STUDIO_COURSE_USE_CASE, "library": api.STUDIO_LIBRARY_USE_CASE}[expected]
+        assert api._use_case_for_key(key_type.from_string(key_str)) == expected_use_case  # pylint: disable=protected-access
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_update_during_rebuild_uses_that_index_temp_index(self, mock_meilisearch) -> None:
+    def test_update_during_rebuild_writes_to_the_target(self) -> None:
         """
-        While the library index is being rebuilt, library writes also go to its temporary index.
-        Course writes are unaffected by the library rebuild lock.
+        While the library index is being rebuilt, library writes also reach the rebuild target, so they survive
+        the swap. Course writes are unaffected by the library rebuild.
         """
-        indexes = self._mock_indexes(mock_meilisearch)
-
-        with api._index_rebuild_lock(api.STUDIO_LIBRARY_INDEX_NAME):  # pylint: disable=protected-access
+        def source():
             api.upsert_library_block_index_doc(self.problem1.usage_key)
             api.upsert_xblock_index_doc(self.sequential.usage_key, recursive=False)
+            yield search_api.SourceBatch(unit="empty", documents=[])
 
-        indexes[api.STUDIO_LIBRARY_INDEX_NAME + "_new"].update_documents.assert_called_once_with([self.doc_problem1])
-        indexes[api.STUDIO_LIBRARY_INDEX_NAME].update_documents.assert_called_once_with([self.doc_problem1])
-        indexes[api.STUDIO_COURSE_INDEX_NAME].update_documents.assert_called_once_with([self.doc_sequential])
-        assert api.STUDIO_COURSE_INDEX_NAME + "_new" not in indexes
+        search_api.rebuild(api.STUDIO_LIBRARY_USE_CASE, source)
 
-    @override_settings(MEILISEARCH_ENABLED=True)
-    def test_delete_library_docs_from_missing_course_index(self, mock_meilisearch) -> None:
-        """
-        Cleaning up the course index does nothing if there is no course index yet.
-        """
-        mock_meilisearch.return_value.get_index.side_effect = MeilisearchApiError(
-            "Not found", Mock(text='{"code":"index_not_found"}')
-        )
-
-        api.delete_library_docs_from_course_index()
-
-        mock_meilisearch.return_value.index.assert_not_called()
+        assert self.library_docs() == [api.prepare_document(self.full_doc_problem1)]
+        assert self.course_docs() == [api.prepare_document(self.full_doc_sequential)]
 
 
-def _wait_for_meili_task(*args, **kwargs):
-    """
-    Call the module-private helper under test.
-
-    Wrapped rather than aliased at module level: `api` is imported inside a try/except above
-    because it raises in the LMS, so resolving the attribute at import time would break
-    collection on LMS test runs even though these tests are CMS-only.
-    """
-    return api._wait_for_meili_task(*args, **kwargs)  # pylint: disable=protected-access
-
-
-@override_settings(MEILISEARCH_ENABLED=True)
 @skip_unless_cms
-class TestWaitForMeiliTaskTimeout(TestCase):
+class TestWaitForWrite(TestCase):
     """
-    Tests for the bounded wait in ``_wait_for_meili_task``.
+    Tests for the bounded wait in ``_wait_for_write``.
     """
-
-    def setUp(self):
-        super().setUp()
-        api.clear_meilisearch_client()
-
-    def tearDown(self):
-        super().tearDown()
-        api.clear_meilisearch_client()
+    # pylint: disable=protected-access
 
     @staticmethod
-    def _client_with_status(status):
-        """A Meilisearch client whose tasks never leave ``status``."""
-        client = MagicMock()
-        client.get_task.return_value = MagicMock(status=status, error=None)
-        return client
+    def _check_write_returning(*complete):
+        """A check_write whose successive results have the given completion flags."""
+        return patch.object(
+            search_api, "check_write", side_effect=[WriteReceipt(task_id=1, complete=flag) for flag in complete],
+        )
 
     def test_returns_false_once_the_timeout_elapses(self):
         """
-        A task that never finishes must not block the caller past the timeout.
+        A write that never finishes must not block the caller past the timeout.
 
-        This is the whole point of the bound: the documents have already been accepted by
-        Meilisearch and will be applied regardless, so there is nothing to gain by waiting.
+        This is the whole point of the bound: the documents have already been accepted by the engine and will be
+        applied regardless, so there is nothing to gain by waiting.
         """
-        with patch.object(api, "_MEILI_CLIENT", self._client_with_status("processing")):
+        with patch.object(search_api, "check_write", return_value=WriteReceipt(task_id=1)):
             started = time.monotonic()
-            completed = _wait_for_meili_task(MagicMock(task_uid=1), timeout=0.5)
+            completed = api._wait_for_write(api.STUDIO_LIBRARY_USE_CASE, WriteReceipt(task_id=1), timeout=0.5)
             elapsed = time.monotonic() - started
 
         assert completed is False
@@ -1656,72 +1210,75 @@ class TestWaitForMeiliTaskTimeout(TestCase):
         """
         The backoff caps at 2s, so a naive implementation would overshoot a shorter timeout.
         """
-        with patch.object(api, "_MEILI_CLIENT", self._client_with_status("enqueued")):
+        with patch.object(search_api, "check_write", return_value=WriteReceipt(task_id=1)):
             started = time.monotonic()
-            _wait_for_meili_task(MagicMock(task_uid=2), timeout=0.1)
+            api._wait_for_write(api.STUDIO_LIBRARY_USE_CASE, WriteReceipt(task_id=1), timeout=0.1)
             elapsed = time.monotonic() - started
 
         assert elapsed < 2
 
-    def test_returns_true_when_the_task_succeeds(self):
-        with patch.object(api, "_MEILI_CLIENT", self._client_with_status("succeeded")):
-            assert _wait_for_meili_task(MagicMock(task_uid=3), timeout=5) is True
+    def test_returns_true_when_the_write_completes(self):
+        with self._check_write_returning(True):
+            assert api._wait_for_write(api.STUDIO_LIBRARY_USE_CASE, WriteReceipt(task_id=1), timeout=5) is True
+
+    def test_complete_receipt_needs_no_check(self):
+        """Typesense writes are complete when they return, so there is nothing to poll."""
+        with patch.object(search_api, "check_write") as check_write:
+            assert api._wait_for_write(api.STUDIO_LIBRARY_USE_CASE, WriteReceipt(complete=True)) is True
+        check_write.assert_not_called()
 
     def test_raises_on_failure_rather_than_reporting_completion(self):
-        with patch.object(api, "_MEILI_CLIENT", self._client_with_status("failed")):
-            with pytest.raises(MeilisearchError):
-                _wait_for_meili_task(MagicMock(task_uid=4), timeout=5)
+        with patch.object(search_api, "check_write", side_effect=WriteFailed("failed")):
+            with pytest.raises(WriteFailed):
+                api._wait_for_write(api.STUDIO_LIBRARY_USE_CASE, WriteReceipt(task_id=1), timeout=5)
 
     def test_waits_indefinitely_by_default(self):
         """
         Omitting ``timeout`` must keep the historical behaviour, which reindex and the management
-        commands rely on. Verified by letting the task complete on the second poll.
+        commands rely on. Verified by letting the write complete on the second poll.
         """
-        client = MagicMock()
-        client.get_task.side_effect = [
-            MagicMock(status="processing", error=None),
-            MagicMock(status="succeeded", error=None),
-        ]
-        with patch.object(api, "_MEILI_CLIENT", client):
-            assert _wait_for_meili_task(MagicMock(task_uid=5)) is True
-        assert client.get_task.call_count == 2
+        with self._check_write_returning(False, True) as check_write:
+            assert api._wait_for_write(api.STUDIO_LIBRARY_USE_CASE, WriteReceipt(task_id=1)) is True
+        assert check_write.call_count == 2
 
 
 @skip_unless_cms
-@override_settings(MEILISEARCH_ENABLED=True)
-@patch("openedx.core.djangoapps.content.search.api._wait_for_meili_task")
-@patch("openedx.core.djangoapps.content.search.api.MeilisearchClient")
+@patch("openedx.core.djangoapps.content.search.api._wait_for_write")
 class TestDocumentWriteWaitTimeout(TestCase):
     """
-    Tests for how long the incremental document write helpers wait on Meilisearch.
+    Tests for how long the incremental document write helpers wait on the search engine.
     """
     # pylint: disable=protected-access
 
     def setUp(self) -> None:
         super().setUp()
-        api.clear_meilisearch_client()
-        self.addCleanup(api.clear_meilisearch_client)
+        start_in_memory_search(self)
 
-    def test_document_writes_pass_wait_timeout_through(self, mock_meilisearch, mock_wait) -> None:
+    def _write(self, **kwargs) -> None:
+        api._upsert_docs(api.STUDIO_LIBRARY_USE_CASE, [{"id": "a"}], **kwargs)
+        api._delete_docs(api.STUDIO_LIBRARY_USE_CASE, doc_ids=["a"], **kwargs)
+        api._delete_docs(
+            api.STUDIO_LIBRARY_USE_CASE,
+            filters=(FilterGroup((FilterTerm("context_key", ("x",)),)),),
+            **kwargs,
+        )
+
+    def test_document_writes_pass_wait_timeout_through(self, mock_wait) -> None:
         """
         Incremental document writes and deletes wait at most the caller's wait_timeout.
         """
-        api._update_index_docs("idx", [{"id": "a"}], wait_timeout=api.SYNC_INDEX_WAIT_TIMEOUT)
-        api._delete_index_doc("idx", "a", wait_timeout=api.SYNC_INDEX_WAIT_TIMEOUT)
-        api._delete_documents("idx", 'context_key = "x"', wait_timeout=api.SYNC_INDEX_WAIT_TIMEOUT)
+        self._write(wait_timeout=api.SYNC_INDEX_WAIT_TIMEOUT)
 
         assert mock_wait.call_count == 3
         for wait_call in mock_wait.call_args_list:
-            assert wait_call.kwargs == {"timeout": api.SYNC_INDEX_WAIT_TIMEOUT}
+            assert wait_call.args[2] == api.SYNC_INDEX_WAIT_TIMEOUT
 
-    def test_document_writes_wait_indefinitely_by_default(self, mock_meilisearch, mock_wait) -> None:
+    def test_document_writes_wait_indefinitely_by_default(self, mock_wait) -> None:
         """
-        Without a wait_timeout (the Celery worker path), document writes wait as long as Meilisearch takes.
+        Without a wait_timeout (the Celery worker path), document writes wait as long as the engine takes.
         """
-        api._update_index_docs("idx", [{"id": "a"}])
-        api._delete_index_doc("idx", "a")
-        api._delete_documents("idx", 'context_key = "x"')
+        self._write()
 
         assert mock_wait.call_count == 3
         for wait_call in mock_wait.call_args_list:
-            assert wait_call.kwargs == {"timeout": None}
+            assert wait_call.args[2] is None

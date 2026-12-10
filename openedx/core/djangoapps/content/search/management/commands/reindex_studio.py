@@ -1,5 +1,5 @@
 """
-Command to queue incremental population of the Studio Meilisearch search index.
+Command to queue incremental population of the Studio search indexes.
 
 Index creation, configuration, and schema reconciliation are handled
 automatically via the post_migrate signal. This command is solely
@@ -82,8 +82,11 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        if not api.is_meilisearch_enabled():
-            raise CommandError("Meilisearch is not enabled. Please set MEILISEARCH_ENABLED to True in your settings.")
+        if not api.is_studio_search_enabled():
+            raise CommandError(
+                "Studio search is not enabled. Configure a backend in OPENEDX_SEARCH_BACKENDS and select it with "
+                "OPENEDX_SEARCH_DEFAULT_BACKEND."
+            )
 
         if options["reset"]:
             log.warning(

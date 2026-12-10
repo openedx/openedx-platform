@@ -1,8 +1,8 @@
 """
 Defines asynchronous celery task for content indexing
 
-Every task here talks to Meilisearch, so every task inherits whatever latency the
-search backend is having. Three of the knobs below bound that:
+Every task here talks to the search engine through openedx-search, so every task
+inherits whatever latency the search backend is having. Three of the knobs below bound that:
 
 ``max_retries`` bounds the number of attempts. It is the only one of the three that
 also applies on the inline path: the signal handlers in ``handlers.py`` run several
@@ -12,12 +12,12 @@ runs an eager retry immediately, so the backoff below does not slow that path do
 only the attempt count limits it.
 
 ``retry_backoff`` / ``retry_backoff_max`` / ``retry_jitter`` bound how hard a queued
-retry storm hits a struggling Meilisearch. Celery's default is a flat 180s, which is
+retry storm hits a struggling search engine. Celery's default is a flat 180s, which is
 both too long for the request-path tasks and unjittered for the rest.
 
 ``soft_time_limit`` / ``time_limit`` bound a single attempt. These are enforced by the
 worker's prefork pool and are therefore ignored under ``.apply()``; they exist so a
-task that blocks on Meilisearch cannot occupy a worker slot indefinitely.
+task that blocks on the search engine cannot occupy a worker slot indefinitely.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ import logging
 
 from celery import shared_task
 from celery_utils.logged_task import LoggedTask
-from meilisearch.errors import MeilisearchError
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from opaque_keys.edx.locator import (
     LibraryCollectionLocator,
@@ -34,17 +33,23 @@ from opaque_keys.edx.locator import (
     LibraryLocatorV2,
     LibraryUsageLocatorV2,
 )
+from openedx_search.adapters import AdapterError
+from openedx_search.api import RebuildInProgress, SchemaVersionMismatch
 
 from . import api
 
 log = logging.getLogger(__name__)
+
+# AdapterError covers a failed write and an engine that could not be reached. SchemaVersionMismatch is raised
+# while a schema migration rebuild holds the index; the retry outlasts a short migration window.
+_RETRY_FOR = (AdapterError, SchemaVersionMismatch)
 
 # Tasks the handlers run inline with .apply(), so their attempts land inside a Studio
 # HTTP request. Each is a single-document write; two extra attempts is the useful
 # amount before the caller is better off failing fast.
 _REQUEST_PATH_TASK = {
     "base": LoggedTask,
-    "autoretry_for": (MeilisearchError, ConnectionError),
+    "autoretry_for": _RETRY_FOR,
     "max_retries": 2,
     "retry_backoff": 1,
     "retry_backoff_max": 8,
@@ -57,7 +62,7 @@ _REQUEST_PATH_TASK = {
 # more attempts and a longer per-attempt budget.
 _BACKGROUND_TASK = {
     "base": LoggedTask,
-    "autoretry_for": (MeilisearchError, ConnectionError),
+    "autoretry_for": _RETRY_FOR,
     "max_retries": 3,
     "retry_backoff": True,
     "retry_backoff_max": 60,
@@ -70,7 +75,7 @@ _BACKGROUND_TASK = {
 # modulestore before writing, which legitimately takes minutes on a large context.
 _BULK_TASK = {
     "base": LoggedTask,
-    "autoretry_for": (MeilisearchError, ConnectionError),
+    "autoretry_for": _RETRY_FOR,
     "max_retries": 2,
     "retry_backoff": True,
     "retry_backoff_max": 300,
@@ -122,7 +127,7 @@ def upsert_library_block_index_doc(usage_key_str: str, wait_timeout: float | Non
     """
     Celery task to update the content index document for a library block
 
-    ``wait_timeout`` bounds how long to wait for Meilisearch to apply the update. Callers running
+    ``wait_timeout`` bounds how long to wait for the search engine to apply the update. Callers running
     this eagerly inside a request should pass it; a real celery worker can leave it as None.
     """
     usage_key = LibraryUsageLocatorV2.from_string(usage_key_str)
@@ -241,7 +246,7 @@ def delete_course_index_docs(course_key_str: str) -> None:
 # IncrementalIndexCompleted rather than starting over.
 @shared_task(
     base=LoggedTask,
-    autoretry_for=(MeilisearchError, ConnectionError),
+    autoretry_for=_RETRY_FOR,
     max_retries=3,
     retry_backoff=True,
     retry_backoff_max=600,
@@ -249,33 +254,30 @@ def delete_course_index_docs(course_key_str: str) -> None:
 )
 def rebuild_index_incremental() -> None:
     """
-    Celery task to incrementally populate the Studio Meilisearch index.
+    Celery task to incrementally populate the Studio search indexes.
 
     Uses IncrementalIndexCompleted to track progress and resume from where
     it left off if interrupted. Safe to call multiple times — already-indexed
     contexts are skipped.
 
-    If a rebuild is already in progress (lock held), the task exits gracefully.
+    If a rebuild is already in progress, the task exits gracefully.
     """
     log.info("Starting incremental Studio search index population...")
 
     try:
         api.rebuild_index(status_cb=log.info, incremental=True)
-    except RuntimeError as exc:
-        # rebuild_index -> _using_temp_index or lock contention
-        if "already in progress" in str(exc).lower():
-            log.warning(
-                "Studio index population skipped: a rebuild is already in progress. Will retry later if re-enqueued."
-            )
-            return
-        raise
+    except RebuildInProgress:
+        log.warning(
+            "Studio index population skipped: a rebuild is already in progress. Will retry later if re-enqueued."
+        )
+        return
 
     log.info("Incremental Studio search index population complete.")
 
 
 @shared_task(
     base=LoggedTask,
-    autoretry_for=(MeilisearchError, ConnectionError),
+    autoretry_for=_RETRY_FOR,
     max_retries=3,
     retry_backoff=True,
 )
@@ -289,10 +291,8 @@ def rebuild_library_index() -> None:
 
     try:
         api.rebuild_index(status_cb=log.info, include_courses=False)
-    except RuntimeError as exc:
-        if "already in progress" in str(exc).lower():
-            log.warning("Studio library index rebuild skipped: a rebuild is already in progress.")
-            return
-        raise
+    except RebuildInProgress:
+        log.warning("Studio library index rebuild skipped: a rebuild is already in progress.")
+        return
 
     log.info("Studio library index rebuild complete.")
