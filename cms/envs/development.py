@@ -132,12 +132,12 @@ MEILISEARCH_ENABLED = True
 MEILISEARCH_URL = "http://localhost:7700"
 MEILISEARCH_PUBLIC_URL = "http://localhost:7700"
 
-# Namespace Meilisearch indexes so a dev instance doesn't collide with other indexes on a shared
+# Namespace the Studio search indexes so a dev instance doesn't collide with other indexes on a shared
 # Meilisearch. "openedx_" is a sensible default; the base default in cms/envs/common.py is "".
 # TODO: long term this default should move up to cms/envs/common.py, but changing it there is a
 # breaking change for existing deployments (their unprefixed indexes would need a reindex), so we
 # set it here for development only until that migration is handled separately.
-MEILISEARCH_INDEX_PREFIX = "openedx_"
+CONTENT_SEARCH_INDEX_PREFIX = "openedx_"
 
 # Meilisearch derives every API key's value as HMAC-SHA256(master_key, key_uid): you choose the
 # UID, and Meilisearch determines the key value. By fixing both the master key and the UID as shared

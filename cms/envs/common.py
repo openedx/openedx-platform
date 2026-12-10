@@ -917,6 +917,7 @@ INSTALLED_APPS = [
     'openedx.core.djangoapps.content_tagging',
 
     # Search
+    'openedx_search',
     'openedx.core.djangoapps.content.search',
 
     # For Programs API
@@ -1396,12 +1397,14 @@ MEILISEARCH_ENABLED = False
 MEILISEARCH_URL = "http://meilisearch"
 # URL that browsers (end users) can use to reach Meilisearch. Should be HTTPS in production.
 MEILISEARCH_PUBLIC_URL = "http://meilisearch.example.com"
-# To support multi-tenancy, you can prefix all indexes with a common key like "sandbox7-"
-# and use a restricted tenant token in place of an API key, so that this Open edX instance
-# can only use the index(es) that start with this prefix.
-# See https://www.meilisearch.com/docs/learn/security/tenant_tokens
-MEILISEARCH_INDEX_PREFIX = ""
 MEILISEARCH_API_KEY = "devkey"
+
+# .. setting_name: CONTENT_SEARCH_INDEX_PREFIX
+# .. setting_default: ""
+# .. setting_description: Prefix for the Studio search index names (e.g. "sandbox7-"), so several Open edX
+#   instances can share one search engine, each with a key restricted to its own prefix. Changing it points
+#   Studio at different, empty indexes that need to be populated with ``reindex_studio``.
+CONTENT_SEARCH_INDEX_PREFIX = ""
 
 # .. setting_name: LIBRARY_ENABLED_BLOCKS
 # .. setting_default: ['problem', 'video', 'html', 'drag-and-drop-v2']

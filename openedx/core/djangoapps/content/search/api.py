@@ -92,7 +92,7 @@ STUDIO_LIBRARY_INDEX_SUFFIX = "studio_library_content"
 
 Filter = str | list[str | list[str]]
 
-_INDEX_PREFIX = getattr(settings, "MEILISEARCH_INDEX_PREFIX", "")
+_INDEX_PREFIX = settings.CONTENT_SEARCH_INDEX_PREFIX
 # Holds DocType.course_block documents (courses and legacy modulestore libraries).
 STUDIO_COURSE_INDEX_NAME = _INDEX_PREFIX + STUDIO_COURSE_INDEX_SUFFIX
 # Holds DocType.library_block, DocType.library_container and DocType.collection documents (Libraries V2).
