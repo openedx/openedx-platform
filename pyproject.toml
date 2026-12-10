@@ -258,7 +258,7 @@ ci = [
 # stacked on the engine adapters from https://github.com/openedx/openedx-search/pull/39) plus the
 # CredentialScope(unrestricted=True) change from https://github.com/openedx/openedx-search/pull/44,
 # which the Studio credential endpoint uses. Move the pin to a release once those PRs merge.
-openedx-search = { git = "https://github.com/mitodl/openedx-search", rev = "e247f9b1d1d2fd2b278f9f7816c374ac9ef360c6" }
+openedx-search = { git = "https://github.com/mitodl/openedx-search", rev = "1a66e82692137a53855a158b5b9da7df8f0508b7" }
 
 [tool.uv]
 default-groups = [] # explicit, not omitted -- uv's own default-groups fallback is ["dev"]

@@ -858,7 +858,7 @@ openedx-filters==3.16.0
     #   ora2
 openedx-forum==0.5.0
     # via openedx-platform
-openedx-search @ git+https://github.com/mitodl/openedx-search@e247f9b1d1d2fd2b278f9f7816c374ac9ef360c6
+openedx-search @ git+https://github.com/mitodl/openedx-search@1a66e82692137a53855a158b5b9da7df8f0508b7
     # via openedx-platform
 opentelemetry-api==1.46.1
     # via google-api-core
