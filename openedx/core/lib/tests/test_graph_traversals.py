@@ -122,6 +122,52 @@ class TestGraphTraversals(TestCase):
                 yield_descendants_of_unyielded=True)
         ) == ['c2']
 
+    def test_topological_start_node_parents_not_visited(self):
+        # d2's parent c1 is never visited, but d2 is still yielded because it's
+        # the start node. e1 isn't yielded, since its other parent d1 is never
+        # visited.
+        assert list(
+            traverse_topologically(
+                start_node='d2',
+                get_children=(lambda node: self.parent_to_children_map[node]),
+                get_parents=(lambda node: self.child_to_parents_map[node]))
+        ) == ['d2', 'e2', 'f1']
+
+    def test_traversals_do_not_compare_nodes(self):
+        """
+        Traversals only hash nodes; they never compare them, since comparing
+        nodes such as usage keys can be expensive.
+        """
+        class UncomparableNode:
+            """
+            A node that fails the test if it's compared with another node.
+            """
+            def __init__(self, name):
+                self.name = name
+
+            def __eq__(self, other):
+                raise AssertionError(f"{self.name} was compared with {other}")
+
+            __hash__ = object.__hash__
+
+        nodes = {name: UncomparableNode(name) for name in self.parent_to_children_map}
+        children = {nodes[parent]: [nodes[child] for child in kids]
+                    for parent, kids in self.parent_to_children_map.items()}
+        parents = defaultdict(list)
+        for parent, kids in children.items():
+            for child in kids:
+                parents[child].append(parent)
+
+        topological = traverse_topologically(
+            start_node=nodes['b1'],
+            get_children=children.__getitem__,
+            get_parents=parents.__getitem__,
+        )
+        assert [node.name for node in topological] == ['b1', 'c1', 'd1', 'd2', 'e1', 'e2', 'f1', 'c2', 'd3']
+
+        pre_order = traverse_pre_order(start_node=nodes['b1'], get_children=children.__getitem__)
+        assert [node.name for node in pre_order] == ['b1', 'c1', 'd1', 'e1', 'd2', 'e2', 'f1', 'c2', 'd3']
+
     def test_topological_complex(self):
         """
         Test a more complex DAG
