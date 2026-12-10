@@ -70,6 +70,7 @@ from xmodule.course_block import (  # pylint: disable=wrong-import-order
     COURSE_VISIBILITY_PUBLIC,
     COURSE_VISIBILITY_PUBLIC_OUTLINE,
 )
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 
 
 class UnableToDismissWelcomeMessage(APIException):
@@ -199,190 +200,193 @@ class OutlineTabView(RetrieveAPIView):
         monitoring_utils.set_custom_attribute('user_id', request.user.id)
         monitoring_utils.set_custom_attribute('is_staff', request.user.is_staff)
 
-        course = get_course_or_403(request.user, 'load', course_key, check_if_enrolled=False)
+        # Fetch the course structure from the modulestore once, instead of once for each get_course() or get_item()
+        # call. This view only reads from the modulestore, so ending the bulk operation has no side effects.
+        with modulestore().bulk_operations(course_key):
+            course = get_course_or_403(request.user, 'load', course_key, check_if_enrolled=False)
 
-        masquerade_object, request.user = setup_masquerade(
-            request,
-            course_key,
-            staff_access=has_access(request.user, 'staff', course_key),
-            reset_masquerade_data=True,
-        )
-
-        user_is_masquerading = is_masquerading(request.user, course_key, course_masquerade=masquerade_object)
-
-        course_overview = get_course_overview_or_404(course_key)
-        enrollment = CourseEnrollment.get_enrollment(request.user, course_key)
-        enrollment_mode = getattr(enrollment, 'mode', None)
-        allow_anonymous = COURSE_ENABLE_UNENROLLED_ACCESS_FLAG.is_enabled(course_key)
-        allow_public = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC
-        allow_public_outline = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC_OUTLINE
-
-        # User locale settings
-        user_timezone_locale = user_timezone_locale_prefs(request)
-        user_timezone = user_timezone_locale['user_timezone']
-
-        dates_tab_link = get_learning_mfe_home_url(course_key=course.id, url_fragment='dates')
-
-        # Set all of the defaults
-        access_expiration = None
-        cert_data = None
-        course_blocks = None
-        course_goals = {
-            'selected_goal': None,
-            'weekly_learning_goal_enabled': False,
-        }
-        course_tools = CourseToolsPluginManager.get_enabled_course_tools(request, course_key)
-        dates_widget = {
-            'course_date_blocks': [],
-            'dates_tab_link': dates_tab_link,
-            'user_timezone': user_timezone,
-        }
-        enroll_alert = {
-            'can_enroll': True,
-            'extra_text': None,
-        }
-        handouts_html = None
-        offer_data = None
-        resume_course = {
-            'has_visited_course': False,
-            'url': None,
-        }
-        welcome_message_html = None
-
-        is_enrolled = enrollment and enrollment.is_active
-        is_staff = bool(has_access(request.user, 'staff', course_key))
-        show_enrolled = is_enrolled or is_staff
-        enable_proctored_exams = False
-        if show_enrolled:
-            course_blocks = get_course_outline_block_tree(request, course_key_string, request.user)
-            date_blocks = get_course_date_blocks(course, request.user, request, num_assignments=1)
-            course_date_blocks = (
-                [block for block in date_blocks if not isinstance(block, TodaysDate)]
-                if DatesTab.is_enabled(course, request.user)
-                else []
+            masquerade_object, request.user = setup_masquerade(
+                request,
+                course_key,
+                staff_access=has_access(request.user, 'staff', course_key),
+                reset_masquerade_data=True,
             )
-            dates_widget['course_date_blocks'] = course_date_blocks
 
-            handouts_html = get_course_info_section(request, request.user, course, 'handouts')
-            welcome_message_html = get_current_update_for_user(request, course)
+            user_is_masquerading = is_masquerading(request.user, course_key, course_masquerade=masquerade_object)
 
-            offer_data = generate_offer_data(request.user, course_overview)
-            access_expiration = get_access_expiration_data(request.user, course_overview)
-            cert_data = get_cert_data(request.user, course, enrollment.mode) if is_enrolled else None
+            course_overview = get_course_overview_or_404(course_key)
+            enrollment = CourseEnrollment.get_enrollment(request.user, course_key)
+            enrollment_mode = getattr(enrollment, 'mode', None)
+            allow_anonymous = COURSE_ENABLE_UNENROLLED_ACCESS_FLAG.is_enabled(course_key)
+            allow_public = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC
+            allow_public_outline = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC_OUTLINE
 
-            enable_proctored_exams = course_overview.enable_proctored_exams
+            # User locale settings
+            user_timezone_locale = user_timezone_locale_prefs(request)
+            user_timezone = user_timezone_locale['user_timezone']
 
-            if (is_enrolled and ENABLE_COURSE_GOALS.is_enabled(course_key)):
-                course_goals['weekly_learning_goal_enabled'] = True
-                selected_goal = get_course_goal(request.user, course_key)
-                if selected_goal:
-                    course_goals['selected_goal'] = {
-                        'days_per_week': selected_goal.days_per_week,
-                        'subscribed_to_reminders': selected_goal.subscribed_to_reminders,
-                    }
+            dates_tab_link = get_learning_mfe_home_url(course_key=course.id, url_fragment='dates')
 
-            try:
-                resume_block = get_key_to_last_completed_block(request.user, course.id)
-                resume_course['has_visited_course'] = True
-            except UnavailableCompletionData:
-                resume_block = get_start_block(course_blocks)['id']
-            resume_path = reverse('jump_to', kwargs={
-                'course_id': course_key_string,
-                'location': str(resume_block)
-            })
-            resume_course['url'] = request.build_absolute_uri(resume_path)
+            # Set all of the defaults
+            access_expiration = None
+            cert_data = None
+            course_blocks = None
+            course_goals = {
+                'selected_goal': None,
+                'weekly_learning_goal_enabled': False,
+            }
+            course_tools = CourseToolsPluginManager.get_enabled_course_tools(request, course_key)
+            dates_widget = {
+                'course_date_blocks': [],
+                'dates_tab_link': dates_tab_link,
+                'user_timezone': user_timezone,
+            }
+            enroll_alert = {
+                'can_enroll': True,
+                'extra_text': None,
+            }
+            handouts_html = None
+            offer_data = None
+            resume_course = {
+                'has_visited_course': False,
+                'url': None,
+            }
+            welcome_message_html = None
 
-        elif allow_public_outline or allow_public or user_is_masquerading:
-            course_blocks = get_course_outline_block_tree(request, course_key_string, None)
-            if allow_public or user_is_masquerading:
+            is_enrolled = enrollment and enrollment.is_active
+            is_staff = bool(has_access(request.user, 'staff', course_key))
+            show_enrolled = is_enrolled or is_staff
+            enable_proctored_exams = False
+            if show_enrolled:
+                course_blocks = get_course_outline_block_tree(request, course_key_string, request.user)
+                date_blocks = get_course_date_blocks(course, request.user, request, num_assignments=1)
+                course_date_blocks = (
+                    [block for block in date_blocks if not isinstance(block, TodaysDate)]
+                    if DatesTab.is_enabled(course, request.user)
+                    else []
+                )
+                dates_widget['course_date_blocks'] = course_date_blocks
+
                 handouts_html = get_course_info_section(request, request.user, course, 'handouts')
+                welcome_message_html = get_current_update_for_user(request, course)
 
-        if not is_enrolled:
-            if CourseMode.is_masters_only(course_key):
-                enroll_alert['can_enroll'] = False
-                enroll_alert['extra_text'] = _(
-                    'Please contact your degree administrator or '
-                    '{platform_name} Support if you have questions.'
-                ).format(platform_name=settings.PLATFORM_NAME)
-            elif CourseEnrollment.is_enrollment_closed(request.user, course_overview):
-                enroll_alert['can_enroll'] = False
-            elif CourseEnrollment.objects.is_course_full(course_overview):
-                enroll_alert['can_enroll'] = False
-                enroll_alert['extra_text'] = _('Course is full')
+                offer_data = generate_offer_data(request.user, course_overview)
+                access_expiration = get_access_expiration_data(request.user, course_overview)
+                cert_data = get_cert_data(request.user, course, enrollment.mode) if is_enrolled else None
 
-        # Sometimes there are sequences returned by Course Blocks that we
-        # don't actually want to show to the user, such as when a sequence is
-        # composed entirely of units that the user can't access. The Learning
-        # Sequences API knows how to roll this up, so we use it determine which
-        # sequences we should remove from course_blocks.
-        #
-        # The long term goal is to remove the Course Blocks API call entirely,
-        # so this is a tiny first step in that migration.
-        if course_blocks:
-            user_course_outline = get_user_course_outline(
-                course_key, request.user, datetime.now(tz=timezone.utc)  # noqa: UP017
-            )
-            available_seq_ids = {str(usage_key) for usage_key in user_course_outline.sequences}
+                enable_proctored_exams = course_overview.enable_proctored_exams
 
-            available_section_ids = {str(section.usage_key) for section in user_course_outline.sections}
+                if (is_enrolled and ENABLE_COURSE_GOALS.is_enabled(course_key)):
+                    course_goals['weekly_learning_goal_enabled'] = True
+                    selected_goal = get_course_goal(request.user, course_key)
+                    if selected_goal:
+                        course_goals['selected_goal'] = {
+                            'days_per_week': selected_goal.days_per_week,
+                            'subscribed_to_reminders': selected_goal.subscribed_to_reminders,
+                        }
 
-            # course_blocks is a reference to the root of the course,
-            # so we go through the chapters (sections) and keep only those
-            # which are part of the outline.
-            course_blocks['children'] = [
-                chapter_data
-                for chapter_data in course_blocks.get('children', [])
-                if chapter_data['id'] in available_section_ids
-            ]
+                try:
+                    resume_block = get_key_to_last_completed_block(request.user, course.id)
+                    resume_course['has_visited_course'] = True
+                except UnavailableCompletionData:
+                    resume_block = get_start_block(course_blocks)['id']
+                resume_path = reverse('jump_to', kwargs={
+                    'course_id': course_key_string,
+                    'location': str(resume_block)
+                })
+                resume_course['url'] = request.build_absolute_uri(resume_path)
 
-            # course_blocks is a reference to the root of the course, so we go
-            # through the chapters (sections) to look for sequences to remove.
-            for chapter_data in course_blocks['children']:
-                chapter_data['children'] = [
-                    seq_data
-                    for seq_data in chapter_data['children']
-                    if (
-                        seq_data['id'] in available_seq_ids or
-                        # Edge case: Sometimes we have weird course structures.
-                        # We expect only sequentials here, but if there is
-                        # another type, just skip it (don't filter it out).
-                        seq_data['type'] != 'sequential'
-                    )
-                ] if 'children' in chapter_data else []
+            elif allow_public_outline or allow_public or user_is_masquerading:
+                course_blocks = get_course_outline_block_tree(request, course_key_string, None)
+                if allow_public or user_is_masquerading:
+                    handouts_html = get_course_info_section(request, request.user, course, 'handouts')
 
-        user_has_passing_grade = False
-        if not request.user.is_anonymous:
-            user_grade = CourseGradeFactory().read(request.user, course)
-            if user_grade:
-                user_has_passing_grade = user_grade.passed
+            if not is_enrolled:
+                if CourseMode.is_masters_only(course_key):
+                    enroll_alert['can_enroll'] = False
+                    enroll_alert['extra_text'] = _(
+                        'Please contact your degree administrator or '
+                        '{platform_name} Support if you have questions.'
+                    ).format(platform_name=settings.PLATFORM_NAME)
+                elif CourseEnrollment.is_enrollment_closed(request.user, course_overview):
+                    enroll_alert['can_enroll'] = False
+                elif CourseEnrollment.objects.is_course_full(course_overview):
+                    enroll_alert['can_enroll'] = False
+                    enroll_alert['extra_text'] = _('Course is full')
 
-        data = {
-            'access_expiration': access_expiration,
-            'cert_data': cert_data,
-            'course_blocks': course_blocks,
-            'course_goals': course_goals,
-            'course_tools': course_tools,
-            'dates_widget': dates_widget,
-            'enable_proctored_exams': enable_proctored_exams,
-            'enroll_alert': enroll_alert,
-            'enrollment_mode': enrollment_mode,
-            'handouts_html': handouts_html,
-            'has_ended': course.has_ended(),
-            'offer': offer_data,
-            'resume_course': resume_course,
-            'user_has_passing_grade': user_has_passing_grade,
-            'welcome_message_html': welcome_message_html,
-        }
-        context = self.get_serializer_context()
-        context['course_overview'] = course_overview
-        context['enable_links'] = show_enrolled or allow_public
-        context['enrollment'] = enrollment
-        serializer = self.get_serializer_class()(data, context=context)
+            # Sometimes there are sequences returned by Course Blocks that we
+            # don't actually want to show to the user, such as when a sequence is
+            # composed entirely of units that the user can't access. The Learning
+            # Sequences API knows how to roll this up, so we use it determine which
+            # sequences we should remove from course_blocks.
+            #
+            # The long term goal is to remove the Course Blocks API call entirely,
+            # so this is a tiny first step in that migration.
+            if course_blocks:
+                user_course_outline = get_user_course_outline(
+                    course_key, request.user, datetime.now(tz=timezone.utc)  # noqa: UP017
+                )
+                available_seq_ids = {str(usage_key) for usage_key in user_course_outline.sequences}
 
-        if send_course_progress_analytics_for_student_is_enabled(course_key) and not user_is_masquerading:
-            collect_progress_for_user_in_course.delay(course_key_string, request.user.id)
+                available_section_ids = {str(section.usage_key) for section in user_course_outline.sections}
 
-        return Response(serializer.data)
+                # course_blocks is a reference to the root of the course,
+                # so we go through the chapters (sections) and keep only those
+                # which are part of the outline.
+                course_blocks['children'] = [
+                    chapter_data
+                    for chapter_data in course_blocks.get('children', [])
+                    if chapter_data['id'] in available_section_ids
+                ]
+
+                # course_blocks is a reference to the root of the course, so we go
+                # through the chapters (sections) to look for sequences to remove.
+                for chapter_data in course_blocks['children']:
+                    chapter_data['children'] = [
+                        seq_data
+                        for seq_data in chapter_data['children']
+                        if (
+                            seq_data['id'] in available_seq_ids or
+                            # Edge case: Sometimes we have weird course structures.
+                            # We expect only sequentials here, but if there is
+                            # another type, just skip it (don't filter it out).
+                            seq_data['type'] != 'sequential'
+                        )
+                    ] if 'children' in chapter_data else []
+
+            user_has_passing_grade = False
+            if not request.user.is_anonymous:
+                user_grade = CourseGradeFactory().read(request.user, course)
+                if user_grade:
+                    user_has_passing_grade = user_grade.passed
+
+            data = {
+                'access_expiration': access_expiration,
+                'cert_data': cert_data,
+                'course_blocks': course_blocks,
+                'course_goals': course_goals,
+                'course_tools': course_tools,
+                'dates_widget': dates_widget,
+                'enable_proctored_exams': enable_proctored_exams,
+                'enroll_alert': enroll_alert,
+                'enrollment_mode': enrollment_mode,
+                'handouts_html': handouts_html,
+                'has_ended': course.has_ended(),
+                'offer': offer_data,
+                'resume_course': resume_course,
+                'user_has_passing_grade': user_has_passing_grade,
+                'welcome_message_html': welcome_message_html,
+            }
+            context = self.get_serializer_context()
+            context['course_overview'] = course_overview
+            context['enable_links'] = show_enrolled or allow_public
+            context['enrollment'] = enrollment
+            serializer = self.get_serializer_class()(data, context=context)
+
+            if send_course_progress_analytics_for_student_is_enabled(course_key) and not user_is_masquerading:
+                collect_progress_for_user_in_course.delay(course_key_string, request.user.id)
+
+            return Response(serializer.data)
 
     def finalize_response(self, request, response, *args, **kwargs):
         """
@@ -445,65 +449,68 @@ class CourseNavigationBlocksView(RetrieveAPIView):
         """
         course_key_string = kwargs.get('course_key_string')
         course_key = CourseKey.from_string(course_key_string)
-        course = get_course_or_403(request.user, 'load', course_key, check_if_enrolled=False)
-        staff_access = has_access(request.user, 'staff', course_key)
+        # Fetch the course structure from the modulestore once, instead of once for each get_course() or get_item()
+        # call. This view only reads from the modulestore, so ending the bulk operation has no side effects.
+        with modulestore().bulk_operations(course_key):
+            course = get_course_or_403(request.user, 'load', course_key, check_if_enrolled=False)
+            staff_access = has_access(request.user, 'staff', course_key)
 
-        masquerade_object, request.user = setup_masquerade(
-            request,
-            course_key,
-            staff_access=staff_access,
-            reset_masquerade_data=True,
-        )
+            masquerade_object, request.user = setup_masquerade(
+                request,
+                course_key,
+                staff_access=staff_access,
+                reset_masquerade_data=True,
+            )
 
-        user_is_masquerading = is_masquerading(request.user, course_key, course_masquerade=masquerade_object)
+            user_is_masquerading = is_masquerading(request.user, course_key, course_masquerade=masquerade_object)
 
-        allow_anonymous = COURSE_ENABLE_UNENROLLED_ACCESS_FLAG.is_enabled(course_key)
-        allow_public = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC
-        allow_public_outline = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC_OUTLINE
-        enrollment = CourseEnrollment.get_enrollment(request.user, course_key)
+            allow_anonymous = COURSE_ENABLE_UNENROLLED_ACCESS_FLAG.is_enabled(course_key)
+            allow_public = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC
+            allow_public_outline = allow_anonymous and course.course_visibility == COURSE_VISIBILITY_PUBLIC_OUTLINE
+            enrollment = CourseEnrollment.get_enrollment(request.user, course_key)
 
-        try:
-            user_cohort = get_cohort(request.user, course_key, use_cached=True)
-        except ValueError:
-            user_cohort = None
+            try:
+                user_cohort = get_cohort(request.user, course_key, use_cached=True)
+            except ValueError:
+                user_cohort = None
 
-        cache_key = self.COURSE_BLOCKS_CACHE_KEY_TEMPLATE.format(
-            course_key_string=course_key_string,
-            block_structure_version=get_block_structure_version(course_key),
-            user_id=request.user.id,
-            enrollment_mode=getattr(enrollment, 'mode', ''),
-            user_cohort_id=getattr(user_cohort, 'id', ''),
-            allow_public=allow_public,
-            allow_public_outline=allow_public_outline,
-            is_masquerading=user_is_masquerading,
-        )
-        if navigation_sidebar_caching_is_disabled := courseware_disable_navigation_sidebar_blocks_caching():
-            course_blocks = None
-        else:
-            course_blocks = cache.get(cache_key)
+            cache_key = self.COURSE_BLOCKS_CACHE_KEY_TEMPLATE.format(
+                course_key_string=course_key_string,
+                block_structure_version=get_block_structure_version(course_key),
+                user_id=request.user.id,
+                enrollment_mode=getattr(enrollment, 'mode', ''),
+                user_cohort_id=getattr(user_cohort, 'id', ''),
+                allow_public=allow_public,
+                allow_public_outline=allow_public_outline,
+                is_masquerading=user_is_masquerading,
+            )
+            if navigation_sidebar_caching_is_disabled := courseware_disable_navigation_sidebar_blocks_caching():
+                course_blocks = None
+            else:
+                course_blocks = cache.get(cache_key)
 
-        if not course_blocks:
-            if getattr(enrollment, 'is_active', False) or bool(staff_access):
-                course_blocks = get_course_outline_block_tree(request, course_key_string, request.user)
-            elif allow_public_outline or allow_public or user_is_masquerading:
-                course_blocks = get_course_outline_block_tree(request, course_key_string, None)
+            if not course_blocks:
+                if getattr(enrollment, 'is_active', False) or bool(staff_access):
+                    course_blocks = get_course_outline_block_tree(request, course_key_string, request.user)
+                elif allow_public_outline or allow_public or user_is_masquerading:
+                    course_blocks = get_course_outline_block_tree(request, course_key_string, None)
 
-            if not navigation_sidebar_caching_is_disabled:
-                cache.set(cache_key, course_blocks, self.COURSE_BLOCKS_CACHE_TIMEOUT)
+                if not navigation_sidebar_caching_is_disabled:
+                    cache.set(cache_key, course_blocks, self.COURSE_BLOCKS_CACHE_TIMEOUT)
 
-        course_blocks = self.filter_inaccessible_blocks(course_blocks, course_key)
-        course_blocks = self.mark_complete_recursive(course_blocks)
+            course_blocks = self.filter_inaccessible_blocks(course_blocks, course_key)
+            course_blocks = self.mark_complete_recursive(course_blocks)
 
-        context = self.get_serializer_context()
-        context.update({
-            'include_vertical': True,
-            'extra_fields': ['special_exam_info', 'completion_stat'],
-            'enable_prerequisite_block_type': True,
-        })
+            context = self.get_serializer_context()
+            context.update({
+                'include_vertical': True,
+                'extra_fields': ['special_exam_info', 'completion_stat'],
+                'enable_prerequisite_block_type': True,
+            })
 
-        serializer = self.get_serializer_class()(course_blocks, context=context)
+            serializer = self.get_serializer_class()(course_blocks, context=context)
 
-        return Response(serializer.data)
+            return Response(serializer.data)
 
     def filter_inaccessible_blocks(self, course_blocks, course_key):
         """
