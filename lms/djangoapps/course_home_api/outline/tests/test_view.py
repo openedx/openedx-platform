@@ -40,7 +40,20 @@ from openedx.features.course_duration_limits.models import CourseDurationLimitCo
 from openedx.features.course_experience import COURSE_ENABLE_UNENROLLED_ACCESS_FLAG, ENABLE_COURSE_GOALS
 from openedx.features.discounts.applicability import DISCOUNT_APPLICABILITY_FLAG, FIRST_PURCHASE_DISCOUNT_OVERRIDE_FLAG
 from xmodule.course_block import COURSE_VISIBILITY_PUBLIC, COURSE_VISIBILITY_PUBLIC_OUTLINE
+from xmodule.modulestore.split_mongo.mongo_connection import MongoPersistenceBackend
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
+
+
+def get_and_record_structure_fetches(client, url):
+    """
+    GET the url and return the ids of the course structures that the modulestore fetched, one per fetch.
+    """
+    with patch.object(
+        MongoPersistenceBackend, 'get_structure', autospec=True, side_effect=MongoPersistenceBackend.get_structure,
+    ) as mock_get_structure:
+        response = client.get(url)
+    assert response.status_code == 200
+    return [call.args[1] for call in mock_get_structure.call_args_list]
 
 
 @ddt.ddt
@@ -482,6 +495,22 @@ class OutlineTabTestViews(BaseCourseHomeTests):
         self.client.get(self.url)
         mock_task.assert_not_called()
 
+    def test_fetches_each_course_structure_once(self):
+        """
+        The view loads the course and several of its blocks. It runs in one modulestore bulk operation, so the
+        modulestore fetches the course structure once for the whole request instead of once per load.
+        """
+        CourseEnrollment.enroll(self.user, self.course.id)
+        self.store.create_item(self.user.id, self.course.id, 'course_info', 'handouts', fields={'data': '<p>Hi</p>'})
+        self.store.create_item(self.user.id, self.course.id, 'course_info', 'updates', fields={
+            'items': [{'content': '<p>Welcome</p>', 'status': 'visible', 'date': 'July 23, 2020', 'id': 1}],
+        })
+
+        structure_ids = get_and_record_structure_fetches(self.client, self.url)
+
+        assert structure_ids
+        assert len(structure_ids) == len(set(structure_ids))
+
 
 @ddt.ddt
 class SidebarBlocksTestViews(BaseCourseHomeTests):
@@ -623,6 +652,19 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
         url = reverse('course-home:course-navigation', args=['course-v1:unknown+course+2T2020'])
         response = self.client.get(url)
         assert response.status_code == 404
+
+    def test_fetches_each_course_structure_once(self):
+        """
+        The view runs in one modulestore bulk operation, so the modulestore fetches the course structure once
+        for the whole request, however many times the view and the outline code load the course.
+        """
+        self.add_blocks_to_course()
+        CourseEnrollment.enroll(self.user, self.course.id)
+
+        structure_ids = get_and_record_structure_fetches(self.client, self.url)
+
+        assert structure_ids
+        assert len(structure_ids) == len(set(structure_ids))
 
     @override_settings(ENABLE_SPECIAL_EXAMS=True)
     @patch('lms.djangoapps.course_api.blocks.transformers.milestones.get_attempt_status_summary')

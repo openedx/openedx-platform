@@ -71,6 +71,24 @@ from xmodule.course_block import (  # pylint: disable=wrong-import-order
     COURSE_VISIBILITY_PUBLIC,
     COURSE_VISIBILITY_PUBLIC_OUTLINE,
 )
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
+
+
+def _in_course_bulk_operation(view_method):
+    """
+    Run a course view's handler inside a modulestore bulk operation on the requested course.
+
+    Outside a bulk operation, every modulestore ``get_course()`` or ``get_item()`` call fetches the course
+    structure again. Inside one, the structure is fetched once and reused for the rest of the request. These
+    views only read from the modulestore, and a bulk operation that writes nothing also sends no signals
+    when it ends.
+    """
+    @functools.wraps(view_method)
+    def wrapper(self, request, *args, **kwargs):
+        course_key = CourseKey.from_string(kwargs.get('course_key_string'))
+        with modulestore().bulk_operations(course_key):
+            return view_method(self, request, *args, **kwargs)
+    return wrapper
 
 
 class UnableToDismissWelcomeMessage(APIException):
@@ -191,6 +209,7 @@ class OutlineTabView(RetrieveAPIView):
 
     serializer_class = OutlineTabSerializer
 
+    @_in_course_bulk_operation
     def get(self, request, *args, **kwargs):  # pylint: disable=too-many-statements
         course_key_string = kwargs.get('course_key_string')
         course_key = CourseKey.from_string(course_key_string)
@@ -441,6 +460,7 @@ class CourseNavigationBlocksView(RetrieveAPIView):
     )
     COURSE_BLOCKS_CACHE_TIMEOUT = 60 * 60  # 1 hour
 
+    @_in_course_bulk_operation
     def get(self, request, *args, **kwargs):
         """
         Get the visible course blocks (from course to vertical types) for the given course.
