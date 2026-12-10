@@ -90,6 +90,18 @@ CSRF_TRUSTED_ORIGINS = [
 # Cookie Related Settings
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
 
+################ Using LMS SSO for login to Studio ################
+# Studio logs users in through the LMS as an OAuth2 provider. The key and secret must match the
+# `studio-sso` application created in the LMS with `create_dot_application` (see
+# docs/how-tos/using_development_settings.rst). These are insecure, dev-only values.
+SOCIAL_AUTH_EDX_OAUTH2_KEY = 'studio-sso-key'
+SOCIAL_AUTH_EDX_OAUTH2_SECRET = 'studio-sso-secret'
+# The LMS is reached at the same URL server-to-server and from the browser on a bare-metal setup.
+SOCIAL_AUTH_EDX_OAUTH2_URL_ROOT = LMS_ROOT_URL
+SOCIAL_AUTH_EDX_OAUTH2_PUBLIC_URL_ROOT = LMS_ROOT_URL
+# runserver speaks plain HTTP, so the OAuth return URL must not be built with https.
+SOCIAL_AUTH_REDIRECT_IS_HTTPS = False
+
 # MFE Development URLs
 # Apps built on frontend-base are all served by one frontend site at apps.local.openedx.io:8080,
 # each under its own path; these match lms/envs/development.py. They are Derived from
