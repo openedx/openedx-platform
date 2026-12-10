@@ -164,6 +164,31 @@ class JumpToUrlBuilder:
         )
 
 
+def _get_blocks_outside_units(block_structure):
+    """
+    Return the set of keys of the blocks in block_structure that are not inside a unit.
+
+    A block is inside a unit if every path to it from the root of the structure passes
+    through both a subsection (sequential) and a unit (vertical) above it. So a block is
+    outside units if the root can reach it without passing through a subsection, or
+    without passing through a unit. In a course with the usual structure, these are the
+    course, its sections, subsections and units.
+    """
+    outside_units = set()
+    for container_type in ('sequential', 'vertical'):
+        # Collect the blocks that the root reaches without passing through this type.
+        reached = set()
+        to_visit = [block_structure.root_block_usage_key]
+        while to_visit:
+            block_key = to_visit.pop()
+            if block_key not in reached:
+                reached.add(block_key)
+                if block_key.block_type != container_type:
+                    to_visit.extend(block_structure.get_children(block_key))
+        outside_units |= reached
+    return outside_units
+
+
 class _BlockSerializerOptions:
     """
     The parts of a BlockSerializer's context that are the same for every block.
@@ -185,6 +210,19 @@ class _BlockSerializerOptions:
             supported_field for supported_field in SUPPORTED_FIELDS
             if supported_field.requested_field_name in requested_fields
         ]
+
+        # If unit_content_fields is given, blocks inside units get only those of the
+        # requested fields (see get_blocks()).
+        unit_content_fields = context.get('unit_content_fields')
+        if unit_content_fields is None:
+            self.blocks_outside_units = None
+        else:
+            self.blocks_outside_units = _get_blocks_outside_units(self.block_structure)
+            self.unit_content_include_children = self.include_children and 'children' in unit_content_fields
+            self.unit_content_supported_fields = [
+                supported_field for supported_field in self.supported_fields
+                if supported_field.requested_field_name in unit_content_fields
+            ]
 
 
 class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-method
@@ -242,8 +280,14 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
                 request=options.request,
             )
 
+        supported_fields = options.supported_fields
+        include_children = options.include_children
+        if options.blocks_outside_units is not None and block_key not in options.blocks_outside_units:
+            supported_fields = options.unit_content_supported_fields
+            include_children = options.unit_content_include_children
+
         # add additional requested fields that are supported by the various transformers
-        for supported_field in options.supported_fields:
+        for supported_field in supported_fields:
             # The field may be an XBlock field, a transformer block field, or an
             # entire transformer block data dict.
             transformer = supported_field.transformer
@@ -263,7 +307,7 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
                 # only return fields that have data
                 data[supported_field.serializer_field_name] = field_value
 
-        if options.include_children:
+        if include_children:
             children = block_structure.get_children(block_key)
             if children:
                 data['children'] = [str(child) for child in children]
