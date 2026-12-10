@@ -16,7 +16,9 @@ from django.test import override_settings
 from openedx_search.adapters import (
     Adapter,
     CredentialScope,
+    DriftStatus,
     FilterExpression,
+    IndexDrift,
     RebuildTarget,
     ReconcileResult,
     SearchCredential,
@@ -83,6 +85,11 @@ class InMemoryAdapter(Adapter):
 
     def validate_schema(self) -> None:
         pass
+
+    def drift(self) -> IndexDrift:
+        status = DriftStatus.IN_SYNC if self.index in self.store.indexes else DriftStatus.MISSING
+        self.store.calls.append(("drift", self.index))
+        return IndexDrift(index=self.index, version=self.schema.version, status=status)
 
     def reconcile(self) -> ReconcileResult:
         created = self.index not in self.store.indexes
