@@ -10,6 +10,8 @@ from completion.models import BlockCompletion
 from completion.utilities import get_key_to_last_completed_block  # pylint: disable=wrong-import-order
 from django.conf import settings  # pylint: disable=wrong-import-order
 from django.core.cache import cache
+from django.db.models import CharField
+from django.db.models.functions import Cast
 from django.shortcuts import get_object_or_404  # pylint: disable=wrong-import-order
 from django.urls import reverse  # pylint: disable=wrong-import-order
 from django.utils.translation import gettext as _  # pylint: disable=wrong-import-order
@@ -642,14 +644,14 @@ class CourseNavigationBlocksView(RetrieveAPIView):
 
         course_key_string = self.kwargs.get('course_key_string')
         course_key = CourseKey.from_string(course_key_string)
+        # Read block_key as the string stored in the database. UsageKeyField stores str(usage_key), which is
+        # what the outline uses as block ids, so parsing each one into a UsageKey and turning it back into a
+        # string would give the same value. That costs a few milliseconds per request in large courses.
         completions = BlockCompletion.objects.filter(user=self.request.user, context_key=course_key).values_list(
-            'block_key',
+            Cast('block_key', output_field=CharField()),
             'completion',
         )
-        return {
-            str(block_key): completion
-            for block_key, completion in completions
-        }
+        return dict(completions)
 
     @cached_property
     def aggregator_block_types(self) -> set[str]:

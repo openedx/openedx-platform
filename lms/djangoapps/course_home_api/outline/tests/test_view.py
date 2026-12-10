@@ -14,6 +14,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
+from opaque_keys.edx.keys import CourseKey
 from xblock.core import XBlock
 
 from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
@@ -633,6 +634,33 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
 
         assert completions == {}
         mock_filter.assert_not_called()
+
+    @ddt.data(
+        'course-v1:edX+Completions+2026',
+        'edX/Completions/2026',  # An old Mongo-style (deprecated) course key, whose usage keys start with i4x://
+    )
+    def test_completions_dict_keys_are_block_ids(self, course_key_string):
+        """
+        Test that completions_dict is keyed by the same strings that the outline uses as block ids.
+
+        The view reads the keys as stored in the database, without parsing them into usage keys.
+        """
+        course_key = CourseKey.from_string(course_key_string)
+        completed_key = course_key.make_usage_key('problem', 'completed')
+        started_key = course_key.make_usage_key('problem', 'started')
+        for block_key, completion in ((completed_key, 1.0), (started_key, 0.5)):
+            BlockCompletion.objects.create(
+                user=self.user,
+                context_key=course_key,
+                block_type=block_key.block_type,
+                block_key=block_key,
+                completion=completion,
+            )
+        view = CourseNavigationBlocksView()
+        view.request = Mock(user=self.user)
+        view.kwargs = {'course_key_string': course_key_string}
+
+        assert view.completions_dict == {str(completed_key): 1.0, str(started_key): 0.5}
 
     def test_course_staff_can_see_non_user_specific_content_in_masquerade(self):
         """
