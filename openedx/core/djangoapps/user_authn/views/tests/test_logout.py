@@ -13,7 +13,7 @@ from django.test.utils import override_settings
 from django.urls import reverse
 from oauth2_provider.models import Application
 
-from common.djangoapps.student.tests.factories import UserFactory
+from common.djangoapps.student.tests.factories import TEST_PASSWORD, UserFactory
 from common.test.utils import assert_dict_contains_subset
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import ApplicationFactory
 from openedx.core.djangolib.testing.utils import skip_unless_lms
@@ -27,8 +27,8 @@ class LogoutTests(TestCase):
     def setUp(self):
         """ Create a course and user, then log in. """
         super().setUp()
-        self.user = UserFactory()
-        self.client.login(username=self.user.username, password='test')
+        self.user = UserFactory(password=TEST_PASSWORD)
+        assert self.client.login(username=self.user.username, password=TEST_PASSWORD)
 
     def _create_oauth_client(self):
         """ Creates a trusted OAuth client. """
@@ -293,8 +293,8 @@ class EnterpriseLogoutTests(TestCase):
     def setUp(self):
         """ Create a user, then log in. """
         super().setUp()
-        self.user = UserFactory()
-        self.client.login(username=self.user.username, password='test')
+        self.user = UserFactory(password=TEST_PASSWORD)
+        assert self.client.login(username=self.user.username, password=TEST_PASSWORD)
 
     @ddt.data(
         ('https%3A%2F%2Ftest.edx.org%2Fcourses', False),
