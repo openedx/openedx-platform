@@ -2,6 +2,7 @@
 
 import configparser
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from time import time
@@ -359,6 +360,89 @@ class HelpUrlsParityTest(TestCase):
                 self.client.get(reverse(url_name))
             counts[url_name] = len(queries.captured_queries)
         assert counts[URL_NAME] == counts[LEGACY_URL_NAME], counts
+
+
+class HelpUrlsThreadsTest(TestCase):
+    """
+    get_help_urls() on one request thread must not break help lookups on another.
+    """
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(HelpUrlExpert, "THE_ONE", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.token = _ini_tokens()[0]
+        self.real_read = configparser.ConfigParser.read
+
+    def _run_a(self, errors):
+        """Start get_help_urls() on thread "A", recording what it raises."""
+
+        def target():
+            try:
+                assert set(get_help_urls()) == set(_ini_tokens())
+            except Exception as exc:  # pylint: disable=broad-except
+                errors.append(exc)
+
+        thread = threading.Thread(target=target, name="A")
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        return thread
+
+    def test_lookup_while_another_thread_reads_the_file(self):
+        """
+        Thread A is between creating its parser and reading the file while thread B looks up a token.
+        """
+        reading, release = threading.Event(), threading.Event()
+        real_read = self.real_read
+
+        def read(parser, *args, **kwargs):
+            if threading.current_thread().name == "A":
+                reading.set()
+                assert release.wait(5)
+            return real_read(parser, *args, **kwargs)
+
+        errors = []
+        with patch.object(configparser.ConfigParser, "read", read):
+            thread = self._run_a(errors)
+            assert reading.wait(5)
+            try:
+                url = HelpUrlExpert.the_one().url_for_token(self.token)
+            finally:
+                release.set()
+                thread.join(5)
+
+        assert url.startswith("http")
+        assert not errors
+
+    def test_two_overlapping_calls(self):
+        """
+        Thread B starts get_help_urls() after thread A has read the file but before A uses it.
+        """
+        a_read, b_reading, release = threading.Event(), threading.Event(), threading.Event()
+        real_read = self.real_read
+
+        def read(parser, *args, **kwargs):
+            if threading.current_thread().name == "A":
+                result = real_read(parser, *args, **kwargs)
+                a_read.set()
+                assert b_reading.wait(5)
+                return result
+            b_reading.set()
+            assert release.wait(5)
+            return real_read(parser, *args, **kwargs)
+
+        errors = []
+        with patch.object(configparser.ConfigParser, "read", read):
+            thread = self._run_a(errors)
+            assert a_read.wait(5)
+            b_thread = threading.Thread(target=get_help_urls, name="B")
+            b_thread.start()
+            thread.join(5)
+            release.set()
+            b_thread.join(5)
+
+        assert not errors
 
 
 class HelpUrlsRoutingTest(TestCase):
