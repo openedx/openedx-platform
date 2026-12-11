@@ -72,7 +72,7 @@ class RegistrationFieldOrderTest(TestCase):
         assert not errors
         assert field_order == ['first_name']
 
-    def test_fields_context_on_two_threads_hides_year_of_birth(self):
+    def test_fields_context_on_two_threads_keeps_year_of_birth_in_setting(self):
         field_order = BarrierList(RegistrationFieldsContext.EXTRA_FIELDS, threading.Barrier(2, timeout=2))
         with override_settings(REGISTRATION_FIELD_ORDER=field_order, ENABLE_COPPA_COMPLIANCE=True):
             errors = run_in_two_threads(RegistrationFieldsContext)
