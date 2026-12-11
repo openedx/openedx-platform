@@ -16,7 +16,7 @@ from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imp
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, IntegrityError
 from django.http import HttpResponse
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.test.client import RequestFactory
 from django.urls import reverse
 
@@ -589,6 +589,22 @@ class TestAccountApi(UserSettingsEventTestMixin, EmailTemplateTagMixin, CreateAc
         self.assertEqual(meta["department"], "Engineering")  # noqa: PT009
         self.assertEqual(meta["title"], "Software Engineer")  # noqa: PT009
         self.assertEqual(user_profile.bio, "Updated bio")  # noqa: PT009
+
+    @override_settings(
+        PROFILE_EXTENSION_FORM=None,
+        REGISTRATION_EXTENSION_FORM="openedx.core.djangoapps.user_api.tests.test_helpers.TestCaseForm",
+    )
+    def test_update_extended_profile_with_deprecated_registration_extension_form(self):
+        """
+        Test that the deprecated REGISTRATION_EXTENSION_FORM keeps the meta-only behavior: an update
+        that leaves out a field the form requires is saved to meta and not validated against the form
+        """
+        update_account_settings(
+            self.user, {"extended_profile": [{"field_name": "favorite_editor", "field_value": "vim"}]}
+        )
+
+        meta = UserProfile.objects.get(user=self.user).get_meta()
+        assert meta["favorite_editor"] == "vim"
 
     @patch("openedx.core.djangoapps.user_api.accounts.api.validate_and_get_extended_profile_form")
     def test_update_extended_profile_with_form(self, mock_validate_and_get_form):
