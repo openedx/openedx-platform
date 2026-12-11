@@ -649,7 +649,7 @@ class CourseCertificateSettingsSchemaTest(CourseTestCase):
         assert operation["deprecated"] is True
 
     def test_other_operations_are_not_marked_deprecated(self):
-        for path in (CERTIFICATE_SETTINGS_PATH, "/api/contentstore/v1/group_configurations/{course_id}"):
+        for path in (CERTIFICATE_SETTINGS_PATH, "/api/contentstore/v1/course_details/{course_id}"):
             assert "deprecated" not in self.schema["paths"][path]["get"], path
 
     def test_the_legacy_components_keep_their_names(self):
