@@ -10,16 +10,15 @@ not migrating so as not to inconvenience users by logging them all out.
 from functools import wraps
 from urllib.parse import urlencode
 
-from django.core import cache
-
-# If we can't find a 'general' CACHE defined in settings.py, we simply fall back
-# to returning the default cache. This will happen with dev machines.
+from django.conf import settings
+from django.core.cache import caches
+from django.utils.connection import ConnectionProxy
 from django.utils.translation import get_language
 
-try:
-    cache = cache.caches['general']         # pylint: disable=invalid-name
-except Exception:  # pylint: disable=broad-except
-    cache = cache.cache
+# Use the 'general' cache if configured, else the default one (as on dev machines).
+# A proxy, like django.core.cache.cache, so each thread uses its own backend instance.
+_CACHE_ALIAS = 'general' if 'general' in settings.CACHES else 'default'
+cache = ConnectionProxy(caches, _CACHE_ALIAS)  # pylint: disable=invalid-name
 
 
 def cache_if_anonymous(*get_parameters):
