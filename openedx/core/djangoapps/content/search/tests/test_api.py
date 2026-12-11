@@ -844,6 +844,35 @@ class TestSearchApi(ModuleStoreTestCase):
             ("delete", api.STUDIO_LIBRARY_INDEX_NAME, (self.doc_problem1["id"],), None),
         ]
 
+    def test_tag_change_on_a_deleted_library_block_writes_nothing(self) -> None:
+        """
+        A block deleted in draft still has a Component row, so a late tag or collection event must not rebuild it.
+        """
+        with self.captureOnCommitCallbacks(execute=True):
+            library_api.delete_library_block(self.problem1.usage_key)
+        self.engine.calls.clear()
+
+        api.upsert_content_object_index_doc(self.problem1.usage_key)
+
+        assert self.engine.calls_named("upsert") == []
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, self.doc_problem1["id"]) is None
+
+    @ddt.data("unit", "subsection", "section")
+    def test_tag_change_on_a_deleted_container_writes_nothing(self, container_type) -> None:
+        """
+        A late tag or collection event for a container deleted in draft must not write a stub with only its key.
+        """
+        container = getattr(self, container_type)
+        container_dict = getattr(self, f"{container_type}_dict")
+        with self.captureOnCommitCallbacks(execute=True):
+            library_api.delete_container(container.container_key)
+        self.engine.calls.clear()
+
+        api.upsert_content_object_index_doc(container.container_key)
+
+        assert self.engine.calls_named("upsert") == []
+        assert self.engine.document(api.STUDIO_LIBRARY_INDEX_NAME, container_dict["id"]) is None
+
     def test_delete_docs_with_context_key(self) -> None:
         """
         Test deleting a all Block docs from the index using context_key.

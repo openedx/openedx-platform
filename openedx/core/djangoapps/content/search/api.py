@@ -264,6 +264,9 @@ def _doc_for_key(key: OpaqueKey) -> dict | None:
             component = lib_api.get_component_from_usage_key(key)
         except ObjectDoesNotExist:
             return None
+        # A block deleted in draft keeps its Component row (and may still be published), but has no draft to index.
+        if component.versioning.draft is None:
+            return None
         return _library_block_doc(key.context_key, component)
     if isinstance(key, UsageKey):
         try:
@@ -274,7 +277,10 @@ def _doc_for_key(key: OpaqueKey) -> dict | None:
             return None
         return _course_block_doc(block)
     if isinstance(key, LibraryContainerLocator):
-        return _container_doc(key)
+        doc = _container_doc(key)
+        # For a missing or draft-deleted container, searchable_doc_for_container() returns only the fields it can
+        # derive from the key, with no display name.
+        return doc if Fields.display_name in doc else None
     if isinstance(key, LibraryCollectionLocator):
         doc = _collection_doc(key)
         return doc if doc.get(Fields.type) and not doc.get("_disabled") else None
