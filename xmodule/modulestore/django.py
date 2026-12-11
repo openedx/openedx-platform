@@ -8,6 +8,7 @@ import gettext
 import importlib.resources as resources
 import logging
 import re  # pylint: disable=wrong-import-order
+import threading  # pylint: disable=wrong-import-order
 from contextlib import contextmanager
 from importlib import import_module
 
@@ -338,6 +339,8 @@ def create_modulestore_instance(
 
 # A singleton instance of the Mixed Modulestore
 _MIXED_MODULESTORE = None
+# Held while the store is built, so that request threads that ask for it at the same time share one.
+_MIXED_MODULESTORE_LOCK = threading.Lock()
 
 
 def modulestore():
@@ -345,24 +348,31 @@ def modulestore():
     Returns the Mixed modulestore
     """
     global _MIXED_MODULESTORE  # pylint: disable=global-statement
-    if _MIXED_MODULESTORE is None:
-        _MIXED_MODULESTORE = create_modulestore_instance(
-            settings.MODULESTORE['default']['ENGINE'],
-            contentstore(),
-            settings.MODULESTORE['default'].get('DOC_STORE_CONFIG', {}),
-            settings.MODULESTORE['default'].get('OPTIONS', {})
-        )
+    store = _MIXED_MODULESTORE
+    if store is None:
+        with _MIXED_MODULESTORE_LOCK:
+            store = _MIXED_MODULESTORE
+            if store is None:
+                store = create_modulestore_instance(
+                    settings.MODULESTORE['default']['ENGINE'],
+                    contentstore(),
+                    settings.MODULESTORE['default'].get('DOC_STORE_CONFIG', {}),
+                    settings.MODULESTORE['default'].get('OPTIONS', {})
+                )
 
-        if getattr(settings, 'CUSTOM_COURSES_EDX', False):
-            # TODO: This import prevents a circular import issue, but is
-            # symptomatic of a lib having a dependency on code in lms.  This
-            # should be updated to have a setting that enumerates modulestore
-            # wrappers and then uses that setting to wrap the modulestore in
-            # appropriate wrappers depending on enabled features.
-            from lms.djangoapps.ccx.modulestore import CCXModulestoreWrapper
-            _MIXED_MODULESTORE = CCXModulestoreWrapper(_MIXED_MODULESTORE)
+                if getattr(settings, 'CUSTOM_COURSES_EDX', False):
+                    # TODO: This import prevents a circular import issue, but is
+                    # symptomatic of a lib having a dependency on code in lms.  This
+                    # should be updated to have a setting that enumerates modulestore
+                    # wrappers and then uses that setting to wrap the modulestore in
+                    # appropriate wrappers depending on enabled features.
+                    from lms.djangoapps.ccx.modulestore import CCXModulestoreWrapper
+                    store = CCXModulestoreWrapper(store)
 
-    return _MIXED_MODULESTORE
+                # Only publish the store once it is wrapped.
+                _MIXED_MODULESTORE = store
+
+    return store
 
 
 def clear_existing_modulestores():
