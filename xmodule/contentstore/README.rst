@@ -48,11 +48,17 @@ Module layout
      - ``StaticContent`` / ``StaticContentStream`` (the in-memory representation of one asset,
        plus a large pile of static helpers for asset paths and URLs) and ``ContentStore``,
        the abstract backend interface.
+   * - `routing.py <./routing.py>`_
+     - ``RoutingContentStore``, a wrapper that can route asset requests to different
+       ContentStore implementations on a per-course basis.
    * - `mongo.py <./mongo.py>`_
      - ``MongoContentStore``, the only real implementation. MongoDB + GridFS.
    * - `django.py <./django.py>`_
      - ``contentstore(name="default")`` — the process-global, lazily constructed, cached
-       singleton factory driven by the ``CONTENTSTORE`` Django setting.
+       singleton factory driven by the ``CONTENTSTORE`` Django setting. The ``default``
+       store is always an instance of ``RoutingContentStore``, which in turn defaults
+       to routing requests to the default store defined by the ``CONTENTSTORE`` Django
+       setting, usually ``MongoContentStore``.
    * - `utils.py <./utils.py>`_
      - ``empty_asset_trashcan()`` / ``restore_asset_from_trashcan()``, used only by two Studio
        management commands.
