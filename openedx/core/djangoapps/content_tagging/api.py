@@ -234,7 +234,8 @@ def generate_csv_rows(object_id, buffer, object_ids: set[str] | None = None) -> 
     """
     Returns a CSV string with tags and taxonomies of all blocks of `object_id`
 
-    :param object_ids: optional set; when given, the walk adds the object id of every block it visits.
+    :param object_ids: optional set; when given, the walk adds the object id of every block it visits. The set is
+        complete only once the generator has been consumed.
     """
     content_key = get_content_key_from_string(object_id)
 

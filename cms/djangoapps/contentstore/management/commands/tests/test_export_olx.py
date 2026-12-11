@@ -11,6 +11,7 @@ from io import BytesIO
 from tempfile import mkdtemp
 from unittest import mock
 
+import pytest
 from django.core.management import CommandError, call_command
 from openedx_catalog import api as catalog_api
 from openedx_catalog.models_api import CourseRun
@@ -24,6 +25,17 @@ from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
+
+
+def _iter_dicts(node):
+    """Yields every dict in a nested structure of dicts and lists."""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _iter_dicts(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _iter_dicts(item)
 
 
 class TestArgParsingCourseExportOlx(unittest.TestCase):
@@ -154,42 +166,33 @@ class TestCourseExportOlx(TaggedCourseMixin, ModuleStoreTestCase):
     def test_export_course_writes_competency_criteria_beside_tags(self):
         self._add_criterion()
         course_key = self.course.id
-        dirname = "{0.org}-{0.course}-{0.run}".format(course_key)  # noqa: UP032
+        dirname = f"{course_key.org}-{course_key.course}-{course_key.run}"
 
         members = self._export_course_members()
 
-        self.assertIn(f"{dirname}/tags.csv", members)  # noqa: PT009
-        self.assertIn(f"{dirname}/competency_criteria.json", members)  # noqa: PT009
+        assert f"{dirname}/tags.csv" in members
+        assert f"{dirname}/competency_criteria.json" in members
         doc = json.loads(members[f"{dirname}/competency_criteria.json"])
         assert doc["version"] == 1
         assert len(doc["competencies"]) == 1
         competency = doc["competencies"][0]
         assert competency["tag_value"] == "Critical Thinking"
 
-        def walk(node):
-            """Yield every dict in the nested structure."""
-            if isinstance(node, dict):
-                yield node
-                for value in node.values():
-                    yield from walk(value)
-            elif isinstance(node, list):
-                for item in node:
-                    yield from walk(item)
-
         matches = [
-            node for node in walk(competency["course_group"])
+            node for node in _iter_dicts(competency["course_group"])
             if node.get("block_type") == "sequential" and node.get("block_id") == self.sequential.location.block_id
         ]
         assert len(matches) == 1
 
     def test_export_course_without_criteria_writes_tags_csv_unchanged_and_no_criteria_file(self):
-        dirname = "{0.org}-{0.course}-{0.run}".format(self.course.id)  # noqa: UP032
+        course_key = self.course.id
+        dirname = f"{course_key.org}-{course_key.course}-{course_key.run}"
 
         members = self._export_course_members()
 
-        self.assertNotIn(f"{dirname}/competency_criteria.json", members)  # noqa: PT009
+        assert f"{dirname}/competency_criteria.json" not in members
         tags_csv = members[f"{dirname}/tags.csv"].decode('utf-8').replace('\r\n', '\n')
-        self.assertEqual(tags_csv, self.expected_csv.replace('\r\n', '\n'))  # noqa: PT009
+        assert tags_csv == self.expected_csv.replace('\r\n', '\n')
 
     def test_export_fails_when_criteria_export_fails(self):
         self._add_criterion()
@@ -200,5 +203,5 @@ class TestCourseExportOlx(TaggedCourseMixin, ModuleStoreTestCase):
             'xmodule.modulestore.xml_exporter.export_competency_criteria_for_course',
             side_effect=RuntimeError('criteria export failed'),
         ):
-            with self.assertRaisesRegex(RuntimeError, 'criteria export failed'):  # noqa: PT027
+            with pytest.raises(RuntimeError, match='criteria export failed'):
                 call_command('export_olx', '--output', filename, str(self.course.id))
