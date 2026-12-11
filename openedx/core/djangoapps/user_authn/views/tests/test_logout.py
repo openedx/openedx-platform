@@ -16,19 +16,23 @@ from oauth2_provider.models import Application
 from common.djangoapps.student.tests.factories import TEST_PASSWORD, UserFactory
 from common.test.utils import assert_dict_contains_subset
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import ApplicationFactory
+from openedx.core.djangoapps.user_authn.tests.utils import setup_login_oauth_client
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 
 
 @skip_unless_lms
 @ddt.ddt
+@override_settings(DISABLE_SET_JWT_COOKIES_FOR_TESTS=False)
 class LogoutTests(TestCase):
     """ Tests for the logout functionality. """
 
     def setUp(self):
-        """ Create a course and user, then log in. """
+        """ Create a user, then log in through the login view, which also sets the JWT cookies. """
         super().setUp()
+        setup_login_oauth_client()
         self.user = UserFactory(password=TEST_PASSWORD)
-        assert self.client.login(username=self.user.username, password=TEST_PASSWORD)
+        response = self.client.post(reverse('login_api'), {'email': self.user.email, 'password': TEST_PASSWORD})
+        assert response.status_code == 200
 
     def _create_oauth_client(self):
         """ Creates a trusted OAuth client. """
@@ -38,28 +42,21 @@ class LogoutTests(TestCase):
             authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
         )
 
-    def _assert_session_logged_out(self, oauth_client, **logout_headers):
-        """ Authenticates a user via OAuth 2.0, logs out, and verifies the session is logged out. """
-        self._authenticate_with_oauth(oauth_client)
+    def _logout(self, **logout_headers):
+        """ Logs out, and verifies the user is logged out. """
+        # This API accepts the session or the JWT cookies, so it only turns the user away once logout has
+        # ended the session and cleared the JWT cookies.
+        own_username_url = reverse('own_username_api')
+        assert self.client.get(own_username_url).status_code == 200
 
         # Logging out should remove the session variables, and send a list of logout URLs to the template.
         # The template will handle loading those URLs and redirecting the user. That functionality is not tested here.
         response = self.client.get(reverse('logout'), **logout_headers)
         assert response.status_code == 200
 
-        return response
+        assert self.client.get(own_username_url).status_code == 401
 
-    def _authenticate_with_oauth(self, oauth_client):
-        """ Perform an OAuth authentication using the current web client.
-        """
-        data = {
-            'client_id': oauth_client.client_id,
-            'client_secret': oauth_client.client_secret,
-            'response_type': 'code'
-        }
-        # Authenticate with OAuth to set the appropriate session values
-        response = self.client.post(reverse('oauth2_provider:authorize'), data, follow=True)
-        assert response.status_code == 200
+        return response
 
     @ddt.data(
         ('%2Fcourses', 'testserver'),
@@ -135,13 +132,9 @@ class LogoutTests(TestCase):
         assert response.status_code == 200
         assert response.context_data['target'] == '/'
 
-    def test_client_logout(self):
-        """ Verify the context includes a list of the logout URIs of the authenticated OpenID Connect clients.
-
-        The list should only include URIs of the clients for which the user has been authenticated.
-        """
-        client = self._create_oauth_client()
-        response = self._assert_session_logged_out(client)
+    def test_logout(self):
+        """ Verify the user is logged out, and with no IDA logout URIs configured there are none to call. """
+        response = self._logout()
         expected = {
             'logout_uris': [],
             'target': '/',
@@ -152,17 +145,12 @@ class LogoutTests(TestCase):
         'django.conf.settings.IDA_LOGOUT_URI_LIST',
         ['http://fake.ida1/logout', 'http://fake.ida2/accounts/logout', ]
     )
-    def test_client_logout_with_dot_idas(self):
+    def test_logout_with_ida_logout_uris(self):
         """
-        Verify the context includes a list of the logout URIs of the authenticated OpenID Connect clients AND OAuth2/DOT
-        clients.
-
-        The list should only include URIs of the OIDC clients for which the user has been authenticated, and all the
-        configured DOT clients regardless of login status..
+        Verify the context includes the logout URI of every IDA in IDA_LOGOUT_URI_LIST, so the template can log
+        the user out of each of them.
         """
-        client = self._create_oauth_client()
-        response = self._assert_session_logged_out(client)
-        # Add the logout endpoints for the IDAs where auth was established via DOT/OAuth2.
+        response = self._logout()
         expected_logout_uris = [
             'http://fake.ida1/logout?no_redirect=1',
             'http://fake.ida2/accounts/logout?no_redirect=1',
@@ -177,33 +165,13 @@ class LogoutTests(TestCase):
         'django.conf.settings.IDA_LOGOUT_URI_LIST',
         ['http://fake.ida1/logout', 'http://fake.ida2/accounts/logout', ]
     )
-    def test_client_logout_with_dot_idas_and_no_oidc_idas(self):
-        """
-        Verify the context includes a list of the logout URIs of the OAuth2/DOT clients, even if there are no currently
-        authenticated OpenID Connect clients.
-
-        The list should include URIs of all the configured DOT clients.
-        """
-        response = self.client.get(reverse('logout'))
-        # Add the logout endpoints for the IDAs where auth was established via DOT/OAuth2.
-        expected_logout_uris = [
-            'http://fake.ida1/logout?no_redirect=1',
-            'http://fake.ida2/accounts/logout?no_redirect=1',
-        ]
-        expected = {
-            'logout_uris': expected_logout_uris,
-            'target': '/',
-        }
-        assert_dict_contains_subset(self, expected, response.context_data)
-
     def test_filter_referring_service(self):
         """ Verify that, if the user is directed to the logout page from a service, that service's logout URL
         is not included in the context sent to the template.
         """
-        client = self._create_oauth_client()
-        response = self._assert_session_logged_out(client, HTTP_REFERER=client.redirect_uris)
+        response = self._logout(HTTP_REFERER='http://fake.ida1/logout/')
         expected = {
-            'logout_uris': [],
+            'logout_uris': ['http://fake.ida2/accounts/logout?no_redirect=1'],
             'target': '/',
             'show_tpa_logout_link': False,
         }
@@ -216,13 +184,12 @@ class LogoutTests(TestCase):
         """
         learner_portal_logout_url = f'{settings.LEARNER_PORTAL_URL_ROOT}/logout'
         idp_logout_url = 'http://mock-idp.com/logout'
-        client = self._create_oauth_client()
 
         with mock.patch(
             'openedx.core.djangoapps.user_authn.views.logout.tpa_pipeline.get_idp_logout_url_from_running_pipeline'
         ) as mock_idp_logout_url:
             mock_idp_logout_url.return_value = idp_logout_url
-            response = self._assert_session_logged_out(client, HTTP_REFERER=learner_portal_logout_url)
+            response = self._logout(HTTP_REFERER=learner_portal_logout_url)
             expected = {
                 'tpa_logout_url': idp_logout_url,
                 'show_tpa_logout_link': True,
@@ -236,14 +203,12 @@ class LogoutTests(TestCase):
         when TPA_AUTOMATIC_LOGOUT is set to True.
         """
         idp_logout_url = 'http://mock-idp.com/logout'
-        client = self._create_oauth_client()
 
         with mock.patch(
             'openedx.core.djangoapps.user_authn.views.logout.tpa_pipeline.get_idp_logout_url_from_running_pipeline'
         ) as mock_idp_logout_url:
             mock_idp_logout_url.return_value = idp_logout_url
-            self._authenticate_with_oauth(client)
-            response = self.client.get(reverse('logout'))
+            response = self._logout()
             expected = {
                 'target': idp_logout_url,
             }
@@ -255,8 +220,8 @@ class LogoutTests(TestCase):
         Test user is NOT automatically redirected when tpa logout_url is not set
         even if TPA_AUTOMATIC_LOGOUT is set to True.
         """
-        client = self._create_oauth_client()
-        self._assert_session_logged_out(client)
+        response = self._logout()
+        assert response.context_data['target'] == '/'
 
     @ddt.data(
         ('%22%3E%3Cscript%3Ealert(%27xss%27)%3C/script%3E', 'edx.org'),
