@@ -79,6 +79,10 @@ log = logging.getLogger(__name__)
 # and retried. Typesense applies writes before it answers, so there is nothing to wait for there.
 SYNC_INDEX_WAIT_TIMEOUT = 3.0
 
+# How many library items one rebuild batch holds. openedx-search refreshes the rebuild lease between batches,
+# so one batch must take well under its lease (REBUILD_LEASE_SECONDS, 300s) to build.
+LIBRARY_BATCH_SIZE = 100
+
 # Studio has always issued week-long credentials; the frontend refreshes them about hourly.
 STUDIO_SEARCH_CREDENTIAL_LIFETIME = timedelta(days=7)
 
@@ -448,17 +452,19 @@ def _library_batches(
 ) -> Iterator[list[dict]]:
     """
     Yield the documents of one library in batches: its components, then (with full_index) its collections and
-    its containers, 100 at a time to bound memory use on large libraries.
+    its containers, LIBRARY_BATCH_SIZE at a time to bound memory use and keep the rebuild lease fresh.
 
     A document that fails to build is reported and skipped.
     """
-    docs = []
-    for component in lib_api.get_library_components(lib_key):
-        try:
-            docs.append(_library_block_doc(lib_key, component))
-        except Exception as err:  # pylint: disable=broad-except
-            status_cb(f"Error indexing library component {component}: {err}")
-    yield docs
+    components = Paginator(lib_api.get_library_components(lib_key).order_by("pk"), LIBRARY_BATCH_SIZE)
+    for page in components.page_range:
+        docs = []
+        for component in components.page(page).object_list:
+            try:
+                docs.append(_library_block_doc(lib_key, component))
+            except Exception as err:  # pylint: disable=broad-except
+                status_cb(f"Error indexing library component {component}: {err}")
+        yield docs
     if not full_index:
         return
 
@@ -469,7 +475,7 @@ def _library_batches(
     num_collections_done = 0
     if num_collections:
         status_cb(f"Now indexing {num_collections} collections in library {lib_key}")
-    paginator = Paginator(collections, 100)
+    paginator = Paginator(collections, LIBRARY_BATCH_SIZE)
     for page in paginator.page_range:
         docs = []
         for collection in paginator.page(page).object_list:
@@ -487,7 +493,7 @@ def _library_batches(
     num_containers_done = 0
     if num_containers:
         status_cb(f"Now indexing {num_containers} containers in library {lib_key}")
-    paginator = Paginator(containers, 100)
+    paginator = Paginator(containers, LIBRARY_BATCH_SIZE)
     for page in paginator.page_range:
         docs = []
         for container in paginator.page(page).object_list:

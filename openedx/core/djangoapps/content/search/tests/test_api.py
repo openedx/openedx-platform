@@ -844,6 +844,22 @@ class TestSearchApi(ModuleStoreTestCase):
             ("delete", api.STUDIO_LIBRARY_INDEX_NAME, (self.doc_problem1["id"],), None),
         ]
 
+    def test_library_components_are_indexed_in_bounded_batches(self) -> None:
+        """
+        A rebuild refreshes its lease between batches, so one library's components must not arrive as one batch.
+        """
+        components = list(library_api.get_library_components(self.library.key))
+        assert len(components) > 1
+
+        # pylint: disable=protected-access
+        with patch.object(api, "LIBRARY_BATCH_SIZE", 1):
+            batches = list(api._library_batches(self.library.key, lambda _message: None, full_index=False))
+
+        assert [len(batch) for batch in batches] == [1] * len(components)
+        assert sorted(doc["id"] for batch in batches for doc in batch) == sorted(
+            api._library_block_doc(self.library.key, component)["id"] for component in components
+        )
+
     def test_tag_change_on_a_deleted_library_block_writes_nothing(self) -> None:
         """
         A block deleted in draft still has a Component row, so a late tag or collection event must not rebuild it.
