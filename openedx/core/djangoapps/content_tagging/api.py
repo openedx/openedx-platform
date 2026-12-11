@@ -234,8 +234,7 @@ def generate_csv_rows(object_id, buffer, object_ids: set[str] | None = None) -> 
     """
     Returns a CSV string with tags and taxonomies of all blocks of `object_id`
 
-    :param object_ids: optional set; when given, the walk adds the object id of every block it visits. The set is
-        complete only once the generator has been consumed.
+    :param object_ids: filled with each walked block's id; complete only once the generator is exhausted.
     """
     content_key = get_content_key_from_string(object_id)
 
@@ -280,14 +279,12 @@ def export_tags_in_csv_file(object_id, file_dir, file_name) -> set[str]:
     """
     Writes a CSV file with tags and taxonomies of all blocks of `object_id`
 
-    :returns: the object ids of every block the export walked, including ``object_id`` itself: the course key
-        and each block's usage key, as strings.
+    :returns: the id of every walked object, including ``object_id`` itself (``str(usage_key)`` for a block).
     """
     buffer = io.StringIO()
     object_ids: set[str] = set()
     for _ in generate_csv_rows(object_id, buffer, object_ids):
-        # The generate_csv_rows function is a generator,
-        # we don't need to do anything with the result here
+        # Drive the generator for its side effects: it fills buffer and object_ids.
         pass
 
     with file_dir.open(file_name, 'w') as csv_file:

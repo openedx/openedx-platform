@@ -295,11 +295,17 @@ class CourseExportManager(ExportManager):
 
         if tags_count or course_tags_count:
             object_ids = export_tags_in_csv_file(courselike_key_str, export_fs, 'tags.csv')
-            # Every criterion points at a tag association, so a course without tags has no criteria.
-            criteria_text = export_competency_criteria_for_course(self.courselike_key, object_ids)
-            if criteria_text is not None:
-                with export_fs.open(COMPETENCY_CRITERIA_FILE_NAME, 'w') as criteria_file:
-                    criteria_file.write(criteria_text)
+            # Every criterion points at a tag association, so the criteria file is written only with tags.csv. The
+            # counts above leave out disabled taxonomies, so a course tagged only in a disabled competency taxonomy
+            # gets neither file.
+            self._export_competency_criteria(object_ids, export_fs)
+
+    def _export_competency_criteria(self, object_ids: set[str], export_fs) -> None:
+        """Writes the course's competency criteria file beside tags.csv, or nothing when there is nothing to record."""
+        criteria_text = export_competency_criteria_for_course(self.courselike_key, object_ids)
+        if criteria_text is not None:
+            with export_fs.open(COMPETENCY_CRITERIA_FILE_NAME, 'w') as criteria_file:
+                criteria_file.write(criteria_text)
 
 
 class LibraryExportManager(ExportManager):

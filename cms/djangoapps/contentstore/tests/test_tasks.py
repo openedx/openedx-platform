@@ -4,12 +4,14 @@ Unit tests for course import and export Celery tasks
 import copy
 import json
 import logging
+import tarfile
 from unittest import mock
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import ddt
 import pytest
+import rules
 from celery import Task
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
@@ -18,6 +20,11 @@ from django.test.utils import override_settings
 from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.keys import CourseKey
 from opaque_keys.edx.locator import CourseLocator
+from openedx_catalog import api as catalog_api
+from openedx_catalog.models_api import CourseRun
+from openedx_learning.api import associate_competency_criterion, create_competency_taxonomy
+from openedx_learning.models_api import RuleType
+from openedx_tagging.api import add_tag_to_taxonomy
 from organizations.models import OrganizationCourse
 from organizations.tests.factories import OrganizationFactory
 from user_tasks.models import UserTaskArtifact, UserTaskStatus
@@ -25,6 +32,7 @@ from user_tasks.models import UserTaskArtifact, UserTaskStatus
 from cms.djangoapps.contentstore.tests.test_libraries import LibraryTestCase
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from common.djangoapps.course_action_state.models import CourseRerunState
+from common.djangoapps.student.roles import CourseStaffRole
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.course_apps.toggles import EXAMS_IDA
 from openedx.core.djangoapps.discussions.config.waffle import ENABLE_NEW_STRUCTURE_DISCUSSIONS
@@ -84,6 +92,50 @@ class ExportCourseTestCase(CourseTestCase):
         self.assertEqual(len(artifacts), 1)  # noqa: PT009
         output = artifacts[0]
         self.assertEqual(output.name, 'Output')  # noqa: PT009
+
+    def test_export_by_course_staff_without_criteria_permission_includes_criteria(self):
+        """
+        A course author who may export the course but may not author competency criteria still gets the course's live
+        criteria in the export. Course Staff holds the criteria permission, so the test denies it explicitly.
+        """
+        chapter = BlockFactory.create(parent_location=self.course.location, category='chapter')
+        sequential = BlockFactory.create(parent_location=chapter.location, category='sequential')
+        try:
+            catalog_api.get_course_run(self.course.id)
+        except CourseRun.DoesNotExist:
+            catalog_api.create_course_run_for_modulestore_course_with(self.course.id, title=self.course.display_name)
+        taxonomy = create_competency_taxonomy(name='Competencies')
+        tag = add_tag_to_taxonomy(taxonomy, 'Critical Thinking')
+        associate_competency_criterion(
+            tag.id,
+            str(sequential.location),
+            rule_type_override=RuleType.GRADE,
+            rule_payload_override={'op': 'gte', 'value': 0.75, 'scale': 'percent'},
+        )
+        author = UserFactory()
+        CourseStaffRole(self.course.id).add_users(author)
+        assert not author.is_superuser
+        assert not author.is_staff
+
+        with mock.patch.dict(rules.permissions.permissions, {'oel_tagging.can_tag_object': rules.always_deny}):
+            assert not author.has_perm('oel_tagging.can_tag_object')
+            result = export_olx.delay(author.id, str(self.course.id), 'en')
+
+        status = UserTaskStatus.objects.get(task_id=result.id)
+        assert status.state == UserTaskStatus.SUCCEEDED
+        artifacts = UserTaskArtifact.objects.filter(status=status)
+        assert len(artifacts) == 1
+        output = artifacts[0]
+        assert output.name == 'Output'
+        with output.file.open('rb') as tarball, tarfile.open(fileobj=tarball, mode='r:gz') as tar_file:
+            (criteria_member,) = [
+                name for name in tar_file.getnames() if name.endswith('/competency_criteria.json')
+            ]
+            doc = json.loads(tar_file.extractfile(criteria_member).read())
+        assert doc['version'] == 1
+        criterion = doc['competencies'][0]['course_group']['groups'][0]['criteria'][0]
+        assert criterion['block_type'] == 'sequential'
+        assert criterion['block_id'] == sequential.location.block_id
 
     @mock.patch('cms.djangoapps.contentstore.tasks.export_course_to_xml', side_effect=side_effect_exception)
     def test_exception(self, mock_export):  # pylint: disable=unused-argument

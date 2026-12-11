@@ -475,11 +475,7 @@ class TestExportImportTags(TaggedCourseMixin):
         file_dir_name = tempfile.mkdtemp()
         object_ids = api.export_tags_in_csv_file(str(self.course.id), OSFS(file_dir_name), 'tags.csv')
 
-        with open(os.path.join(file_dir_name, 'tags.csv')) as f:
-            data_rows = f.read().strip().splitlines()[1:]
-        assert str(self.course.id) in object_ids
-        assert str(self.sequential.location) in object_ids
-        assert len(object_ids) == len(data_rows)  # one id per block row the walk wrote
+        assert object_ids == {item.block_id for item, _level in self.expected_course_tagged_content_list}
 
     def test_import_tags_invalid_format(self) -> None:
         csv_path = self._create_csv_file('invalid format, Invalid\r\ntest1, test2')

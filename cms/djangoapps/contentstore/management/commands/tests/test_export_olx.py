@@ -27,17 +27,6 @@ from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
 
-def _iter_dicts(node):
-    """Yields every dict in a nested structure of dicts and lists."""
-    if isinstance(node, dict):
-        yield node
-        for value in node.values():
-            yield from _iter_dicts(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _iter_dicts(item)
-
-
 class TestArgParsingCourseExportOlx(unittest.TestCase):
     """
     Tests for parsing arguments for the `export_olx` management command
@@ -132,14 +121,18 @@ class TestCourseExportOlx(TaggedCourseMixin, ModuleStoreTestCase):
         with tarfile.open(filename) as tar_file:
             self.check_export_file(tar_file, self.course.id, with_tags=True)
 
-    def _add_criterion(self):
-        """
-        Creates a competency with one criterion on the sequential, through openedx-core's public API.
-        """
+    def _ensure_course_run(self):
+        """Creates the catalog CourseRun for the course if missing, as ModuleStoreTestCase disables signals."""
         try:
             catalog_api.get_course_run(self.course.id)
         except CourseRun.DoesNotExist:
             catalog_api.create_course_run_for_modulestore_course_with(self.course.id, title=self.course.display_name)
+
+    def _add_criterion(self):
+        """
+        Creates a competency with one criterion on the sequential, through openedx-core's public API.
+        """
+        self._ensure_course_run()
         taxonomy = create_competency_taxonomy(name='Competencies')
         tag = add_tag_to_taxonomy(taxonomy, 'Critical Thinking')
         associate_competency_criterion(
@@ -178,13 +171,14 @@ class TestCourseExportOlx(TaggedCourseMixin, ModuleStoreTestCase):
         competency = doc["competencies"][0]
         assert competency["tag_value"] == "Critical Thinking"
 
-        matches = [
-            node for node in _iter_dicts(competency["course_group"])
-            if node.get("block_type") == "sequential" and node.get("block_id") == self.sequential.location.block_id
-        ]
-        assert len(matches) == 1
+        groups = competency["course_group"]["groups"]
+        assert len(groups) == 1
+        (criterion,) = groups[0]["criteria"]
+        assert criterion["block_type"] == "sequential"
+        assert criterion["block_id"] == self.sequential.location.block_id
 
     def test_export_course_without_criteria_writes_tags_csv_unchanged_and_no_criteria_file(self):
+        self._ensure_course_run()
         course_key = self.course.id
         dirname = f"{course_key.org}-{course_key.course}-{course_key.run}"
 
