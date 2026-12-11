@@ -375,8 +375,8 @@ class HelpUrlsThreadsTest(TestCase):
         self.token = _ini_tokens()[0]
         self.real_read = configparser.ConfigParser.read
 
-    def _run_a(self, errors):
-        """Start get_help_urls() on thread "A", recording what it raises."""
+    def _start(self, name, errors):
+        """Start get_help_urls() on a thread with this name, recording what it raises."""
 
         def target():
             try:
@@ -384,7 +384,7 @@ class HelpUrlsThreadsTest(TestCase):
             except Exception as exc:  # pylint: disable=broad-except
                 errors.append(exc)
 
-        thread = threading.Thread(target=target, name="A")
+        thread = threading.Thread(target=target, name=name)
         thread.start()
         self.addCleanup(thread.join, 5)
         return thread
@@ -404,7 +404,7 @@ class HelpUrlsThreadsTest(TestCase):
 
         errors = []
         with patch.object(configparser.ConfigParser, "read", read):
-            thread = self._run_a(errors)
+            thread = self._start("A", errors)
             assert reading.wait(5)
             try:
                 url = HelpUrlExpert.the_one().url_for_token(self.token)
@@ -434,10 +434,9 @@ class HelpUrlsThreadsTest(TestCase):
 
         errors = []
         with patch.object(configparser.ConfigParser, "read", read):
-            thread = self._run_a(errors)
+            thread = self._start("A", errors)
             assert a_read.wait(5)
-            b_thread = threading.Thread(target=get_help_urls, name="B")
-            b_thread.start()
+            b_thread = self._start("B", errors)
             thread.join(5)
             release.set()
             b_thread.join(5)
