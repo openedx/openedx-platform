@@ -109,6 +109,13 @@ LOGIN_REDIRECT_WHITELIST = [
     "apps.local.openedx.io:2001",  # authoring (Studio)
 ]
 
+# Unsafe (POST/PUT/PATCH/DELETE) requests from the frontend site undergo Django's CSRF origin
+# check, so its origin must be trusted here or the LMS rejects them with a 403 ("Origin checking
+# failed"). The base default is an empty list (openedx/envs/common.py).
+CSRF_TRUSTED_ORIGINS = [
+    Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
+]
+
 # Cookie Related Settings
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
 
