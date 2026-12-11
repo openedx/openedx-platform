@@ -4,10 +4,15 @@ Tests for the AuthZ enforcement of the Instructor Dashboard API v2.
 They cover the tabs, ``authz_enabled`` and the migrated endpoints.
 """
 
+import json
+from datetime import datetime
+from itertools import product
+from textwrap import dedent
 from unittest.mock import patch
 
 import ddt
 from ccx_keys.locator import CCXLocator
+from django.contrib.auth import get_user_model
 from django.test import override_settings
 from django.urls import reverse
 from openedx_authz.api import users as authz_users_api
@@ -21,18 +26,27 @@ from openedx_authz.authz import (
     COURSE_LIMITED_STAFF,
     COURSE_STAFF,
     COURSES_ENROLL_LEARNERS,
+    COURSES_MANAGE_BULK_LEARNER_GRADING,
     COURSES_MANAGE_COURSE_TEAM,
+    COURSES_MANAGE_LEARNER_EXTENSIONS,
+    COURSES_MANAGE_LEARNER_GRADING,
     COURSES_UNENROLL_LEARNERS,
     COURSES_VIEW_COURSE_INFO,
+    COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
     COURSES_VIEW_GRADEBOOK,
+    COURSES_VIEW_GRADING_SETTINGS,
+    COURSES_VIEW_LEARNER_COURSE_STATUS,
+    COURSES_VIEW_LEARNER_EXTENSIONS,
 )
 from openedx_authz.engine.enforcer import AuthzEnforcer
+from pytz import UTC
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import (
+    CourseBetaTesterRole,
     CourseDataResearcherRole,
     CourseInstructorRole,
     CourseLimitedStaffRole,
@@ -45,15 +59,24 @@ from common.djangoapps.student.tests.factories import (
     UserFactory,
 )
 from lms.djangoapps.ccx.tests.utils import CcxTestCase
+from lms.djangoapps.courseware.models import StudentModule
 from lms.djangoapps.courseware.tabs import get_course_tab_list
 from lms.djangoapps.instructor.access import update_forum_role
 from lms.djangoapps.instructor.authz import constants
 from lms.djangoapps.instructor.authz.api import user_has_instructor_permission
+from lms.djangoapps.instructor.authz.compat import LEGACY_ROLE_COMPAT_PERMISSIONS
 from lms.djangoapps.instructor.authz.tests.mixins import InstructorAuthzTestMixin
-from openedx.core.djangoapps.django_comment_common.models import FORUM_ROLE_ADMINISTRATOR
+from lms.djangoapps.instructor.permissions import OVERRIDE_GRADES
+from lms.djangoapps.instructor_task.models import InstructorTask
+from openedx.core.djangoapps.course_date_signals.handlers import extract_dates
+from openedx.core.djangoapps.django_comment_common.models import (
+    FORUM_ROLE_ADMINISTRATOR,
+    FORUM_ROLE_MODERATOR,
+    Role,
+)
 from openedx.core.djangoapps.django_comment_common.utils import seed_permissions_roles
 from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
-from xmodule.modulestore.tests.factories import CourseFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
 API = "lms.djangoapps.instructor.authz.api"
 
@@ -64,6 +87,19 @@ MIGRATED_TABS = {tab: permissions[0] for tab, permissions in constants.TAB_PERMI
 TAB_PERMISSION_PAIRS = [
     (tab, permission) for tab, permissions in constants.TAB_PERMISSIONS.items() for permission in permissions
 ]
+
+def allowed_only(*permissions):
+    """
+    Build an ``is_user_allowed`` side effect that grants only the given permissions.
+    """
+    return lambda _username, permission, _scope: permission in permissions
+
+
+def allowed_all_except(*permissions):
+    """
+    Build an ``is_user_allowed`` side effect that grants every permission but the given ones.
+    """
+    return lambda _username, permission, _scope: permission not in permissions
 
 
 @ddt.ddt
@@ -215,9 +251,6 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
         A tab is shown with any one of its permissions, and hidden without all of them.
         """
         user = UserFactory()
-
-        def allowed_only(*permissions):
-            return lambda _username, permission, _scope: permission in permissions
 
         with patch(
             f"{API}.authz_api.is_user_allowed",
@@ -862,3 +895,982 @@ class EnrollmentsTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCas
         self.set_authz_enabled(False)
 
         self._assert_access(self.learner, set())
+
+
+# Legacy roles that openedx-authz maps without dashboard permissions (see ``authz/compat.py``),
+# each with its AuthZ role.
+LEGACY_COMPAT_ROLES = (
+    (COURSE_LIMITED_STAFF.external_key, CourseLimitedStaffRole),
+    (COURSE_DATA_RESEARCHER.external_key, CourseDataResearcherRole),
+    (COURSE_BETA_TESTER.external_key, CourseBetaTesterRole),
+)
+
+
+class CourseTeamAuthzTestMixin(InstructorAuthzTestMixin):
+    """
+    Setup, helpers and checks shared by the Course Team endpoint tests.
+
+    Each test class defines ``_send_default_request``, a request a course
+    instructor is allowed to make on its endpoint, and ``_send_compat_requests``,
+    the requests compared for the legacy compatibility roles.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+
+    def _send_default_request(self, user):
+        """Send a request a course instructor is allowed to make on the endpoint."""
+        raise NotImplementedError
+
+    def _send_compat_requests(self, user):
+        """Send the endpoint's requests as ``user`` and return their outcome, keyed by request."""
+        raise NotImplementedError
+
+    def _create_user(self, authz_role=None):
+        """Create a user with the AuthZ role in the course, or without any role."""
+        if authz_role is None:
+            return UserFactory()
+        return self.create_user_with_authz_role(authz_role, self.course_key)
+
+    def _create_legacy_user(self, legacy_role):
+        """
+        Create a user with a legacy course role: ``instructor`` or ``staff``.
+
+        Call it with the flag off, otherwise the factories assign the
+        equivalent AuthZ role instead of the legacy one.
+        """
+        if legacy_role == "instructor":
+            return InstructorFactory(course_key=self.course_key)
+        return StaffFactory(course_key=self.course_key)
+
+    def _add_forum_role(self, user, rolename):
+        """Give the user a forum role in the course."""
+        seed_permissions_roles(self.course_key)
+        Role.objects.get(course_id=self.course_key, name=rolename).users.add(user)
+
+    def _has_course_role(self, role_class, user):
+        """Check a course role on a fresh copy of the user, since roles are cached on the user object."""
+        return role_class(self.course_key).has_user(get_user_model().objects.get(pk=user.pk))
+
+    def _has_forum_role(self, user, rolename):
+        """Check whether the user holds the forum role in the course."""
+        return Role.objects.filter(course_id=self.course_key, name=rolename, users=user).exists()
+
+    def _target_has_role(self, user, rolename):
+        """Check whether the user holds the course role (``instructor`` or ``staff``) or the forum role."""
+        course_roles = {"instructor": CourseInstructorRole, "staff": CourseStaffRole}
+        if rolename in course_roles:
+            return self._has_course_role(course_roles[rolename], user)
+        return self._has_forum_role(user, rolename)
+
+    def test_authz_denied_overrides_legacy_instructor(self):
+        """With the flag on, AuthZ denying a legacy instructor means no access."""
+        self.set_authz_enabled(False)
+        instructor = self._create_legacy_user("instructor")
+        self.set_authz_enabled(True)
+
+        with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
+            response = self._send_default_request(instructor)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_legacy_does_not_query_authz(self):
+        """With the flag off, AuthZ is not queried."""
+        self.set_authz_enabled(False)
+        instructor = self._create_legacy_user("instructor")
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            response = self._send_default_request(instructor)
+
+        assert response.status_code == status.HTTP_200_OK
+        is_user_allowed.assert_not_called()
+
+    def test_authz_legacy_compat_role_keeps_legacy_access(self):
+        """
+        With the flag on, a legacy role that openedx-authz maps without dashboard
+        permissions gets the same results as the legacy role with the flag off.
+
+        Each user is also a forum Administrator: without it, no legacy role in
+        ``LEGACY_COMPAT_ROLES`` has access to the course team.
+        """
+        for authz_role, legacy_role in LEGACY_COMPAT_ROLES:
+            with self.subTest(role=authz_role):
+                self.set_authz_enabled(True)
+                authz_user = self.create_user_with_authz_role(authz_role, self.course_key)
+                self._add_forum_role(authz_user, FORUM_ROLE_ADMINISTRATOR)
+
+                authz_results = self._send_compat_requests(authz_user)
+
+                self.set_authz_enabled(False)
+                legacy_user = UserFactory()
+                legacy_role(self.course_key).add_users(legacy_user)
+                self._add_forum_role(legacy_user, FORUM_ROLE_ADMINISTRATOR)
+
+                legacy_results = self._send_compat_requests(legacy_user)
+
+                assert authz_results == legacy_results
+
+
+@ddt.ddt
+class CourseTeamRolesViewAuthzTest(CourseTeamAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    ``CourseTeamRolesView`` (``GET /team/roles``) follows the AuthZ flag.
+
+    With the flag on, listing the roles requires ``courses.view_course_team``,
+    and ``editable=true`` lists every role to users with ``courses.manage_course_team``.
+    With it off, the legacy ``has_course_team_access`` check is used.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("instructor_api_v2:course_team_roles", kwargs={"course_id": str(self.course_key)})
+
+    def _get(self, user):
+        self.client.force_authenticate(user=user)
+        return self.client.get(self.url)
+
+    def _send_default_request(self, user):
+        return self._get(user)
+
+    def _send_compat_requests(self, user):
+        self.client.force_authenticate(user=user)
+        editable = self.client.get(self.url, {"editable": "true"})
+        return {
+            "list": self.client.get(self.url).status_code,
+            "editable": (editable.status_code, editable.data.get("results")),
+        }
+
+    @ddt.data(
+        (COURSE_ADMIN.external_key, status.HTTP_200_OK),
+        (COURSE_STAFF.external_key, status.HTTP_200_OK),
+        (None, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_authz_list_roles(self, authz_role, expected_status):
+        """With the flag on, listing the roles requires ``courses.view_course_team``."""
+        user = self._create_user(authz_role)
+
+        response = self._get(user)
+
+        assert response.status_code == expected_status
+
+    @ddt.data(
+        (allowed_only(COURSES_VIEW_COURSE_TEAM.identifier), status.HTTP_200_OK),
+        # The legacy compatibility permissions would send the check to the legacy rule instead.
+        (
+            allowed_all_except(COURSES_VIEW_COURSE_TEAM.identifier, *LEGACY_ROLE_COMPAT_PERMISSIONS),
+            status.HTTP_403_FORBIDDEN,
+        ),
+    )
+    @ddt.unpack
+    def test_authz_get_requires_view_course_team(self, is_user_allowed, expected_status):
+        """With the flag on, GET requires ``courses.view_course_team`` and no other permission grants it."""
+        user = self._create_user()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=is_user_allowed):
+            response = self._get(user)
+
+        assert response.status_code == expected_status
+
+    def test_authz_manage_course_team_alone_can_assign_every_role(self):
+        """
+        With the flag on, ``courses.manage_course_team`` lists every role as
+        assignable, not only the forum roles, without any legacy role.
+        """
+        user = self._create_user()
+        self.client.force_authenticate(user=user)
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_only(COURSES_VIEW_COURSE_TEAM.identifier, COURSES_MANAGE_COURSE_TEAM.identifier),
+        ):
+            all_roles = self.client.get(self.url).data["results"]
+            editable_roles = self.client.get(self.url, {"editable": "true"}).data["results"]
+
+        assert {"role": "instructor", "display_name": "Admin"} in editable_roles
+        assert editable_roles == all_roles
+
+    @ddt.data(
+        ("instructor", status.HTTP_200_OK),
+        ("staff", status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_legacy_list_roles(self, legacy_role, expected_status):
+        """With the flag off, legacy instructors can list the roles, plain staff cannot."""
+        self.set_authz_enabled(False)
+        user = self._create_legacy_user(legacy_role)
+
+        response = self._get(user)
+
+        assert response.status_code == expected_status
+
+
+@ddt.ddt
+class CourseTeamViewAuthzTest(CourseTeamAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    ``CourseTeamView`` (``GET`` and ``POST /team``) follows the AuthZ flag.
+
+    With the flag on, listing the members requires ``courses.view_course_team``
+    and granting or revoking any role requires ``courses.manage_course_team``.
+    With the flag off, both methods use the legacy ``has_course_team_access``
+    check, and changing a non-forum role also requires instructor access.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("instructor_api_v2:course_team", kwargs={"course_id": str(self.course_key)})
+        self.target = UserFactory()
+
+    def _get(self, user):
+        self.client.force_authenticate(user=user)
+        return self.client.get(self.url)
+
+    def _grant(self, user, role, identifier=None):
+        """Grant the role to the target user, or to ``identifier`` if given."""
+        self.client.force_authenticate(user=user)
+        data = {"identifiers": [identifier or self.target.username], "role": role, "action": "allow"}
+        return self.client.post(self.url, data, format="json")
+
+    def _send_default_request(self, user):
+        return self._get(user)
+
+    def _send_compat_requests(self, user):
+        return {
+            "list": self._get(user).status_code,
+            "grant_staff": self._grant(user, "staff", identifier=UserFactory().username).status_code,
+            "grant_forum_role": self._grant(user, FORUM_ROLE_MODERATOR, identifier=UserFactory().username).status_code,
+        }
+
+    @ddt.data(
+        (COURSE_ADMIN.external_key, status.HTTP_200_OK),
+        (COURSE_STAFF.external_key, status.HTTP_200_OK),
+        (None, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_authz_list_members(self, authz_role, expected_status):
+        """With the flag on, listing the members requires ``courses.view_course_team``."""
+        user = self._create_user(authz_role)
+
+        response = self._get(user)
+
+        assert response.status_code == expected_status
+
+    @ddt.data(
+        (allowed_only(COURSES_VIEW_COURSE_TEAM.identifier), status.HTTP_200_OK),
+        # The legacy compatibility permissions would send the check to the legacy rule instead.
+        (
+            allowed_all_except(COURSES_VIEW_COURSE_TEAM.identifier, *LEGACY_ROLE_COMPAT_PERMISSIONS),
+            status.HTTP_403_FORBIDDEN,
+        ),
+    )
+    @ddt.unpack
+    def test_authz_get_requires_view_course_team(self, is_user_allowed, expected_status):
+        """With the flag on, GET requires ``courses.view_course_team`` and no other permission grants it."""
+        user = self._create_user()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=is_user_allowed):
+            response = self._get(user)
+
+        assert response.status_code == expected_status
+
+    @ddt.data(
+        (COURSE_ADMIN.external_key, status.HTTP_200_OK),
+        (COURSE_STAFF.external_key, status.HTTP_403_FORBIDDEN),
+        (None, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_authz_grant_role(self, authz_role, expected_status):
+        """With the flag on, granting a role requires ``courses.manage_course_team``."""
+        user = self._create_user(authz_role)
+
+        response = self._grant(user, "staff")
+
+        assert response.status_code == expected_status
+        assert self._has_course_role(CourseStaffRole, self.target) == (expected_status == status.HTTP_200_OK)
+
+    def test_authz_course_staff_cannot_grant_itself_instructor_role(self):
+        """
+        Privilege escalation: a Course Staff, which can only view the course
+        team, cannot make itself a course instructor.
+        """
+        staff = self._create_user(COURSE_STAFF.external_key)
+
+        response = self._grant(staff, "instructor", identifier=staff.username)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not self._has_course_role(CourseInstructorRole, staff)
+
+    @ddt.data("instructor", "staff", FORUM_ROLE_MODERATOR)
+    def test_authz_manage_course_team_alone_grants_any_role(self, role):
+        """
+        With the flag on, ``courses.manage_course_team`` grants course and forum
+        roles to a user without any legacy role, as a role defined through the
+        openedx-authz schema would have.
+        """
+        seed_permissions_roles(self.course_key)
+        user = self._create_user()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=allowed_only(COURSES_MANAGE_COURSE_TEAM.identifier)):
+            response = self._grant(user, role)
+
+        assert response.status_code == status.HTTP_200_OK
+        assert self._target_has_role(self.target, role)
+
+    @ddt.data(
+        ("instructor", status.HTTP_200_OK),
+        ("staff", status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_legacy_list_members(self, legacy_role, expected_status):
+        """With the flag off, legacy instructors can list the members, plain staff cannot."""
+        self.set_authz_enabled(False)
+        user = self._create_legacy_user(legacy_role)
+
+        response = self._get(user)
+
+        assert response.status_code == expected_status
+
+    def test_legacy_instructor_can_grant_role(self):
+        """With the flag off, a legacy instructor can grant a role."""
+        self.set_authz_enabled(False)
+        instructor = self._create_legacy_user("instructor")
+
+        response = self._grant(instructor, "staff")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert self._has_course_role(CourseStaffRole, self.target)
+
+
+@ddt.ddt
+class CourseTeamMemberViewAuthzTest(CourseTeamAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    ``CourseTeamMemberView`` (``DELETE /team/<email_or_username>``) follows the AuthZ flag.
+
+    With the flag on, revoking any role requires ``courses.manage_course_team``.
+    With the flag off, the legacy ``has_course_team_access`` check is used, and
+    revoking a non-forum role also requires instructor access.
+    """
+
+    def _revoke(self, user, target, roles):
+        """Revoke the roles from the target user, acting as ``user``."""
+        self.client.force_authenticate(user=user)
+        url = reverse(
+            "instructor_api_v2:course_team_member",
+            kwargs={"course_id": str(self.course_key), "email_or_username": target.username},
+        )
+        return self.client.delete(url, {"roles": roles}, format="json")
+
+    def _send_default_request(self, user):
+        return self._revoke(user, StaffFactory(course_key=self.course_key), ["staff"])
+
+    def _send_compat_requests(self, user):
+        forum_target = UserFactory()
+        self._add_forum_role(forum_target, FORUM_ROLE_MODERATOR)
+        return {
+            "revoke_staff": self._revoke(user, StaffFactory(course_key=self.course_key), ["staff"]).status_code,
+            "revoke_forum_role": self._revoke(user, forum_target, [FORUM_ROLE_MODERATOR]).status_code,
+        }
+
+    @ddt.data(
+        (COURSE_ADMIN.external_key, status.HTTP_200_OK),
+        (COURSE_STAFF.external_key, status.HTTP_403_FORBIDDEN),
+        (None, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_authz_revoke_role(self, authz_role, expected_status):
+        """With the flag on, revoking a role requires ``courses.manage_course_team``."""
+        target = StaffFactory(course_key=self.course_key)
+        user = self._create_user(authz_role)
+
+        response = self._revoke(user, target, ["staff"])
+
+        assert response.status_code == expected_status
+        assert self._has_course_role(CourseStaffRole, target) == (expected_status != status.HTTP_200_OK)
+
+    def test_authz_course_staff_cannot_revoke_course_admin(self):
+        """Privilege escalation: a Course Staff cannot remove a course instructor."""
+        admin = self._create_user(COURSE_ADMIN.external_key)
+        staff = self._create_user(COURSE_STAFF.external_key)
+
+        response = self._revoke(staff, admin, ["instructor"])
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert self._has_course_role(CourseInstructorRole, admin)
+
+    @ddt.data(
+        ("instructor", InstructorFactory),
+        ("staff", StaffFactory),
+        (FORUM_ROLE_MODERATOR, None),
+    )
+    @ddt.unpack
+    def test_authz_manage_course_team_alone_revokes_any_role(self, role, target_factory):
+        """
+        With the flag on, ``courses.manage_course_team`` revokes course and forum
+        roles for a user without any legacy role, as a role defined through the
+        openedx-authz schema would have.
+        """
+        if target_factory:
+            target = target_factory(course_key=self.course_key)
+        else:
+            target = self._create_user()
+            self._add_forum_role(target, role)
+        user = self._create_user()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=allowed_only(COURSES_MANAGE_COURSE_TEAM.identifier)):
+            response = self._revoke(user, target, [role])
+
+        assert response.status_code == status.HTTP_200_OK
+        assert not self._target_has_role(target, role)
+
+    @ddt.data(
+        ("instructor", status.HTTP_200_OK),
+        ("staff", status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_legacy_revoke_staff_role(self, legacy_role, expected_status):
+        """With the flag off, legacy instructors can revoke the staff role, plain staff cannot."""
+        self.set_authz_enabled(False)
+        target = StaffFactory(course_key=self.course_key)
+        user = self._create_legacy_user(legacy_role)
+
+        response = self._revoke(user, target, ["staff"])
+
+        assert response.status_code == expected_status
+        assert self._has_course_role(CourseStaffRole, target) == (expected_status != status.HTTP_200_OK)
+
+
+@ddt.ddt
+class DateExtensionsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    AuthZ enforcement of the Date Extensions tab endpoints: ``GradedSubsectionsView``
+    ``UnitExtensionsView`` (``courses.view_learner_extensions``), ``ChangeDueDateView``
+    and the legacy ``ResetDueDate`` (``courses.manage_learner_extensions``), and
+    ``LearnerView``, the learner search of the tab (``courses.view_learner_course_status``).
+    """
+
+    # (url_name, "get" or "post")
+    VIEW_ENDPOINTS = (("graded_subsections", "get"), ("unit_extensions", "get"))
+    MANAGE_ENDPOINTS = (("change_due_date", "post"), ("reset_due_date", "post"))
+    SEARCH_ENDPOINTS = (("learner_detail", "get"),)
+    ALL_ENDPOINTS = (*VIEW_ENDPOINTS, *MANAGE_ENDPOINTS, *SEARCH_ENDPOINTS)
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+        cls.chapter = BlockFactory.create(parent=cls.course, category="chapter")
+        cls.sequential = BlockFactory.create(
+            parent=cls.chapter,
+            category="sequential",
+            due=datetime(2030, 1, 1, tzinfo=UTC),
+            metadata={"graded": True, "format": "Homework"},
+        )
+        # ChangeDueDateView extends a date through edx-when, which needs the course's
+        # dates extracted into its own store before it recognizes this due date exists.
+        extract_dates(None, cls.course_key)
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.learner = UserFactory()
+        CourseEnrollmentFactory.create(user=self.learner, course_id=self.course_key)
+
+    def _request(self, user, url_name, method):
+        """Call the given endpoint as ``user``, GET or POST depending on ``method``."""
+        self.client.force_authenticate(user=user)
+        if url_name == "reset_due_date":
+            # Legacy (v1) endpoint, used by the Date Extensions tab to rescind an extension.
+            return self.client.post(
+                reverse(url_name, kwargs={"course_id": str(self.course_key)}),
+                {"student": self.learner.username, "url": str(self.sequential.location)},
+            )
+        kwargs = {"course_id": str(self.course_key)}
+        if url_name == "learner_detail":
+            kwargs["email_or_username"] = self.learner.username
+        url = reverse(f"instructor_api_v2:{url_name}", kwargs=kwargs)
+        if method == "get":
+            return self.client.get(url)
+        return self.client.post(
+            url,
+            {
+                "block_id": str(self.sequential.location),
+                "due_datetime": "01/01/2030 00:00",
+                "email_or_username": self.learner.username,
+            },
+            format="json",
+        )
+
+    @ddt.data(*ALL_ENDPOINTS)
+    @ddt.unpack
+    def test_authz_course_admin_has_access(self, url_name, method):
+        """A Course Admin can view and manage date extensions."""
+        user = self.create_user_with_authz_role(COURSE_ADMIN.external_key, self.course_key)
+
+        response = self._request(user, url_name, method)
+
+        assert response.status_code == status.HTTP_200_OK
+
+    @ddt.data(*ALL_ENDPOINTS)
+    @ddt.unpack
+    def test_authz_course_staff_has_access(self, url_name, method):
+        """A Course Staff can view and manage date extensions."""
+        user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
+
+        response = self._request(user, url_name, method)
+
+        assert response.status_code == status.HTTP_200_OK
+
+    @ddt.data(*ALL_ENDPOINTS)
+    @ddt.unpack
+    def test_authz_user_without_permission_is_denied(self, url_name, method):
+        """A user with no AuthZ role in the course is denied."""
+        user = UserFactory()
+
+        response = self._request(user, url_name, method)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(*ALL_ENDPOINTS)
+    @ddt.unpack
+    def test_authz_denied_overrides_legacy_roles(self, url_name, method):
+        """With the flag on, AuthZ denying a legacy instructor means no access."""
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
+            response = self._request(instructor, url_name, method)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(*ALL_ENDPOINTS)
+    @ddt.unpack
+    def test_legacy_instructor_keeps_access(self, url_name, method):
+        """With the flag off, a legacy instructor keeps the access it always had."""
+        self.set_authz_enabled(False)
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        response = self._request(instructor, url_name, method)
+
+        assert response.status_code == status.HTTP_200_OK
+
+    @ddt.data(*ALL_ENDPOINTS)
+    @ddt.unpack
+    def test_legacy_student_is_denied(self, url_name, method):
+        """With the flag off, an enrolled learner with no staff role is denied."""
+        self.set_authz_enabled(False)
+
+        response = self._request(self.learner, url_name, method)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(True, False)
+    def test_denial_uses_the_standard_error_format(self, authz_enabled):
+        """
+        With the flag on or off, every endpoint of the tab denies access with the
+        ``permission_denied`` error code.
+
+        Args:
+            authz_enabled (bool): Whether the AuthZ flag is enabled for the course.
+        """
+        self.set_authz_enabled(authz_enabled)
+
+        for url_name, method in self.ALL_ENDPOINTS:
+            response = self._request(self.learner, url_name, method)
+
+            assert response.status_code == status.HTTP_403_FORBIDDEN, url_name
+            assert response.data["error_code"] == "permission_denied", url_name
+
+    @ddt.data(COURSE_AUDITOR.external_key, COURSE_EDITOR.external_key)
+    def test_authz_roles_without_legacy_equivalent_are_denied(self, role):
+        """
+        With the flag on, the AuthZ roles that have no legacy equivalent hold no date
+        extensions permission, so they are denied on every endpoint.
+        """
+        user = self.create_user_with_authz_role(role, self.course_key)
+
+        for url_name, method in self.ALL_ENDPOINTS:
+            response = self._request(user, url_name, method)
+
+            assert response.status_code == status.HTTP_403_FORBIDDEN, url_name
+
+    @ddt.data(
+        # (AuthZ role, status of the view endpoints, status of the manage endpoint)
+        (COURSE_LIMITED_STAFF.external_key, status.HTTP_200_OK, status.HTTP_200_OK),
+        (COURSE_DATA_RESEARCHER.external_key, status.HTTP_200_OK, status.HTTP_403_FORBIDDEN),
+        (COURSE_BETA_TESTER.external_key, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_authz_legacy_roles_keep_their_legacy_access(self, authz_role, view_status, manage_status):
+        """
+        With the flag on, the AuthZ roles that stand for a legacy role are evaluated with
+        its legacy rule, so they keep exactly the access it had.
+        """
+        user = self.create_user_with_authz_role(authz_role, self.course_key)
+
+        self._assert_statuses(user, view_status, manage_status)
+
+    @ddt.data(
+        (CourseStaffRole, status.HTTP_200_OK, status.HTTP_200_OK),
+        (CourseLimitedStaffRole, status.HTTP_200_OK, status.HTTP_200_OK),
+        (CourseDataResearcherRole, status.HTTP_200_OK, status.HTTP_403_FORBIDDEN),
+        (CourseBetaTesterRole, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_legacy_roles_keep_their_access(self, role_class, view_status, manage_status):
+        """With the flag off, each legacy role keeps the access it had before AuthZ."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        role_class(self.course_key).add_users(user)
+
+        self._assert_statuses(user, view_status, manage_status)
+
+    def _assert_statuses(self, user, view_status, manage_status, search_status=None):
+        """
+        Assert the status ``user`` gets on the view endpoints and on the manage endpoints.
+
+        Args:
+            user (User): The user calling the endpoints.
+            view_status (int): The expected status of the view endpoints and, unless
+                ``search_status`` is given, of the learner search.
+            manage_status (int): The expected status of the manage endpoints.
+            search_status (int): Optional. The expected status of the learner search,
+                when it differs from ``view_status``.
+        """
+        for url_name, method in self.SEARCH_ENDPOINTS:
+            expected_status = view_status if search_status is None else search_status
+            assert self._request(user, url_name, method).status_code == expected_status, url_name
+        for url_name, method in self.VIEW_ENDPOINTS:
+            assert self._request(user, url_name, method).status_code == view_status, url_name
+        for url_name, method in self.MANAGE_ENDPOINTS:
+            assert self._request(user, url_name, method).status_code == manage_status, url_name
+
+    def test_authz_role_without_legacy_equivalent_can_view_and_manage(self):
+        """
+        With the flag on, AuthZ alone decides: a user holding the date extensions permissions
+        without any legacy role, nor its compatibility projection, has access to every endpoint.
+        """
+        user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
+
+        with patch(
+            "common.djangoapps.student.roles.get_authz_compat_course_access_roles_for_user",
+            return_value=set(),
+        ):
+            self._assert_statuses(user, status.HTTP_200_OK, status.HTTP_200_OK)
+
+    @ddt.data(
+        # (permission the user holds, status of the view, manage and search endpoints)
+        (COURSES_VIEW_LEARNER_EXTENSIONS, status.HTTP_200_OK, status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN),
+        (COURSES_MANAGE_LEARNER_EXTENSIONS, status.HTTP_403_FORBIDDEN, status.HTTP_200_OK, status.HTTP_403_FORBIDDEN),
+        (
+            COURSES_VIEW_LEARNER_COURSE_STATUS,
+            status.HTTP_403_FORBIDDEN,
+            status.HTTP_403_FORBIDDEN,
+            status.HTTP_200_OK,
+        ),
+    )
+    @ddt.unpack
+    def test_authz_permission_alone_grants_its_endpoints(
+        self, permission, view_status, manage_status, search_status
+    ):
+        """
+        With the flag on, a user with no legacy role at all that is allowed only one of the
+        permissions gets exactly the endpoints that permission covers. The dependencies
+        between permissions are resolved by openedx-authz, so they don't apply to this mock.
+
+        Args:
+            permission (PermissionData): The only permission the user is allowed.
+            view_status (int): The expected status of the view endpoints.
+            manage_status (int): The expected status of the manage endpoints.
+            search_status (int): The expected status of the learner search.
+        """
+        user = UserFactory()
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=lambda _user, perm, _scope: perm == permission.identifier,
+        ):
+            self._assert_statuses(user, view_status, manage_status, search_status)
+
+    def test_legacy_does_not_query_authz(self):
+        """With the flag off, AuthZ is not queried."""
+        self.set_authz_enabled(False)
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            response = self._request(instructor, "graded_subsections", "get")
+
+        assert response.status_code == status.HTTP_200_OK
+        is_user_allowed.assert_not_called()
+
+
+# Grading tab requests: the AuthZ permission each one requires and the status it returns on success.
+GRADING_ACTIONS = {
+    "view_learner": (COURSES_VIEW_LEARNER_COURSE_STATUS.identifier, status.HTTP_200_OK),
+    "view_problem": (COURSES_MANAGE_LEARNER_GRADING.identifier, status.HTTP_200_OK),
+    "view_grading_config": (COURSES_VIEW_GRADING_SETTINGS.identifier, status.HTTP_200_OK),
+    "reset_attempts": (COURSES_MANAGE_LEARNER_GRADING.identifier, status.HTTP_200_OK),
+    "delete_state": (COURSES_MANAGE_LEARNER_GRADING.identifier, status.HTTP_200_OK),
+    "rescore": (COURSES_MANAGE_LEARNER_GRADING.identifier, status.HTTP_202_ACCEPTED),
+    "override_score": (COURSES_MANAGE_LEARNER_GRADING.identifier, status.HTTP_202_ACCEPTED),
+    "reset_attempts_all_learners": (COURSES_MANAGE_BULK_LEARNER_GRADING.identifier, status.HTTP_202_ACCEPTED),
+    "rescore_all_learners": (COURSES_MANAGE_BULK_LEARNER_GRADING.identifier, status.HTTP_202_ACCEPTED),
+}
+
+# All Learners actions: Course Admin only with the flag on, instructor access with it off.
+ALL_LEARNERS_GRADING_ACTIONS = ("reset_attempts_all_learners", "rescore_all_learners")
+
+# The reads and the Single Learner actions: Course Staff can use them with the flag on, and legacy
+# course staff with it off.
+STAFF_GRADING_ACTIONS = tuple(
+    action for action in GRADING_ACTIONS if action not in ALL_LEARNERS_GRADING_ACTIONS
+)
+
+
+@ddt.ddt
+class GradingTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    The Grading tab endpoints follow the AuthZ flag.
+
+    With the flag on, ``LearnerView`` requires ``courses.view_learner_course_status``,
+    ``GradingConfigView`` requires ``courses.view_grading_settings``,
+    ``ProblemView`` and the Single Learner actions require
+    ``courses.manage_learner_grading``, and the All Learners actions require
+    ``courses.manage_bulk_learner_grading``. With the flag off, each view uses
+    its legacy bridgekeeper permission, and the All Learners actions also
+    require instructor access.
+
+    The functional behavior of each endpoint, with a legacy instructor, is
+    covered in ``tests/views/test_api_v2.py``.
+    """
+
+    PROBLEM_XML = dedent("""\
+        <problem>
+          <optionresponse>
+            <optioninput options="('Option 1','Option 2')" correct="Option 1" />
+          </optionresponse>
+        </problem>
+    """)
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+        chapter = BlockFactory.create(parent=cls.course, category="chapter")
+        sequential = BlockFactory.create(parent=chapter, category="sequential")
+        cls.problem = BlockFactory.create(parent=sequential, category="problem", data=cls.PROBLEM_XML)
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        # The asynchronous actions only queue their task, and deleting state skips the grade signal.
+        for target in (
+            "lms.djangoapps.instructor_task.tasks.reset_problem_attempts.apply_async",
+            "lms.djangoapps.instructor_task.tasks.rescore_problem.apply_async",
+            "lms.djangoapps.instructor_task.tasks.override_problem_score.apply_async",
+            "lms.djangoapps.grades.signals.handlers.PROBLEM_WEIGHTED_SCORE_CHANGED.send",
+        ):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.learner = UserFactory()
+        CourseEnrollment.enroll(self.learner, self.course_key)
+        self._reset_learner_state()
+
+    def _reset_learner_state(self):
+        """Give the learner problem state and drop the queued tasks, so an action can be sent again."""
+        InstructorTask.objects.filter(course_id=self.course_key).delete()
+        StudentModule.objects.update_or_create(
+            student=self.learner,
+            course_id=self.course_key,
+            module_state_key=self.problem.location,
+            defaults={"state": json.dumps({"attempts": 1})},
+        )
+
+    def _request(self, action, user):
+        """Send the request of a Grading tab action as ``user``."""
+        self.client.force_authenticate(user=user)
+        course_id = str(self.course_key)
+        problem = str(self.problem.location)
+        single_learner = f"?learner={self.learner.username}"
+
+        def grading_url(name):
+            return reverse(f"instructor_api_v2:{name}", kwargs={"course_id": course_id, "problem": problem})
+
+        requests = {
+            "view_learner": lambda: self.client.get(reverse(
+                "instructor_api_v2:learner_detail",
+                kwargs={"course_id": course_id, "email_or_username": self.learner.username},
+            )),
+            "view_problem": lambda: self.client.get(reverse(
+                "instructor_api_v2:problem_detail", kwargs={"course_id": course_id, "location": problem},
+            )),
+            "view_grading_config": lambda: self.client.get(reverse(
+                "instructor_api_v2:grading_config", kwargs={"course_id": course_id},
+            )),
+            "reset_attempts": lambda: self.client.post(grading_url("reset_attempts") + single_learner),
+            "delete_state": lambda: self.client.delete(grading_url("delete_state") + single_learner),
+            "rescore": lambda: self.client.post(grading_url("rescore") + single_learner),
+            "override_score": lambda: self.client.put(
+                grading_url("score_override") + single_learner, {"score": 0.5}, format="json",
+            ),
+            "reset_attempts_all_learners": lambda: self.client.post(grading_url("reset_attempts")),
+            "rescore_all_learners": lambda: self.client.post(grading_url("rescore")),
+        }
+        return requests[action]()
+
+    def _has_queued_task(self):
+        """Check whether any instructor task was submitted for the course."""
+        return InstructorTask.objects.filter(course_id=self.course_key).exists()
+
+    @ddt.data(
+        *product((COURSE_ADMIN.external_key,), GRADING_ACTIONS),
+        *product((COURSE_STAFF.external_key,), STAFF_GRADING_ACTIONS),
+    )
+    @ddt.unpack
+    def test_authz_course_role_allowed(self, authz_role, action):
+        """
+        With the flag on, Course Admin can use every Grading tab action, and
+        Course Staff the reads and the Single Learner actions.
+        """
+        user = self.create_user_with_authz_role(authz_role, self.course_key)
+
+        response = self._request(action, user)
+
+        assert response.status_code == GRADING_ACTIONS[action][1]
+
+    @ddt.data(*ALL_LEARNERS_GRADING_ACTIONS)
+    def test_authz_course_staff_cannot_run_all_learners_action(self, action):
+        """
+        With the flag on, Course Staff cannot run an All Learners action: it holds
+        ``courses.manage_learner_grading`` but not ``courses.manage_bulk_learner_grading``.
+        """
+        user = self.create_user_with_authz_role(COURSE_STAFF.external_key, self.course_key)
+
+        response = self._request(action, user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.data["error_code"] == "permission_denied"
+        assert not self._has_queued_task()
+
+    @ddt.data(*GRADING_ACTIONS)
+    def test_authz_without_permission_denied(self, action):
+        """With the flag on, a user without AuthZ permissions is denied every Grading tab action."""
+        user = UserFactory()
+
+        response = self._request(action, user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not self._has_queued_task()
+
+    @ddt.data(*GRADING_ACTIONS)
+    def test_authz_requires_permission(self, action):
+        """
+        With the flag on, each action requires its own permission: no other
+        permission grants it, even to a Course Admin.
+        """
+        permission = GRADING_ACTIONS[action][0]
+        user = self.create_user_with_authz_role(COURSE_ADMIN.external_key, self.course_key)
+
+        # A Course Admin does not hold the legacy compatibility permissions; granting them
+        # would send the check to the legacy rule, which a Course Admin passes.
+        denied = allowed_all_except(permission, *LEGACY_ROLE_COMPAT_PERMISSIONS)
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=denied):
+            response = self._request(action, user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not self._has_queued_task()
+
+    @ddt.data(*GRADING_ACTIONS)
+    def test_authz_permission_alone_grants(self, action):
+        """With the flag on, the action's permission grants it to a user without any course role."""
+        permission, expected_status = GRADING_ACTIONS[action]
+        user = UserFactory()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=allowed_only(permission)):
+            response = self._request(action, user)
+
+        assert response.status_code == expected_status
+
+    @ddt.data(*product(LEGACY_COMPAT_ROLES, GRADING_ACTIONS))
+    @ddt.unpack
+    def test_authz_legacy_compat_role_keeps_legacy_access(self, roles, action):
+        """
+        With the flag on, a legacy role that openedx-authz maps without dashboard
+        permissions gets the same result as the legacy role with the flag off.
+        """
+        authz_role, legacy_role = roles
+        authz_user = self.create_user_with_authz_role(authz_role, self.course_key)
+
+        authz_status = self._request(action, authz_user).status_code
+
+        self._reset_learner_state()
+        self.set_authz_enabled(False)
+        legacy_user = UserFactory()
+        legacy_role(self.course_key).add_users(legacy_user)
+
+        legacy_status = self._request(action, legacy_user).status_code
+
+        assert authz_status == legacy_status
+
+    @ddt.data(*STAFF_GRADING_ACTIONS)
+    def test_legacy_staff_allowed(self, action):
+        """With the flag off, legacy course staff can use the reads and the Single Learner actions."""
+        self.set_authz_enabled(False)
+        staff = StaffFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            response = self._request(action, staff)
+
+        assert response.status_code == GRADING_ACTIONS[action][1]
+        is_user_allowed.assert_not_called()
+
+    def test_legacy_single_learner_reset_uses_the_view_permission(self):
+        """
+        With the flag off, a Single Learner reset is decided by the view's legacy permission
+        (``GIVE_STUDENT_EXTENSION``), not by the default one of ``courses.manage_learner_grading``
+        (``OVERRIDE_GRADES``).
+        """
+        self.set_authz_enabled(False)
+        staff = StaffFactory(course_key=self.course_key)
+        has_perm = get_user_model().has_perm
+
+        def has_perm_without_override_grades(user, perm, obj=None):
+            return perm != OVERRIDE_GRADES and has_perm(user, perm, obj)
+
+        with patch.object(get_user_model(), "has_perm", autospec=True, side_effect=has_perm_without_override_grades):
+            response = self._request("reset_attempts", staff)
+
+        assert response.status_code == status.HTTP_200_OK
+
+    @ddt.data(*ALL_LEARNERS_GRADING_ACTIONS)
+    def test_legacy_staff_cannot_run_all_learners_action(self, action):
+        """With the flag off, legacy course staff cannot run an All Learners action: it needs instructor access."""
+        self.set_authz_enabled(False)
+        staff = StaffFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            response = self._request(action, staff)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.data["error_code"] == "permission_denied"
+        assert not self._has_queued_task()
+        is_user_allowed.assert_not_called()
+
+    @ddt.data(*GRADING_ACTIONS)
+    def test_legacy_without_role_denied(self, action):
+        """With the flag off, a user without a course role is denied every Grading tab action."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+
+        response = self._request(action, user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not self._has_queued_task()

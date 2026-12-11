@@ -58,21 +58,22 @@ class UserHasInstructorPermissionTest(InstructorAuthzTestMixin, TestCase):
 
         assert user_has_instructor_permission(self.user, permission, COURSE_KEY) == expected
 
-    @ddt.data(COURSE_LIMITED_STAFF.external_key, COURSE_DATA_RESEARCHER.external_key)
-    def test_flag_enabled_legacy_role_uses_legacy_check(self, role):
-        """With the flag on, a legacy role without dashboard permissions is decided by the legacy check."""
+    @ddt.data(
+        (COURSE_DATA_RESEARCHER.external_key, COURSES_VIEW_ENROLLMENTS.identifier),
+        # Course Limited Staff holds the Enrollments permissions, so it needs one that AuthZ denies.
+        (COURSE_LIMITED_STAFF.external_key, COURSES_MANAGE_COURSE_TEAM.identifier),
+    )
+    @ddt.unpack
+    def test_flag_enabled_legacy_role_uses_legacy_check(self, role, permission):
+        """With the flag on, a legacy role is decided by the legacy check for a permission AuthZ denies."""
         self.assign_authz_role(self.user, role, COURSE_KEY)
 
-        assert user_has_instructor_permission(
-            self.user, COURSES_VIEW_ENROLLMENTS.identifier, COURSE_KEY, Mock(return_value=True)
-        )
-        assert not user_has_instructor_permission(
-            self.user, COURSES_VIEW_ENROLLMENTS.identifier, COURSE_KEY, Mock(return_value=False)
-        )
+        assert user_has_instructor_permission(self.user, permission, COURSE_KEY, Mock(return_value=True))
+        assert not user_has_instructor_permission(self.user, permission, COURSE_KEY, Mock(return_value=False))
 
     def test_any_permission_flag_enabled_legacy_role_uses_legacy_check_once(self):
         """With the flag on, a collection is decided by the legacy check, evaluated once."""
-        self.assign_authz_role(self.user, COURSE_LIMITED_STAFF.external_key, COURSE_KEY)
+        self.assign_authz_role(self.user, COURSE_DATA_RESEARCHER.external_key, COURSE_KEY)
         legacy_check = Mock(return_value=True)
 
         assert user_has_any_instructor_permission(

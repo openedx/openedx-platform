@@ -32,6 +32,10 @@ class PublishableEntityLinksSummarySerializer(serializers.Serializer):
     """
     upstream_context_title = serializers.CharField(read_only=True)
     upstream_context_key = serializers.CharField(read_only=True)
+    can_view_upstream_library = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether the current user can view the library, as required to accept or ignore its updates.",
+    )
     ready_to_sync_count = serializers.IntegerField(read_only=True)
     total_count = serializers.IntegerField(read_only=True)
     last_published_at = serializers.DateTimeField(read_only=True)

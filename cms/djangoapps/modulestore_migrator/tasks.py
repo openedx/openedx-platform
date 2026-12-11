@@ -35,6 +35,7 @@ from openedx_content.models_api import (
     Component,
     ComponentType,
     LearningPackage,
+    Media,
     PublishableEntity,
     PublishableEntityVersion,
 )
@@ -290,6 +291,12 @@ def _import_assets(migration: models.ModulestoreMigration) -> dict[str, int]:
             log.error(
                 f"Staged content {migration.staged_content.id} included referenced file {old_path}, "
                 "but no file data was found."
+            )
+            continue
+        if len(file_data) > Media.MAX_FILE_SIZE:
+            log.error(
+                f"Staged content {migration.staged_content.id} file {old_path} is {len(file_data)} bytes, "
+                f"over the library limit of {Media.MAX_FILE_SIZE} bytes; skipping it."
             )
             continue
         filename = os.path.basename(old_path)
@@ -675,7 +682,7 @@ def bulk_migrate_from_modulestore(
                     )
                     status.increment_completed_steps()
             except Exception as _exc:  # pylint: disable=broad-exception-caught
-                log.exception("Failed: {source_data.migration}")
+                log.exception(f"Failed: {source_data.migration}")
                 # Mark this library as failed, migration of other libraries can continue
                 # If this case occurs and the migration ends without any further issues,
                 # the bulk migration status is success,

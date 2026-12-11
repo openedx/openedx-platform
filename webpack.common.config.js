@@ -182,7 +182,7 @@ module.exports = Merge.merge({
                 // https://github.com/webpack/webpack/issues/304#issuecomment-272150177
                 // (I've tried every other suggestion solution on that page, this
                 // was the only one that worked.)
-                /\/sinon\.js|codemirror-compressed\.js|hls\.js|tinymce.js/
+                /\/sinon\.js|codemirror-compressed\.js|tinymce.js/
             ],
             rules: [
                 {
@@ -302,7 +302,7 @@ module.exports = Merge.merge({
                  * modules here. It is very likely that many of these modules do not need to be in this list. Future
                  * refactorings are welcome to try to prune the list down to the minimal set of modules. As far as
                  * we know, the only modules that absolutely need to be added to the global namespace are those
-                 * which define module types, for example "Problem" (in xmodule/js/src/capa/display.js).
+                 * which define module types.
                  */
                 {
                     test: /xmodule\/js\/common_static\/js\/vendor\/draggabilly.js/,
@@ -315,33 +315,6 @@ module.exports = Merge.merge({
                 },
                 {
                     test: /xmodule\/js\/src\/annotatable\/display.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/capa\/display.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/capa\/imageinput.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/capa\/schematic.js/,
                     use: [
                         {
                             loader: 'imports-loader',
@@ -368,15 +341,6 @@ module.exports = Merge.merge({
                     ]
                 },
                 {
-                    test: /xmodule\/js\/src\/html\/display.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
                     test: /xmodule\/js\/src\/html\/edit.js/,
                     use: [
                         {
@@ -386,43 +350,7 @@ module.exports = Merge.merge({
                     ]
                 },
                 {
-                    test: /xmodule\/js\/src\/html\/imageModal.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
                     test: /xmodule\/js\/src\/javascript_loader.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/lti\/lti.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/poll\/poll.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/poll\/poll_main.js/,
                     use: [
                         {
                             loader: 'imports-loader',
@@ -468,15 +396,6 @@ module.exports = Merge.merge({
                 },
                 {
                     test: /xmodule\/js\/src\/sequence\/edit.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/tabs\/tabs-aggregator.js/,
                     use: [
                         {
                             loader: 'imports-loader',
@@ -597,8 +516,7 @@ module.exports = Merge.merge({
                 // (I've tried every other suggestion solution on that page, this
                 // was the only one that worked.)
                 // eslint-disable-next-line no-path-concat
-                sinon: __dirname + '/node_modules/sinon/pkg/sinon.js',
-                hls: 'hls.js/dist/hls.js'
+                sinon: __dirname + '/node_modules/sinon/pkg/sinon.js'
             },
             modules: [
                 'cms/djangoapps/pipeline_js/js',
@@ -628,7 +546,6 @@ module.exports = Merge.merge({
             // With this uncommented tests fail
             // Tests failed in the following suites:
             // * lms javascript
-            // * xmodule-webpack javascript
             // Error: define cannot be used indirect
             //
             // fallback: {

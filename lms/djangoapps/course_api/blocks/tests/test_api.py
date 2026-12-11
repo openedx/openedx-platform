@@ -149,7 +149,7 @@ class TestGetBlocksVideoUrls(SharedModuleStoreTestCase):
         self.request = RequestFactory().get("/dummy")
         self.request.user = self.user
 
-    @patch('xmodule.video_block.VideoBlock.student_view_data')
+    @patch('xblock_video.VideoBlock.student_view_data')
     def test_video_urls_rewrite(self, video_data_patch):
         """
         Verify the video blocks returned have their URL re-written for
@@ -224,7 +224,7 @@ class TestGetBlocksQueryCounts(TestGetBlocksQueryCountsBase):
         )
 
     @ddt.data(
-        (ModuleStoreEnum.Type.split, 2, 26),
+        (ModuleStoreEnum.Type.split, 2, 25),
     )
     @ddt.unpack
     def test_query_counts_uncached(self, store_type, expected_mongo_queries, num_sql_queries):

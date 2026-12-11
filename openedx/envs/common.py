@@ -530,6 +530,25 @@ CONTEXT_PROCESSORS = [
 
 DEFAULT_TEMPLATE_ENGINE = TEMPLATES[0]
 
+############################### WSGI Startup ###############################
+
+# .. toggle_name: WSGI_WARM_UP_SERVICE_AND_FREEZE_GC
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: True
+# .. toggle_description: When True, LMS and Studio web workers load the URLconf and the
+#   modulestore classes before they serve their first request, then freeze every object
+#   created during startup (gc.freeze()) so that later garbage collections skip them, and
+#   make garbage collection run less often. Set this to False to skip all of that. See
+#   openedx/core/lib/wsgi_warmup.py for the details.
+# .. toggle_use_cases: open_edx, temporary
+# .. toggle_creation_date: 2026-11-28
+# .. toggle_target_removal_date: 2027-03-01
+# .. toggle_warning: This only applies to WSGI servers that load lms/wsgi.py or
+#   cms/wsgi.py. It has no effect on Apache deployments that load lms/wsgi_apache_lms.py,
+#   or on runserver, Celery workers, or management commands.
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/issues/39486
+WSGI_WARM_UP_SERVICE_AND_FREEZE_GC = True
+
 ############################## Site Settings ###############################
 
 HTTPS = 'on'
@@ -1246,7 +1265,7 @@ SHOW_HEADER_LANGUAGE_SELECTOR = False
 
 # At edX it's safe to assume that English transcripts are always available
 # This is not the case for all installations.
-# The default value here and in xmodule/tests/test_video.py should be consistent.
+# The default value here and in xblocks-core src/xblock_video/tests/test_video.py should be consistent.
 FALLBACK_TO_ENGLISH_TRANSCRIPTS = True
 
 # .. toggle_name: SHOW_FOOTER_LANGUAGE_SELECTOR
@@ -2113,62 +2132,6 @@ XBLOCK_MIXINS = (
 # .. toggle_creation_date: 2024-11-10
 # .. toggle_target_removal_date: 2026-04-10
 USE_EXTRACTED_ANNOTATABLE_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_POLL_QUESTION_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted poll question XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_POLL_QUESTION_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_LTI_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted LTI XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_LTI_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_HTML_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted HTML XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_HTML_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_DISCUSSION_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Discussion XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_DISCUSSION_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_PROBLEM_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Problem XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_PROBLEM_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_VIDEO_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Video XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_VIDEO_BLOCK = True
 
 ############################## Marketing Site ##############################
 

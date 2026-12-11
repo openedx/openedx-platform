@@ -126,7 +126,7 @@ Various ways to run tests using pytest::
 
 For example, this command runs a single python unit test file::
 
-    pytest xmodule/tests/test_stringify.py
+    pytest xmodule/tests/test_graders.py
 
 Note -
 edx-platorm has multiple services (lms, cms) in it. The environment for each service is different enough that we run some tests in both environments in Github Actions.
@@ -143,7 +143,7 @@ Various tools like ddt create tests with very complex names, rather than figurin
 
 1. Select tests to run based on their name, provide an expression to the `pytest -k option`_ which performs a substring match on test names::
 
-    pytest xmodule/tests/test_stringify.py -k test_stringify
+    pytest xmodule/tests/test_graders.py -k test_assignment_format_grader
 
 .. _pytest -k option: https://docs.pytest.org/en/latest/example/markers.html#using-k-expr-to-select-tests-based-on-their-name
 .. _node ID: https://docs.pytest.org/en/latest/example/markers.html#node-id
@@ -151,7 +151,7 @@ Various tools like ddt create tests with very complex names, rather than figurin
 
 2. Alternatively, you can the get the name of all test methods in a class, file, or project, including all ddt.data variations, by running pytest with `--collectonly`::
 
-    pytest xmodule/tests/test_stringify.py --collectonly
+    pytest xmodule/tests/test_graders.py --collectonly
 
 Testing with migrations
 =======================
@@ -286,7 +286,6 @@ your arguments after the ``--`` separator::
     npm run test-cms-webpack -- --your --args --here
     npm run test-lms-webpack -- --your --args --here
     npm run test-xmodule-vanilla -- --your --args --here
-    npm run test-xmodule-webpack -- --your --args --here
     npm run test-common-vanilla -- --your --args --here
     npm run test-common-require -- --your --args --here
 

@@ -48,6 +48,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
+from xblock.plugin import PluginMissingError
 
 from common.djangoapps.course_modes.models import CourseMode, get_course_prices
 from common.djangoapps.edxmako.shortcuts import marketing_link, render_to_response, render_to_string
@@ -1581,7 +1582,13 @@ def render_xblock(request, usage_key_string, check_if_enrolled=True, disable_sta
     set_custom_attributes_for_course_key(course_key)
     set_custom_attribute('usage_key', usage_key_string)
     set_custom_attribute('block_type', usage_key.block_type)
-    block_class = XBlock.load_class(usage_key.block_type)
+    try:
+        block_class = XBlock.load_class(usage_key.block_type)
+    except PluginMissingError:
+        # This block's XBlock isn't installed. The modulestore loads it as a
+        # HiddenBlock, whose student_view is empty, so skip this attribute and
+        # let that render.
+        block_class = None
     if hasattr(block_class, 'is_extracted'):
         is_extracted = block_class.is_extracted
         set_custom_attribute('block_extracted', is_extracted)

@@ -14,7 +14,7 @@ colorama==0.4.6 ; sys_platform == 'win32'
 ddt==1.7.2
 dnspython==2.9.2
     # via pymongo
-edx-opaque-keys==5.0.0
+edx-opaque-keys==5.0.1
     # via edx-platform-structures-pruning-scripts
 iniconfig==2.3.1
     # via pytest
@@ -24,7 +24,7 @@ pluggy==1.7.0
     # via pytest
 pygments==2.21.0
     # via pytest
-pymongo==4.20.1
+pymongo==4.20.2
     # via
     #   edx-opaque-keys
     #   edx-platform-structures-pruning-scripts
