@@ -43,7 +43,6 @@ from openedx.core.djangoapps.catalog.models import CatalogIntegration
 from openedx.core.djangoapps.common_views.xblock import xblock_resource
 from openedx.core.djangoapps.cors_csrf import views as cors_csrf_views
 from openedx.core.djangoapps.course_groups import views as course_groups_views
-from openedx.core.djangoapps.debug import views as openedx_debug_views
 from openedx.core.djangoapps.lang_pref import views as lang_pref_views
 from openedx.core.djangoapps.password_policy import compliance as password_policy_compliance
 from openedx.core.djangoapps.password_policy.forms import PasswordPolicyAwareAdminAuthForm
@@ -937,12 +936,6 @@ if settings.DEBUG:
         document_root=settings.PROFILE_IMAGE_BACKEND['options']['location']
     )
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
-
-    # UX reference templates: development only. The view renders any template with
-    # request.GET as its context, so it must never be routed in production.
-    urlpatterns += [
-        path('template/<path:template>', openedx_debug_views.show_reference_template),
-    ]
 
 if 'debug_toolbar' in settings.INSTALLED_APPS:
     import debug_toolbar
