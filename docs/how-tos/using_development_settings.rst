@@ -30,9 +30,19 @@ Prerequisites
 
 Follow the **System Dependencies** and initial **Build Steps** from the
 ``Bare Metal (Advanced)`` section of the `openedx-platform README`_ (Python
-3.12, Node, MySQL, Mongo, Memcached, a virtualenv, ``npm clean-install``, and
-``pip install -r requirements/edx/development.txt``). The steps below replace
-only the "Run the Platform" portion of those instructions.
+3.12, Node, MySQL, Mongo, Memcached, Meilisearch, ``npm clean-install``, and ``make
+requirements``, which runs ``uv sync``).
+The steps below replace only the "Run the
+Platform" portion of those instructions.
+
+Create the virtualenv with Python 3.12 explicitly. ``pyproject.toml`` allows
+``>=3.12``, so ``uv`` otherwise picks the newest Python it can find, and the
+settings do not load on 3.13 (a dependency imports ``imghdr``, which 3.13
+removed)::
+
+  uv venv --python 3.12 .venv
+  make requirements
+  source .venv/bin/activate
 
 Domain names
 ============
@@ -69,7 +79,8 @@ Build frontend assets
 ======================
 
 Build the webpack bundles once (or run the watcher for a live edit/rebuild
-loop)::
+loop). The Sass step runs ``uv run --active``, so do this with the virtualenv
+activated::
 
   npm run build-dev      # one-time build
   # or, for an auto-rebuilding dev loop:
@@ -83,7 +94,7 @@ only so that the webpack stats manifest (``webpack-stats.json``) can be located.
 Run the LMS and CMS
 ===================
 
-First, ensure MySQL, Mongo, and Memcached are running. Then start each service
+First, ensure MySQL, Mongo, Memcached, and Meilisearch are running. Then start each service
 with the ``development`` settings, bound to its ``local.openedx.io`` host:
 
 Start the LMS::
@@ -97,8 +108,9 @@ Start the CMS::
 Set up CMS SSO
 ==============
 
-Studio authenticates against the LMS via OAuth. Create the worker user and
-OAuth application (as in the bare-metal instructions), using the Studio
+Studio authenticates against the LMS via OAuth. ``cms/envs/development.py``
+already holds the client settings (``SOCIAL_AUTH_EDX_OAUTH2_*``); create the
+matching worker user and OAuth application in the LMS once, using the Studio
 ``local.openedx.io`` redirect URI::
 
   python manage.py lms --settings=development manage_user studio_worker studio_worker@example.com --unusable-password
@@ -163,7 +175,10 @@ Notes and differences from devstack
   ``local.openedx.io`` URLs instead of their built-in ``localhost`` defaults.
 * **CORS / CSRF / login redirects** for the default MFE origins are pre-declared
   in the ``development.py`` files.
+* **Separate session cookies.** The LMS and Studio share the
+  ``.local.openedx.io`` cookie domain, so their session cookies are named
+  ``lms_sessionid`` and ``studio_sessionid``.
 
 .. _Tutor's development mode: https://docs.tutor.edly.io/dev.html
-.. _openedx-platform README: https://github.com/openedx/edx-platform/blob/master/README.rst
+.. _openedx-platform README: https://github.com/openedx/openedx-platform/blob/master/README.rst
 .. _Meilisearch: https://www.meilisearch.com/
