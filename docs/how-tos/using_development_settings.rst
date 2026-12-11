@@ -123,6 +123,19 @@ matching worker user and OAuth application in the LMS once, using the Studio
       --client-id 'studio-sso-key' \
       --client-secret 'studio-sso-secret'
 
+Turn on the waffle flags for the frontend site
+==============================================
+
+The learner dashboard and discussions only send users to the frontend site when
+their waffle flags are on. Waffle flags are stored in the database rather than
+in settings, so turn them on once::
+
+  python manage.py lms --settings=development waffle_flag --create --everyone learner_home_mfe.enabled
+  python manage.py lms --settings=development waffle_flag --create --everyone discussions.enable_discussions_mfe
+
+``discussions.enable_discussions_mfe`` is a course waffle flag; turned on for
+everyone, it applies to every course that has no override of its own.
+
 Run the MFEs
 ============
 
