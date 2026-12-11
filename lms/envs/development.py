@@ -92,39 +92,21 @@ JWT_AUTH.update({  # noqa: F405
 
 # Dealing with CORS
 CORS_ALLOW_CREDENTIALS = True
-# Each development MFE is served under apps.local.openedx.io on its own port. Every MFE fetches its
-# config from the LMS MFE Config API, so each origin must be allowed here for that cross-origin
-# request to succeed.
+# The frontend site (every app on frontend-base) and each MFE not yet on frontend-base call the LMS
+# cross-origin, so each of their origins must be allowed here. See "MFE Development URLs" below.
 CORS_ORIGIN_WHITELIST = (
-    "http://apps.local.openedx.io:1984",  # communications
+    Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
     "http://apps.local.openedx.io:1993",  # ora-grading
-    "http://apps.local.openedx.io:1994",  # gradebook
-    "http://apps.local.openedx.io:1995",  # profile
-    "http://apps.local.openedx.io:1996",  # learner-dashboard
-    "http://apps.local.openedx.io:1997",  # account
-    "http://apps.local.openedx.io:1998",  # catalog
-    "http://apps.local.openedx.io:1999",  # authn
-    "http://apps.local.openedx.io:2000",  # learning
     "http://apps.local.openedx.io:2001",  # authoring (Studio)
-    "http://apps.local.openedx.io:2002",  # discussions
-    "http://apps.local.openedx.io:2025",  # admin-console
 )
 
 # Post-login/logout redirects back to an MFE are only honored when the target host is whitelisted
 # here (entries are host:port, no scheme). Mirrors the MFE origins allowed for CORS above.
 LOGIN_REDIRECT_WHITELIST = [
-    "apps.local.openedx.io:1984",  # communications
+    # frontend-base site (all migrated apps)
+    Derived(lambda settings: settings.FRONTEND_SITE_URL.split("://", 1)[-1]),
     "apps.local.openedx.io:1993",  # ora-grading
-    "apps.local.openedx.io:1994",  # gradebook
-    "apps.local.openedx.io:1995",  # profile
-    "apps.local.openedx.io:1996",  # learner-dashboard
-    "apps.local.openedx.io:1997",  # account
-    "apps.local.openedx.io:1998",  # catalog
-    "apps.local.openedx.io:1999",  # authn
-    "apps.local.openedx.io:2000",  # learning
     "apps.local.openedx.io:2001",  # authoring (Studio)
-    "apps.local.openedx.io:2002",  # discussions
-    "apps.local.openedx.io:2025",  # admin-console
 ]
 
 # Cookie Related Settings
