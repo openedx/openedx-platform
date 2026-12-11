@@ -2,10 +2,15 @@
 Tests core caching facilities.
 """
 
+from threading import Thread
+from unittest import mock
 
+from django.conf import settings
+from django.core.cache import caches
 from django.test import TestCase
 from opaque_keys.edx.locator import AssetLocator, CourseLocator
 
+from common.djangoapps.util.cache import cache as general_cache
 from openedx.core.djangoapps.contentserver.caching import del_cached_content, get_cached_content, set_cached_content
 
 
@@ -44,3 +49,33 @@ class CachingTestCase(TestCase):
                          'should not be stored in cache with unicodeLocation')
         self.assertEqual(None, get_cached_content(self.nonUnicodeLocation),  # noqa: PT009
                          'should not be stored in cache with nonUnicodeLocation')
+
+
+class PerThreadCacheTestCase(TestCase):
+    """
+    The module-level caches must resolve to the calling thread's backend instance,
+    not the one of the thread that imported the module.
+    """
+
+    def _get_on_new_thread(self, alias, call):
+        """Run `call` on a new thread and return the mock wrapping that thread's own `get`."""
+        result = {}
+
+        def run():
+            with mock.patch.object(caches[alias], 'get', return_value=None) as mock_get:
+                call()
+            result['mock_get'] = mock_get
+
+        thread = Thread(target=run)
+        thread.start()
+        thread.join()
+        return result['mock_get']
+
+    def test_content_cache(self):
+        alias = 'course_assets' if 'course_assets' in settings.CACHES else 'default'
+        location = AssetLocator(CourseLocator('c4x', 'mitX', '800'), 'thumbnail', 'monsters.jpg')
+        self._get_on_new_thread(alias, lambda: get_cached_content(location)).assert_called_once()
+
+    def test_general_cache(self):
+        alias = 'general' if 'general' in settings.CACHES else 'default'
+        self._get_on_new_thread(alias, lambda: general_cache.get('key')).assert_called_once()
