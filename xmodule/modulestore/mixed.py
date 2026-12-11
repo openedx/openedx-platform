@@ -383,7 +383,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         This key may represent a course that doesn't exist in this modulestore.
         """
         # If there is a mapping that match this org/course/run, use that. Loop over a copy: course
-        # lookups on other threads add to self.mappings, and the store's make_course_key() can let them run.
+        # lookups on other threads can add to self.mappings mid-loop.
         for course_id, store in list(self.mappings.items()):
             candidate_key = store.make_course_key(org, course, run)
             if candidate_key == course_id:
