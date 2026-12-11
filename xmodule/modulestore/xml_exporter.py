@@ -12,6 +12,7 @@ import lxml.etree
 from edx_django_utils.monitoring import set_custom_attribute
 from fs.osfs import OSFS
 from opaque_keys.edx.locator import CourseLocator, LibraryLocator
+from openedx_learning.api import COMPETENCY_CRITERIA_FILE_NAME, export_competency_criteria_for_course
 from xblock.fields import Reference, ReferenceList, ReferenceValueDict, Scope
 
 from openedx.core.djangoapps.content_tagging.api import export_tags_in_csv_file, get_object_tag_counts
@@ -293,7 +294,12 @@ class CourseExportManager(ExportManager):
         course_tags_count = get_object_tag_counts(courselike_key_str)
 
         if tags_count or course_tags_count:
-            export_tags_in_csv_file(courselike_key_str, export_fs, 'tags.csv')
+            object_ids = export_tags_in_csv_file(courselike_key_str, export_fs, 'tags.csv')
+            # Every criterion points at a tag association, so a course without tags has no criteria.
+            criteria_text = export_competency_criteria_for_course(self.courselike_key, object_ids)
+            if criteria_text is not None:
+                with export_fs.open(COMPETENCY_CRITERIA_FILE_NAME, 'w') as criteria_file:
+                    criteria_file.write(criteria_text)
 
 
 class LibraryExportManager(ExportManager):

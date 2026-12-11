@@ -3,13 +3,20 @@ Tests for exporting OLX content.
 """
 
 
+import json
 import shutil
 import tarfile
 import unittest
 from io import BytesIO
 from tempfile import mkdtemp
+from unittest import mock
 
 from django.core.management import CommandError, call_command
+from openedx_catalog import api as catalog_api
+from openedx_catalog.models_api import CourseRun
+from openedx_learning.api import associate_competency_criterion, create_competency_taxonomy
+from openedx_learning.models_api import RuleType
+from openedx_tagging.api import add_tag_to_taxonomy
 from path import Path as path
 
 from openedx.core.djangoapps.content_tagging.tests.test_objecttag_export_helpers import TaggedCourseMixin
@@ -112,3 +119,86 @@ class TestCourseExportOlx(TaggedCourseMixin, ModuleStoreTestCase):
         call_command('export_olx', '--output', filename, str(self.course.id))
         with tarfile.open(filename) as tar_file:
             self.check_export_file(tar_file, self.course.id, with_tags=True)
+
+    def _add_criterion(self):
+        """
+        Creates a competency with one criterion on the sequential, through openedx-core's public API.
+        """
+        try:
+            catalog_api.get_course_run(self.course.id)
+        except CourseRun.DoesNotExist:
+            catalog_api.create_course_run_for_modulestore_course_with(self.course.id, title=self.course.display_name)
+        taxonomy = create_competency_taxonomy(name='Competencies')
+        tag = add_tag_to_taxonomy(taxonomy, 'Critical Thinking')
+        associate_competency_criterion(
+            tag.id,
+            str(self.sequential.location),
+            rule_type_override=RuleType.GRADE,
+            rule_payload_override={'op': 'gte', 'value': 0.75, 'scale': 'percent'},
+        )
+
+    def _export_course_members(self):
+        """
+        Exports the tagged course and returns its tarball members as a dict of name to bytes.
+        """
+        tmp_dir = path(mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp_dir)
+        filename = tmp_dir / 'test.tar.gz'
+        call_command('export_olx', '--output', filename, str(self.course.id))
+        with tarfile.open(filename) as tar_file:
+            return {
+                member.name: tar_file.extractfile(member).read()
+                for member in tar_file.getmembers() if member.isfile()
+            }
+
+    def test_export_course_writes_competency_criteria_beside_tags(self):
+        self._add_criterion()
+        course_key = self.course.id
+        dirname = "{0.org}-{0.course}-{0.run}".format(course_key)  # noqa: UP032
+
+        members = self._export_course_members()
+
+        self.assertIn(f"{dirname}/tags.csv", members)  # noqa: PT009
+        self.assertIn(f"{dirname}/competency_criteria.json", members)  # noqa: PT009
+        doc = json.loads(members[f"{dirname}/competency_criteria.json"])
+        assert doc["version"] == 1
+        assert len(doc["competencies"]) == 1
+        competency = doc["competencies"][0]
+        assert competency["tag_value"] == "Critical Thinking"
+
+        def walk(node):
+            """Yield every dict in the nested structure."""
+            if isinstance(node, dict):
+                yield node
+                for value in node.values():
+                    yield from walk(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from walk(item)
+
+        matches = [
+            node for node in walk(competency["course_group"])
+            if node.get("block_type") == "sequential" and node.get("block_id") == self.sequential.location.block_id
+        ]
+        assert len(matches) == 1
+
+    def test_export_course_without_criteria_writes_tags_csv_unchanged_and_no_criteria_file(self):
+        dirname = "{0.org}-{0.course}-{0.run}".format(self.course.id)  # noqa: UP032
+
+        members = self._export_course_members()
+
+        self.assertNotIn(f"{dirname}/competency_criteria.json", members)  # noqa: PT009
+        tags_csv = members[f"{dirname}/tags.csv"].decode('utf-8').replace('\r\n', '\n')
+        self.assertEqual(tags_csv, self.expected_csv.replace('\r\n', '\n'))  # noqa: PT009
+
+    def test_export_fails_when_criteria_export_fails(self):
+        self._add_criterion()
+        tmp_dir = path(mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp_dir)
+        filename = tmp_dir / 'test.tar.gz'
+        with mock.patch(
+            'xmodule.modulestore.xml_exporter.export_competency_criteria_for_course',
+            side_effect=RuntimeError('criteria export failed'),
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'criteria export failed'):  # noqa: PT027
+                call_command('export_olx', '--output', filename, str(self.course.id))
