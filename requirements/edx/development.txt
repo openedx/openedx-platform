@@ -938,7 +938,7 @@ openedx-calc==5.1.0
     # via
     #   openedx-platform
     #   xblocks-core
-openedx-core==1.36.0
+openedx-core==1.39.0
     # via openedx-platform
 openedx-django-pyfs==4.1.0
     # via xblock
