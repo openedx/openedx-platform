@@ -938,7 +938,8 @@ def generate_user_token_for_studio_search(request) -> dict:
 
     Each index gets its own credential, under "course" and "library", holding the engine name, the public
     engine URL, the index name and a scoped key. A user who can see nothing in an index still gets a
-    credential for it, scoped to match no document. Minting a credential makes no call to the search engine.
+    credential for it, scoped to match no document. On Typesense minting makes no call to the engine; on
+    Meilisearch the adapter looks up the uid of the key that signs the tenant token, once per credential.
 
     The top-level "url", "index_name" and "api_key" repeat the course credential for frontends that predate
     per-index credentials. They only cover the course index.
