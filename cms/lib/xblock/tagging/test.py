@@ -11,7 +11,7 @@ import ddt
 from django.test.client import RequestFactory
 from lxml import etree
 from opaque_keys.edx.asides import AsideUsageKeyV1, AsideUsageKeyV2
-from xblock.fields import ScopeIds
+from opaque_keys.edx.keys import CourseKey
 from xblock.runtime import DictKeyValueStore, KvsFieldData
 from xblock.test.tools import TestRuntime
 
@@ -31,6 +31,7 @@ from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-impor
     BlockFactory,
     CourseFactory,
 )
+from xmodule.tests import make_test_scope_ids  # pylint: disable=wrong-import-order
 
 
 @ddt.ddt
@@ -122,10 +123,12 @@ class StructuredTagsAsideTestCase(ModuleStoreTestCase):
         """
         Checks that available_tags list is not empty
         """
-        sids = ScopeIds(user_id="bob",
-                        block_type="bobs-type",
-                        def_id="definition-id",
-                        usage_id="usage-id")
+        sids = make_test_scope_ids(
+            "bobs-type",
+            "usage-id",
+            course_key=CourseKey.from_string("course-v1:myOrg+myCourse+myRun"),
+            user_id="bob",
+        )
         key_store = DictKeyValueStore()
         field_data = KvsFieldData(key_store)
         runtime = TestRuntime(services={'field-data': field_data})
