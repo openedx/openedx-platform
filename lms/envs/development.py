@@ -8,6 +8,8 @@ More updates, including updated documentation will be added as we get closer to 
 Breaking changes are likely.
 """
 
+import os
+
 #Helpers for loading plugins and their settings.
 from edx_django_utils.plugins import add_plugins
 
@@ -168,6 +170,12 @@ MFE_CONFIG = {
 #######################################################################################################################
 #### DERIVE ANY DERIVED SETTINGS
 ####
+# derive_settings replaces every Derived value in this module with its result, and a value can only
+# be derived once. So derive (and add plugin settings, which may read derived values) only when
+# Django was pointed at this file directly. A settings file that builds on this one with
+# `from lms.envs.development import *` still gets the Derived values, can override what they are
+# derived from (e.g. PLATFORM_NAME), and must end with these same two calls itself.
 
-derive_settings(__name__)
-add_plugins(__name__, ProjectType.LMS, SettingsType.DEVSTACK)
+if os.environ.get("DJANGO_SETTINGS_MODULE") == __name__:
+    derive_settings(__name__)
+    add_plugins(__name__, ProjectType.LMS, SettingsType.DEVSTACK)
