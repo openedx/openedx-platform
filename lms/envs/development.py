@@ -14,7 +14,7 @@ import os
 from edx_django_utils.plugins import add_plugins
 
 from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
-from openedx.core.lib.derived import derive_settings
+from openedx.core.lib.derived import Derived, derive_settings
 
 # Use the common file as the starting point.
 # pylint: disable=wildcard-import
@@ -131,25 +131,40 @@ LOGIN_REDIRECT_WHITELIST = [
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
 
 # MFE Development URLs
-# One URL per development MFE, ordered by port, each served under apps.local.openedx.io.
-COMMUNICATIONS_MICROFRONTEND_URL = "http://apps.local.openedx.io:1984/communications"
-ORA_GRADING_MICROFRONTEND_URL = "http://apps.local.openedx.io:1993/ora-grading"
-WRITABLE_GRADEBOOK_URL = "http://apps.local.openedx.io:1994/gradebook"
-PROFILE_MICROFRONTEND_URL = "http://apps.local.openedx.io:1995/profile/u/"
-# This one needs a trailing slash to load correctly right now.
-LEARNER_HOME_MICROFRONTEND_URL = "http://apps.local.openedx.io:1996/learner-dashboard/"
-ACCOUNT_MICROFRONTEND_URL = "http://apps.local.openedx.io:1997/account/"
-CATALOG_MICROFRONTEND_URL = "http://apps.local.openedx.io:1998/catalog"
-AUTHN_MICROFRONTEND_URL = "http://apps.local.openedx.io:1999/authn"
+# Apps built on frontend-base are all served by one frontend site, each under its own path. In
+# development that is the site's dev server (e.g. frontend-template-site's `npm run dev`) at
+# apps.local.openedx.io:8080. The paths are the routes each app registers with the site.
+#
+# Settings that point at the site are Derived from FRONTEND_SITE_URL, so a settings file built on
+# this one only has to change FRONTEND_SITE_URL (see "Derive any derived settings" at the bottom
+# of this file). It is the site's origin: scheme, host and port, no path or trailing slash.
+FRONTEND_SITE_URL = "http://apps.local.openedx.io:8080"
+ACCOUNT_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/account/")
+ADMIN_CONSOLE_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/admin-console")
+AUTHN_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/authn")
 # Host (no scheme) used to build password-reset / account-recovery email links when the authn MFE
 # is enabled (ENABLE_AUTHN_MICROFRONTEND). Paired with AUTHN_MICROFRONTEND_URL above.
-AUTHN_MICROFRONTEND_DOMAIN = "apps.local.openedx.io:1999/authn"
+AUTHN_MICROFRONTEND_DOMAIN = Derived(
+    lambda settings: f"{settings.FRONTEND_SITE_URL.split('://', 1)[-1]}/authn"
+)
+CATALOG_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/catalog")
+# The CCX Coach experience lives in the instructor-dashboard app. Setting this also switches CCX
+# courses from the legacy coach dashboard to the app (see lms/djangoapps/ccx/toggles.py).
+CCX_COACH_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/ccx-coach")
+COMMUNICATIONS_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/communications")
+DISCUSSIONS_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/discussions")
+INSTRUCTOR_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/instructor-dashboard")
+# This one needs a trailing slash to load correctly right now.
+LEARNER_HOME_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learner-dashboard/")
 # This one explicitly needs to not have a trailing slash because of how it's used to make other
 # urls.
-LEARNING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2000/learning"
+LEARNING_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learning")
+PROFILE_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/profile/u/")
+WRITABLE_GRADEBOOK_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/gradebook")
+
+# MFEs not yet on frontend-base still run their own dev server, one port each.
+ORA_GRADING_MICROFRONTEND_URL = "http://apps.local.openedx.io:1993/ora-grading"
 COURSE_AUTHORING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2001/authoring"
-DISCUSSIONS_MICROFRONTEND_URL = "http://apps.local.openedx.io:2002/discussions"
-ADMIN_CONSOLE_MICROFRONTEND_URL = "http://apps.local.openedx.io:2025/admin-console"
 
 # Shared backend URLs served to all MFEs via the MFE Config API (GET /api/mfe_config/v1). An MFE
 # that sets MFE_CONFIG_API_URL fetches this at startup and merges it *over* its build-time .env
@@ -174,7 +189,7 @@ MFE_CONFIG = {
 # be derived once. So derive (and add plugin settings, which may read derived values) only when
 # Django was pointed at this file directly. A settings file that builds on this one with
 # `from lms.envs.development import *` still gets the Derived values, can override what they are
-# derived from (e.g. PLATFORM_NAME), and must end with these same two calls itself.
+# derived from (e.g. FRONTEND_SITE_URL), and must end with these same two calls itself.
 
 if os.environ.get("DJANGO_SETTINGS_MODULE") == __name__:
     derive_settings(__name__)

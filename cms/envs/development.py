@@ -16,7 +16,7 @@ import os
 from edx_django_utils.plugins import add_plugins
 
 from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
-from openedx.core.lib.derived import derive_settings
+from openedx.core.lib.derived import Derived, derive_settings
 
 # Use the common file as the starting point.
 # pylint: disable=wildcard-import
@@ -112,18 +112,22 @@ CSRF_TRUSTED_ORIGINS = [
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
 
 # MFE Development URLs
+# Apps built on frontend-base are all served by one frontend site at apps.local.openedx.io:8080,
+# each under its own path; these match lms/envs/development.py. They are Derived from
+# FRONTEND_SITE_URL, so a settings file built on this one only has to change FRONTEND_SITE_URL.
+FRONTEND_SITE_URL = "http://apps.local.openedx.io:8080"
 # This one needs a trailing slash to load correctly right now.
-LEARNER_HOME_MICROFRONTEND_URL = 'http://apps.local.openedx.io:1996/learner-dashboard/'
+LEARNER_HOME_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learner-dashboard/")
 # This one explicitly needs to not have a trailing slash because of how it's used to make other
 # urls.
-LEARNING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2000/learning"
+LEARNING_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learning")
 
 # The course-authoring MFE (frontend-app-authoring) now serves Studio's course outline, pages &
 # resources, etc. The base default is None (openedx/envs/common.py), so Studio's course_index view
 # builds a redirect to None and 500s (`get_course_outline_url` -> `redirect(None)`). Point it at
 # the authoring MFE, which runs on port 2001 under /authoring.
 COURSE_AUTHORING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2001/authoring"
-CATALOG_MICROFRONTEND_URL = "http://apps.local.openedx.io:1998/catalog"
+CATALOG_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/catalog")
 
 #################### Studio Search (Meilisearch) ####################
 # Enable Studio/library content search (the content.search app behind /api/content_search),
@@ -171,7 +175,7 @@ MEILISEARCH_API_KEY = hmac.new(
 # be derived once. So derive (and add plugin settings, which may read derived values) only when
 # Django was pointed at this file directly. A settings file that builds on this one with
 # `from cms.envs.development import *` still gets the Derived values, can override what they are
-# derived from (e.g. PLATFORM_NAME), and must end with these same two calls itself.
+# derived from (e.g. FRONTEND_SITE_URL), and must end with these same two calls itself.
 
 if os.environ.get("DJANGO_SETTINGS_MODULE") == __name__:
     derive_settings(__name__)
