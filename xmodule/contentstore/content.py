@@ -351,7 +351,7 @@ class StaticContentStream(StaticContent):  # pylint: disable=missing-class-docst
         return content
 
 
-class ContentstoreAsset(TypedDict):
+class ContentStoreAsset(TypedDict):
     """
     Information about an asset, as returned by ``ContentStore.get_all_content_for_course()``.
 
@@ -485,7 +485,7 @@ class ContentStore:
         maxresults: int = -1,
         sort: Sequence[tuple[str, int]] | None = None,
         filter_params: dict[str, Any] | None = None,
-    ) -> tuple[list[ContentstoreAsset], int]:
+    ) -> tuple[list[ContentStoreAsset], int]:
         """
         Returns a list of static assets for a course, followed by the total number of assets.
         By default all assets are returned, but start and maxresults can be provided to limit the query.
@@ -494,7 +494,7 @@ class ContentStore:
         """
         raise NotImplementedError
 
-    def get_all_content_thumbnails_for_course(self, course_key: CourseKey) -> list[ContentstoreAsset]:
+    def get_all_content_thumbnails_for_course(self, course_key: CourseKey) -> list[ContentStoreAsset]:
         """
         Returns a list of all the thumbnails for a course, in the same format as ``get_all_content_for_course()``.
         """
