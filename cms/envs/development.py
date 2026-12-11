@@ -70,42 +70,21 @@ ALLOWED_HOSTS = ['studio.local.openedx.io']
 
 # Dealing with CORS
 CORS_ALLOW_CREDENTIALS = True
-# Each development MFE is served under apps.local.openedx.io on its own port. In practice the CMS
-# only needs to accept cross-origin requests from the authoring MFE (Studio's frontend); the other
-# MFEs talk to the LMS, not Studio. The rest are listed but commented out -- uncomment an origin if
-# that MFE turns out to need to call Studio APIs directly.
+# In practice the CMS only needs to accept cross-origin requests from the authoring MFE (Studio's
+# frontend); the apps in the frontend site talk to the LMS, not Studio. The site is listed but
+# commented out -- uncomment it if one of its apps turns out to need to call Studio APIs directly.
 CORS_ORIGIN_WHITELIST = (
     "http://apps.local.openedx.io:2001",  # authoring (Studio)
-    # "http://apps.local.openedx.io:1984",  # communications
-    # "http://apps.local.openedx.io:1993",  # ora-grading
-    # "http://apps.local.openedx.io:1994",  # gradebook
-    # "http://apps.local.openedx.io:1995",  # profile
-    # "http://apps.local.openedx.io:1996",  # learner-dashboard
-    # "http://apps.local.openedx.io:1997",  # account
-    # "http://apps.local.openedx.io:1998",  # catalog
-    # "http://apps.local.openedx.io:1999",  # authn
-    # "http://apps.local.openedx.io:2000",  # learning
-    # "http://apps.local.openedx.io:2002",  # discussions
-    # "http://apps.local.openedx.io:2025",  # admin-console
+    # Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
 )
 
 # Unsafe (POST/PUT/DELETE) requests from the authoring MFE undergo Django's CSRF origin check, so
 # the MFE origin must be trusted here or Studio rejects writes with a 403 ("Origin checking
 # failed"). Scoped to the authoring MFE for the same reason as CORS_ORIGIN_WHITELIST above;
-# uncomment another origin if that MFE needs to make write requests to Studio.
+# uncomment the site if one of its apps needs to make write requests to Studio.
 CSRF_TRUSTED_ORIGINS = [
     "http://apps.local.openedx.io:2001",  # authoring (Studio)
-    # "http://apps.local.openedx.io:1984",  # communications
-    # "http://apps.local.openedx.io:1993",  # ora-grading
-    # "http://apps.local.openedx.io:1994",  # gradebook
-    # "http://apps.local.openedx.io:1995",  # profile
-    # "http://apps.local.openedx.io:1996",  # learner-dashboard
-    # "http://apps.local.openedx.io:1997",  # account
-    # "http://apps.local.openedx.io:1998",  # catalog
-    # "http://apps.local.openedx.io:1999",  # authn
-    # "http://apps.local.openedx.io:2000",  # learning
-    # "http://apps.local.openedx.io:2002",  # discussions
-    # "http://apps.local.openedx.io:2025",  # admin-console
+    # Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
 ]
 
 # Cookie Related Settings
