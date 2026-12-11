@@ -98,6 +98,11 @@ class XBlockRuntime(RuntimeShim, Runtime):
     # This runtime can save state for users who aren't logged in:
     suppports_state_for_anonymous_users = True
 
+    MIXINS = (
+        LmsBlockMixin,  # Adds Non-deprecated LMS/Studio functionality
+        XBlockShim,  # Adds deprecated LMS/Studio functionality / backwards compatibility
+    )
+
     # Instance variables:
 
     user: UserType | None
@@ -124,10 +129,7 @@ class XBlockRuntime(RuntimeShim, Runtime):
     ):
         super().__init__(
             id_reader=id_reader or OpaqueKeyReader(),
-            mixins=(
-                LmsBlockMixin,  # Adds Non-deprecated LMS/Studio functionality
-                XBlockShim,  # Adds deprecated LMS/Studio functionality / backwards compatibility
-            ),
+            mixins=self.MIXINS,
             default_class=None,
             select=None,
             id_generator=MemoryIdManager(),  # We don't really use id_generator until we need to support asides
