@@ -490,7 +490,7 @@ class ContentStore:
         Returns a list of static assets for a course, followed by the total number of assets.
         By default all assets are returned, but start and maxresults can be provided to limit the query.
 
-        See :class:`ContentstoreAsset` for the format of each asset in the list.
+        See :class:`ContentStoreAsset` for the format of each asset in the list.
         """
         raise NotImplementedError
 
