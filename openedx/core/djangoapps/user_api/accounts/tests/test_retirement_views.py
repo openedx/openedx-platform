@@ -16,6 +16,7 @@ from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from oauth2_provider.models import AccessToken, Application
 from opaque_keys.edx.keys import CourseKey
 from rest_framework import status
 from social_django.models import UserSocialAuth
@@ -140,6 +141,22 @@ class TestAccountDeactivation(TestCase):
         headers = build_jwt_headers(user)
         assert self.test_user.has_usable_password()
         self.assert_activation_status(headers)
+
+    def test_deactivation_revokes_oauth_applications_and_tokens(self):
+        """
+        Deactivating a user deletes their OAuth2 applications and tokens, so a
+        deactivated account cannot keep API access through an existing token.
+        """
+        application = ApplicationFactory(user=self.test_user)
+        AccessTokenFactory(user=self.test_user, application=application)
+        assert Application.objects.filter(user=self.test_user).exists()
+        assert AccessToken.objects.filter(user=self.test_user).exists()
+
+        superuser = SuperuserFactory()
+        self.assert_activation_status(build_jwt_headers(superuser))
+
+        assert not Application.objects.filter(user=self.test_user).exists()
+        assert not AccessToken.objects.filter(user=self.test_user).exists()
 
     def test_unauthorized_rejection(self):
         """
