@@ -290,6 +290,13 @@ constraint-dependencies = [
     "pytest<9.2.0",
     "lti-consumer-xblock==11.5.1",
 ]
+
+[tool.uv.sources]
+# TEMPORARY: use the unreleased openedx-core branch from
+# https://github.com/openedx/openedx-core/pull/975 until it is released to PyPI.
+# Remove this table (and bump the openedx-core version floor) before merging.
+openedx-core = { git = "https://github.com/openedx/openedx-core", branch = "braden/legacy-flat-path" }
+
 [tool.edx_lint]
 uv_constraints = [
     # Date: 2025-10-07

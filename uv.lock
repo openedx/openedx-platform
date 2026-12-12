@@ -28,7 +28,7 @@ constraints = [
     { name = "lxml", specifier = "==5.3.2" },
     { name = "mysqlclient", specifier = "!=2.3.1" },
     { name = "numpy", specifier = "<2.0.0" },
-    { name = "openedx-core", specifier = "<2" },
+    { name = "openedx-core", git = "https://github.com/openedx/openedx-core?branch=braden%2Flegacy-flat-path" },
     { name = "openedx-forum", specifier = "<0.6.0" },
     { name = "path", specifier = "<16.12.0" },
     { name = "pip", specifier = "<=26.2.2" },
@@ -4364,8 +4364,8 @@ wheels = [
 
 [[package]]
 name = "openedx-core"
-version = "1.39.0"
-source = { registry = "https://pypi.org/simple" }
+version = "1.36.0"
+source = { git = "https://github.com/openedx/openedx-core?branch=braden%2Flegacy-flat-path#7e00e5534b29ab8e4a9107fb71dbdc7d6a88ae4a" }
 dependencies = [
     { name = "attrs" },
     { name = "celery" },
@@ -4377,10 +4377,6 @@ dependencies = [
     { name = "openedx-events" },
     { name = "rules" },
     { name = "tomlkit" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/70/77/f49cc9df319a6205e02940b123a82a6307cdb5676315ed8bf82e4b45400b/openedx_core-1.39.0.tar.gz", hash = "sha256:c72a05b11e93b207295e65cc6a200c5d688f5a4f20ad3b0b6b5468636ede8694", size = 1243694, upload-time = "2026-12-11T19:40:31.8Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1d/12/cd3e06a5a731d2e5e4acd8bed47ec0329fbc5247501cc2eae3a4bfd9a7f5/openedx_core-1.39.0-py3-none-any.whl", hash = "sha256:e8001217f44d7a54ee016f677b678c6653e5fc35f88dcc61200b0dce28617f31", size = 494099, upload-time = "2026-12-11T19:40:30.264Z" },
 ]
 
 [[package]]
@@ -4932,7 +4928,7 @@ requires-dist = [
     { name = "openedx-atlas" },
     { name = "openedx-authz" },
     { name = "openedx-calc" },
-    { name = "openedx-core" },
+    { name = "openedx-core", git = "https://github.com/openedx/openedx-core?branch=braden%2Flegacy-flat-path" },
     { name = "openedx-django-require" },
     { name = "openedx-django-wiki" },
     { name = "openedx-events" },
