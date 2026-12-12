@@ -2134,23 +2134,6 @@ XBLOCK_MIXINS = (
     EditInfoMixin,
 )
 
-######################## Built-in Blocks Extraction ########################
-
-# The following Django settings flags have been introduced temporarily to facilitate
-# the rollout of the extracted built-in Blocks. Flags will use to toggle between
-# the old and new block quickly without putting course content or user state at risk.
-#
-# Ticket: https://github.com/openedx/edx-platform/issues/35308
-
-# .. toggle_name: USE_EXTRACTED_ANNOTATABLE_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted annotatable XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_ANNOTATABLE_BLOCK = True
-
 ############################## Marketing Site ##############################
 
 EDXMKTG_LOGGED_IN_COOKIE_NAME = 'edxloggedin'
