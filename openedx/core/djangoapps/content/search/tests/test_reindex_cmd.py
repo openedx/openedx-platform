@@ -4,23 +4,25 @@ Tests for the reindex_studio management command and the rebuild_index_incrementa
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 import pytest
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
+from openedx_search.api import RebuildInProgress
 
 from openedx.core.djangolib.testing.utils import skip_unless_cms
 
+from .search_engine import BACKENDS
+
 try:
-    from .. import api
     from ..tasks import rebuild_index_incremental, rebuild_library_index
 except RuntimeError:
     pass
 
 
 @skip_unless_cms
-@override_settings(MEILISEARCH_ENABLED=True)
+@override_settings(OPENEDX_SEARCH_BACKENDS=BACKENDS, OPENEDX_SEARCH_DEFAULT_BACKEND="default")
 class TestReindexStudioCommand(TestCase):
     """Tests for the reindex_studio management command."""
 
@@ -33,9 +35,9 @@ class TestReindexStudioCommand(TestCase):
 
         mock_delay.assert_called_once_with()
 
-    @override_settings(MEILISEARCH_ENABLED=False)
+    @override_settings(OPENEDX_SEARCH_DEFAULT_BACKEND=None)
     def test_disabled(self):
-        """Command raises error when Meilisearch is disabled."""
+        """Command raises error when no search backend is configured."""
         with pytest.raises(CommandError, match="not enabled"):
             call_command("reindex_studio")
 
@@ -63,18 +65,12 @@ class TestReindexStudioCommand(TestCase):
 
 
 @skip_unless_cms
-@override_settings(MEILISEARCH_ENABLED=True)
-@patch("openedx.core.djangoapps.content.search.api._wait_for_meili_task", new=MagicMock(return_value=None))
-@patch("openedx.core.djangoapps.content.search.api.MeilisearchClient")
+@override_settings(OPENEDX_SEARCH_BACKENDS=BACKENDS, OPENEDX_SEARCH_DEFAULT_BACKEND="default")
 class TestRebuildIndexIncrementalTask(TestCase):
     """Tests for the rebuild_index_incremental Celery task."""
 
-    def setUp(self):
-        super().setUp()
-        api.clear_meilisearch_client()
-
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_calls_rebuild_incremental(self, mock_rebuild, mock_meilisearch):
+    def test_calls_rebuild_incremental(self, mock_rebuild):
         """Task calls api.rebuild_index with incremental=True."""
         rebuild_index_incremental()
 
@@ -83,23 +79,23 @@ class TestRebuildIndexIncrementalTask(TestCase):
         assert kwargs["incremental"] is True
 
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_rebuild_already_in_progress(self, mock_rebuild, mock_meilisearch):
+    def test_rebuild_already_in_progress(self, mock_rebuild):
         """Task exits gracefully if rebuild lock is already held."""
-        mock_rebuild.side_effect = RuntimeError("Rebuild already in progress")
+        mock_rebuild.side_effect = RebuildInProgress("a rebuild is already running")
 
         # Should not raise
         rebuild_index_incremental()
 
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_other_runtime_error_raised(self, mock_rebuild, mock_meilisearch):
-        """Task re-raises RuntimeError if it's not about lock contention."""
+    def test_other_runtime_error_raised(self, mock_rebuild):
+        """Task re-raises errors other than a rebuild already running."""
         mock_rebuild.side_effect = RuntimeError("Something else went wrong")
 
         with pytest.raises(RuntimeError, match="Something else went wrong"):
             rebuild_index_incremental()
 
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_idempotent(self, mock_rebuild, mock_meilisearch):
+    def test_idempotent(self, mock_rebuild):
         """Task can be called multiple times safely."""
         rebuild_index_incremental()
         rebuild_index_incremental()
@@ -108,18 +104,12 @@ class TestRebuildIndexIncrementalTask(TestCase):
 
 
 @skip_unless_cms
-@override_settings(MEILISEARCH_ENABLED=True)
-@patch("openedx.core.djangoapps.content.search.api._wait_for_meili_task", new=MagicMock(return_value=None))
-@patch("openedx.core.djangoapps.content.search.api.MeilisearchClient")
+@override_settings(OPENEDX_SEARCH_BACKENDS=BACKENDS, OPENEDX_SEARCH_DEFAULT_BACKEND="default")
 class TestRebuildLibraryIndexTask(TestCase):
     """Tests for the rebuild_library_index Celery task."""
 
-    def setUp(self):
-        super().setUp()
-        api.clear_meilisearch_client()
-
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_rebuilds_libraries_only(self, mock_rebuild, mock_meilisearch):
+    def test_rebuilds_libraries_only(self, mock_rebuild):
         """Task rebuilds the library index without reindexing courses."""
         rebuild_library_index()
 
@@ -129,16 +119,16 @@ class TestRebuildLibraryIndexTask(TestCase):
         assert kwargs.get("incremental", False) is False
 
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_rebuild_already_in_progress(self, mock_rebuild, mock_meilisearch):
+    def test_rebuild_already_in_progress(self, mock_rebuild):
         """Task exits gracefully if the library index rebuild lock is already held."""
-        mock_rebuild.side_effect = RuntimeError("Rebuild already in progress")
+        mock_rebuild.side_effect = RebuildInProgress("a rebuild is already running")
 
         # Should not raise
         rebuild_library_index()
 
     @patch("openedx.core.djangoapps.content.search.api.rebuild_index")
-    def test_other_runtime_error_raised(self, mock_rebuild, mock_meilisearch):
-        """Task re-raises RuntimeError if it's not about lock contention."""
+    def test_other_runtime_error_raised(self, mock_rebuild):
+        """Task re-raises errors other than a rebuild already running."""
         mock_rebuild.side_effect = RuntimeError("Something else went wrong")
 
         with pytest.raises(RuntimeError, match="Something else went wrong"):

@@ -700,9 +700,9 @@ class TestModulestoreMigratorAPI(ModuleStoreTestCase):
 
         return summary
 
-    @patch('cms.djangoapps.modulestore_migrator.api.read_api.fetch_block_types')
+    @patch('cms.djangoapps.modulestore_migrator.api.read_api.count_course_blocks')
     @patch('cms.djangoapps.modulestore_migrator.api.read_api.get_all_blocks_from_context')
-    def test_preview_migration_success(self, mock_get_blocks, mock_fetch_block_types):
+    def test_preview_migration_success(self, mock_get_blocks, mock_count_course_blocks):
         """
         Test the preview migration summary in the success state
 
@@ -770,17 +770,15 @@ class TestModulestoreMigratorAPI(ModuleStoreTestCase):
                 'usage_key': 'block-v1:edX+DemoX+Demo_Course+type@vertical+block@2',
             },
         ]
-        mock_fetch_block_types.return_value = {
-            "estimatedTotalHits": 0,
-        }
+        mock_count_course_blocks.return_value = 0
 
         with self.settings(MAX_BLOCKS_PER_CONTENT_LIBRARY=1000):
             results = api.preview_migration(self.course_key, self.lib_key_v2_1)
             assert results == summary
 
-    @patch('cms.djangoapps.modulestore_migrator.api.read_api.fetch_block_types')
+    @patch('cms.djangoapps.modulestore_migrator.api.read_api.count_course_blocks')
     @patch('cms.djangoapps.modulestore_migrator.api.read_api.get_all_blocks_from_context')
-    def test_preview_migration_partial(self, mock_get_blocks, mock_fetch_block_types):
+    def test_preview_migration_partial(self, mock_get_blocks, mock_count_course_blocks):
         """
         Test the preview migration summary in the partial state
 
@@ -868,18 +866,16 @@ class TestModulestoreMigratorAPI(ModuleStoreTestCase):
                 'usage_key': 'block-v1:edX+DemoX+Demo_Course+type@html+block@27',
             },  # Child of item bank
         ]
-        mock_fetch_block_types.return_value = {
-            "estimatedTotalHits": 2,
-        }
+        mock_count_course_blocks.return_value = 2
 
         # The unsupported children are not included in the summary
         with self.settings(MAX_BLOCKS_PER_CONTENT_LIBRARY=1000):
             results = api.preview_migration(self.course_key, self.lib_key_v2_1)
             assert results == summary
 
-    @patch('cms.djangoapps.modulestore_migrator.api.read_api.fetch_block_types')
+    @patch('cms.djangoapps.modulestore_migrator.api.read_api.count_course_blocks')
     @patch('cms.djangoapps.modulestore_migrator.api.read_api.get_all_blocks_from_context')
-    def test_preview_migration_block_limit(self, mock_get_blocks, mock_fetch_block_types):
+    def test_preview_migration_block_limit(self, mock_get_blocks, mock_count_course_blocks):
         """
         Test the preview migration summary in the block_limit_reached state
 
@@ -947,9 +943,7 @@ class TestModulestoreMigratorAPI(ModuleStoreTestCase):
                 'usage_key': 'block-v1:edX+DemoX+Demo_Course+type@vertical+block@2',
             },
         ]
-        mock_fetch_block_types.return_value = {
-            "estimatedTotalHits": 0,
-        }
+        mock_count_course_blocks.return_value = 0
 
         with self.settings(MAX_BLOCKS_PER_CONTENT_LIBRARY=10):
             results = api.preview_migration(self.course_key, self.lib_key_v2_1)

@@ -245,6 +245,7 @@ django==5.2.20
     #   openedx-filters
     #   openedx-forum
     #   openedx-platform
+    #   openedx-search
     #   ora2
     #   social-auth-app-django
     #   super-csv
@@ -774,9 +775,7 @@ markupsafe==3.0.4
 maxminddb==3.3.0
     # via geoip2
 meilisearch==0.43.0
-    # via
-    #   edx-search
-    #   openedx-platform
+    # via edx-search
 mongoengine==0.29.3
     # via openedx-platform
 monotonic==1.6
@@ -858,6 +857,8 @@ openedx-filters==3.16.0
     #   openedx-platform
     #   ora2
 openedx-forum==0.5.0
+    # via openedx-platform
+openedx-search @ git+https://github.com/mitodl/openedx-search@1a66e82692137a53855a158b5b9da7df8f0508b7
     # via openedx-platform
 opentelemetry-api==1.46.1
     # via google-api-core

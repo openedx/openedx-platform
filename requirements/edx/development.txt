@@ -288,6 +288,7 @@ django==5.2.20
     #   openedx-filters
     #   openedx-forum
     #   openedx-platform
+    #   openedx-search
     #   ora2
     #   social-auth-app-django
     #   super-csv
@@ -872,9 +873,7 @@ mccabe==0.7.0
 mdurl==0.1.2
     # via markdown-it-py
 meilisearch==0.43.0
-    # via
-    #   edx-search
-    #   openedx-platform
+    # via edx-search
 mistune==3.4.0
     # via sphinx-mdinclude
 mock==5.2.0
@@ -966,6 +965,8 @@ openedx-filters==3.16.0
     #   openedx-platform
     #   ora2
 openedx-forum==0.5.0
+    # via openedx-platform
+openedx-search @ git+https://github.com/mitodl/openedx-search@1a66e82692137a53855a158b5b9da7df8f0508b7
     # via openedx-platform
 opentelemetry-api==1.46.1
     # via google-api-core

@@ -71,9 +71,9 @@ Create the databases and run the one-time setup, passing ``--settings=developmen
   python manage.py cms --settings=development migrate
   python manage.py cms --settings=development reindex_studio   # populate the Studio search index
 
-If Meilisearch was not reachable during ``cms migrate``, the search index is not
-created and content indexing later fails with "primary key inference failed";
-re-run ``cms migrate`` with Meilisearch up and then ``reindex_studio`` to fix it.
+If Meilisearch is not reachable, ``cms migrate`` applies the migrations and then
+fails in the openedx-search post-migrate step; start Meilisearch and re-run
+``cms migrate``, then ``reindex_studio``.
 
 Build frontend assets
 ======================

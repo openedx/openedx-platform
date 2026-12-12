@@ -123,20 +123,17 @@ LEARNING_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_
 COURSE_AUTHORING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2001/authoring"
 CATALOG_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/catalog")
 
-#################### Studio Search (Meilisearch) ####################
-# Enable Studio/library content search (the content.search app behind /api/content_search),
-# pointing at a local Meilisearch on :7700. MEILISEARCH_URL is used by the Python backend;
-# MEILISEARCH_PUBLIC_URL is the URL the browser uses to query Meilisearch directly.
-MEILISEARCH_ENABLED = True
-MEILISEARCH_URL = "http://localhost:7700"
-MEILISEARCH_PUBLIC_URL = "http://localhost:7700"
+#################### Studio Search ####################
+# Enable Studio/library content search (the content.search app behind /api/content_search) on a local
+# Meilisearch on :7700. "url" is used by the Python backend; "public_url" is the URL the browser uses to
+# query Meilisearch directly.
 
-# Namespace Meilisearch indexes so a dev instance doesn't collide with other indexes on a shared
+# Namespace the Studio search indexes so a dev instance doesn't collide with other indexes on a shared
 # Meilisearch. "openedx_" is a sensible default; the base default in cms/envs/common.py is "".
 # TODO: long term this default should move up to cms/envs/common.py, but changing it there is a
 # breaking change for existing deployments (their unprefixed indexes would need a reindex), so we
 # set it here for development only until that migration is handled separately.
-MEILISEARCH_INDEX_PREFIX = "openedx_"
+CONTENT_SEARCH_INDEX_PREFIX = "openedx_"
 
 # Meilisearch derives every API key's value as HMAC-SHA256(master_key, key_uid): you choose the
 # UID, and Meilisearch determines the key value. By fixing both the master key and the UID as shared
@@ -158,9 +155,17 @@ MEILISEARCH_INDEX_PREFIX = "openedx_"
 # These are insecure, dev-only values.
 MEILISEARCH_MASTER_KEY = "openedx-insecure-meilisearch-master-key"
 MEILISEARCH_API_KEY_UID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
-MEILISEARCH_API_KEY = hmac.new(
-    MEILISEARCH_MASTER_KEY.encode(), MEILISEARCH_API_KEY_UID.encode(), hashlib.sha256
-).hexdigest()
+OPENEDX_SEARCH_BACKENDS = {
+    "default": {
+        "engine": "meilisearch",
+        "url": "http://localhost:7700",
+        "public_url": "http://localhost:7700",
+        "api_key": hmac.new(
+            MEILISEARCH_MASTER_KEY.encode(), MEILISEARCH_API_KEY_UID.encode(), hashlib.sha256
+        ).hexdigest(),
+    },
+}
+OPENEDX_SEARCH_DEFAULT_BACKEND = "default"
 
 #######################################################################################################################
 #### DERIVE ANY DERIVED SETTINGS

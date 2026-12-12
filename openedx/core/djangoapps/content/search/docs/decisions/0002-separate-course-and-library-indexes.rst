@@ -33,10 +33,10 @@ Decision
 
 Studio content is stored in two indexes:
 
-* ``<MEILISEARCH_INDEX_PREFIX>studio_content``: course blocks
+* ``<CONTENT_SEARCH_INDEX_PREFIX>studio_content``: course blocks
   (``DocType.course_block``). This is the original index name, so upgrading does
   not require reindexing course content.
-* ``<MEILISEARCH_INDEX_PREFIX>studio_library_content``: library blocks, library
+* ``<CONTENT_SEARCH_INDEX_PREFIX>studio_library_content``: library blocks, library
   containers and collections.
 
 Both indexes use the same settings. Every write is routed by document type or by
@@ -60,8 +60,9 @@ Upgrading
 
 On an instance that already has a populated ``studio_content`` index:
 
-#. ``./manage.py cms migrate``. The ``post_migrate`` reconciliation creates and
-   configures the empty library index.
+#. ``./manage.py cms migrate``. openedx-search reconciles every registered
+   index after ``migrate``, which creates and configures the empty library
+   index.
 #. ``./manage.py cms reindex_studio --libraries-only``. This enqueues a Celery
    task that rebuilds the library index, then deletes every document with
    ``type != "course_block"`` from the course index. Courses are not reindexed.

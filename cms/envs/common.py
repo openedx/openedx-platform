@@ -917,6 +917,7 @@ INSTALLED_APPS = [
     'openedx.core.djangoapps.content_tagging',
 
     # Search
+    'openedx_search',
     'openedx.core.djangoapps.content.search',
 
     # For Programs API
@@ -1392,20 +1393,40 @@ SPECTACULAR_SETTINGS = {
     'REDOC_DIST': 'SIDECAR',
 }
 
-################### Studio Search (beta), using Meilisearch ###################
+########################### Studio Search (beta) ##############################
 
-# Enable Studio search features (powered by Meilisearch) (beta, off by default)
-MEILISEARCH_ENABLED = False
-# Meilisearch URL that the python backend can use. Often points to another docker container or k8s service.
-MEILISEARCH_URL = "http://meilisearch"
-# URL that browsers (end users) can use to reach Meilisearch. Should be HTTPS in production.
-MEILISEARCH_PUBLIC_URL = "http://meilisearch.example.com"
-# To support multi-tenancy, you can prefix all indexes with a common key like "sandbox7-"
-# and use a restricted tenant token in place of an API key, so that this Open edX instance
-# can only use the index(es) that start with this prefix.
-# See https://www.meilisearch.com/docs/learn/security/tenant_tokens
-MEILISEARCH_INDEX_PREFIX = ""
-MEILISEARCH_API_KEY = "devkey"
+# Studio content search runs on openedx-search, which supports Meilisearch and Typesense. It is off until a
+# backend is selected for its two use cases ("studio_course" and "studio_library"), e.g.:
+#
+#   OPENEDX_SEARCH_BACKENDS = {
+#       "default": {
+#           "engine": "meilisearch",  # or "typesense", which also needs "search_api_key"
+#           "url": "http://meilisearch:7700",  # used by the CMS
+#           "public_url": "https://meilisearch.example.com",  # used by browsers; defaults to "url"
+#           "api_key": "...",
+#       },
+#   }
+#   OPENEDX_SEARCH_DEFAULT_BACKEND = "default"
+#
+# See https://github.com/openedx/openedx-search/blob/main/docs/how-tos/registering-use-cases.rst
+
+# .. setting_name: OPENEDX_SEARCH_BACKENDS
+# .. setting_default: {}
+# .. setting_description: Named search engine connections for openedx-search. Studio search is enabled when
+#   OPENEDX_SEARCH_DEFAULT_BACKEND (or OPENEDX_SEARCH_USE_CASE_BACKENDS) selects one of them.
+OPENEDX_SEARCH_BACKENDS = {}
+# .. setting_name: OPENEDX_SEARCH_DEFAULT_BACKEND
+# .. setting_default: None
+# .. setting_description: Name of the OPENEDX_SEARCH_BACKENDS entry that serves every search use case without
+#   an override in OPENEDX_SEARCH_USE_CASE_BACKENDS. None leaves Studio search disabled.
+OPENEDX_SEARCH_DEFAULT_BACKEND = None
+
+# .. setting_name: CONTENT_SEARCH_INDEX_PREFIX
+# .. setting_default: ""
+# .. setting_description: Prefix for the Studio search index names (e.g. "sandbox7-"), so several Open edX
+#   instances can share one search engine, each with a key restricted to its own prefix. Changing it points
+#   Studio at different, empty indexes that need to be populated with ``reindex_studio``.
+CONTENT_SEARCH_INDEX_PREFIX = ""
 
 # .. setting_name: LIBRARY_ENABLED_BLOCKS
 # .. setting_default: ['problem', 'video', 'html', 'drag-and-drop-v2']
