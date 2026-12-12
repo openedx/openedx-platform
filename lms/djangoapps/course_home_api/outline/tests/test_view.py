@@ -11,9 +11,11 @@ import ddt
 from completion.models import BlockCompletion
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
+from opaque_keys.edx.keys import CourseKey
 from xblock.core import XBlock
 
 from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
@@ -38,9 +40,23 @@ from openedx.core.djangoapps.user_api.preferences.api import set_user_preference
 from openedx.core.djangoapps.user_api.tests.factories import UserCourseTagFactory
 from openedx.features.course_duration_limits.models import CourseDurationLimitConfig
 from openedx.features.course_experience import COURSE_ENABLE_UNENROLLED_ACCESS_FLAG, ENABLE_COURSE_GOALS
+from openedx.features.course_experience.utils import get_course_outline_block_tree
 from openedx.features.discounts.applicability import DISCOUNT_APPLICABILITY_FLAG, FIRST_PURCHASE_DISCOUNT_OVERRIDE_FLAG
 from xmodule.course_block import COURSE_VISIBILITY_PUBLIC, COURSE_VISIBILITY_PUBLIC_OUTLINE
+from xmodule.modulestore.split_mongo.mongo_connection import MongoPersistenceBackend
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
+
+
+def get_and_record_structure_fetches(client, url):
+    """
+    GET the url and return the ids of the course structures that the modulestore fetched, one per fetch.
+    """
+    with patch.object(
+        MongoPersistenceBackend, 'get_structure', autospec=True, side_effect=MongoPersistenceBackend.get_structure,
+    ) as mock_get_structure:
+        response = client.get(url)
+    assert response.status_code == 200
+    return [call.args[1] for call in mock_get_structure.call_args_list]
 
 
 @ddt.ddt
@@ -482,6 +498,22 @@ class OutlineTabTestViews(BaseCourseHomeTests):
         self.client.get(self.url)
         mock_task.assert_not_called()
 
+    def test_fetches_each_course_structure_once(self):
+        """
+        The view loads the course and several of its blocks. It runs in one modulestore bulk operation, so the
+        modulestore fetches the course structure once for the whole request instead of once per load.
+        """
+        CourseEnrollment.enroll(self.user, self.course.id)
+        self.store.create_item(self.user.id, self.course.id, 'course_info', 'handouts', fields={'data': '<p>Hi</p>'})
+        self.store.create_item(self.user.id, self.course.id, 'course_info', 'updates', fields={
+            'items': [{'content': '<p>Welcome</p>', 'status': 'visible', 'date': 'July 23, 2020', 'id': 1}],
+        })
+
+        structure_ids = get_and_record_structure_fetches(self.client, self.url)
+
+        assert structure_ids
+        assert len(structure_ids) == len(set(structure_ids))
+
 
 @ddt.ddt
 class SidebarBlocksTestViews(BaseCourseHomeTests):
@@ -548,6 +580,34 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
             completion=completion,
         )
 
+    def add_blocks_below_units(self):
+        """
+        Add test blocks to the course, with leaf blocks in both units and a library content block that has a
+        child in the ungraded unit. Return the leaf blocks.
+        """
+        self.add_blocks_to_course()
+        problem = BlockFactory.create(
+            parent=self.vertical, category='problem', display_name='Problem', graded=True, has_score=True,
+        )
+        html = BlockFactory.create(parent=self.vertical, category='html', display_name='Text')
+        video = BlockFactory.create(parent=self.ungraded_vertical, category='video', display_name='Video')
+        library = BlockFactory.create(parent=self.ungraded_vertical, category='library_content')
+        library_problem = BlockFactory.create(parent=library, category='problem', display_name='Library problem')
+        update_outline_from_modulestore(self.course.id)
+        # Collect the block structure, as publishing does, so the sidebar's cache key won't change between requests.
+        update_course_in_cache(self.course.id)
+        return problem, html, video, library_problem
+
+    def get_and_read_cached_tree(self):
+        """
+        GET the sidebar, which must build and cache the course tree, and return the tree as cached.
+        """
+        with patch('lms.djangoapps.course_home_api.outline.views.cache', wraps=cache) as mock_cache:
+            response = self.client.get(self.url)
+        assert response.status_code == 200
+        cache_key = mock_cache.set.call_args.args[0]
+        return cache.get(cache_key)
+
     @ddt.data(CourseMode.AUDIT, CourseMode.VERIFIED)
     def test_get_authenticated_enrolled_user(self, enrollment_mode):
         """
@@ -605,6 +665,33 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
         assert completions == {}
         mock_filter.assert_not_called()
 
+    @ddt.data(
+        'course-v1:edX+Completions+2026',
+        'edX/Completions/2026',  # An old Mongo-style (deprecated) course key, whose usage keys start with i4x://
+    )
+    def test_completions_dict_keys_are_block_ids(self, course_key_string):
+        """
+        Test that completions_dict is keyed by the same strings that the outline uses as block ids.
+
+        The view reads the keys as stored in the database, without parsing them into usage keys.
+        """
+        course_key = CourseKey.from_string(course_key_string)
+        completed_key = course_key.make_usage_key('problem', 'completed')
+        started_key = course_key.make_usage_key('problem', 'started')
+        for block_key, completion in ((completed_key, 1.0), (started_key, 0.5)):
+            BlockCompletion.objects.create(
+                user=self.user,
+                context_key=course_key,
+                block_type=block_key.block_type,
+                block_key=block_key,
+                completion=completion,
+            )
+        view = CourseNavigationBlocksView()
+        view.request = Mock(user=self.user)
+        view.kwargs = {'course_key_string': course_key_string}
+
+        assert view.completions_dict == {str(completed_key): 1.0, str(started_key): 0.5}
+
     def test_course_staff_can_see_non_user_specific_content_in_masquerade(self):
         """
         Test that course staff can see the outline and other non-user-specific content when masquerading as a learner
@@ -623,6 +710,19 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
         url = reverse('course-home:course-navigation', args=['course-v1:unknown+course+2T2020'])
         response = self.client.get(url)
         assert response.status_code == 404
+
+    def test_fetches_each_course_structure_once(self):
+        """
+        The view runs in one modulestore bulk operation, so the modulestore fetches the course structure once
+        for the whole request, however many times the view and the outline code load the course.
+        """
+        self.add_blocks_to_course()
+        CourseEnrollment.enroll(self.user, self.course.id)
+
+        structure_ids = get_and_record_structure_fetches(self.client, self.url)
+
+        assert structure_ids
+        assert len(structure_ids) == len(set(structure_ids))
 
     @override_settings(ENABLE_SPECIAL_EXAMS=True)
     @patch('lms.djangoapps.course_api.blocks.transformers.milestones.get_attempt_status_summary')
@@ -962,6 +1062,97 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
         assert response.status_code == 200
         sequential_data = response.data['blocks'][str(self.sequential.location)]
         assert str(self.vertical.location) not in sequential_data['children']
+
+    def test_cached_tree_reduces_blocks_below_units(self):
+        """
+        Test that the cached course tree keeps only the fields the view reads from blocks below units, and keeps
+        the blocks from the course down to units whole.
+        """
+        self.add_blocks_below_units()
+        CourseEnrollment.enroll(self.user, self.course.id)
+
+        cached_tree = self.get_and_read_cached_tree()
+
+        def blocks_by_depth(block, depth=0):
+            yield depth, block
+            for child in block.get('children', []):
+                yield from blocks_by_depth(child, depth + 1)
+
+        blocks = list(blocks_by_depth(cached_tree))
+        # The course, section, subsections and units are depths 0 to 3.
+        units_and_above = [block for depth, block in blocks if depth <= 3]
+        below_units = {block['id']: block for depth, block in blocks if depth > 3}
+        assert all('display_name' in block and 'lms_web_url' in block for block in units_and_above)
+        assert {block['type'] for block in below_units.values()} == {'problem', 'html', 'video', 'library_content'}
+        assert len(below_units) == 5
+        for block in below_units.values():
+            assert set(block) <= {'id', 'type', 'icon_class', 'children'}
+        library_block = next(block for block in below_units.values() if block['type'] == 'library_content')
+        assert len(library_block['children']) == 1
+
+    def get_from_cached_tree(self):
+        """
+        GET the sidebar, which must serve the course tree from the cache.
+        """
+        with patch(
+            'lms.djangoapps.course_home_api.outline.views.get_course_outline_block_tree',
+            wraps=get_course_outline_block_tree,
+        ) as mock_get_course_outline_block_tree:
+            response = self.client.get(self.url)
+        mock_get_course_outline_block_tree.assert_not_called()
+        assert response.status_code == 200
+        return response
+
+    def test_cache_hit_matches_cache_miss(self):
+        """
+        Test that a response built from the cached tree is the same as the one that built and cached it.
+        """
+        problem, _html, video, _library_problem = self.add_blocks_below_units()
+        CourseEnrollment.enroll(self.user, self.course.id)
+        self.create_completion(problem, 1)
+        self.create_completion(video, 0.5)
+
+        cache_miss = self.client.get(self.url)
+        cache_hit = self.get_from_cached_tree()
+
+        assert cache_miss.status_code == 200
+        assert cache_hit.content == cache_miss.content
+        assert cache_hit.data['blocks'][str(self.vertical.location)]['icon'] == 'problem'
+        assert cache_hit.data['blocks'][str(self.ungraded_vertical.location)]['icon'] == 'video'
+
+    def test_cache_hit_reads_current_completion(self):
+        """
+        Test that completion is rolled up from the cached blocks below units with the learner's current completions.
+        """
+        problem, html, video, library_problem = self.add_blocks_below_units()
+        CourseEnrollment.enroll(self.user, self.course.id)
+        assert self.client.get(self.url).status_code == 200  # This caches the tree.
+        for block in (problem, html, video, library_problem):
+            self.create_completion(block, 1)
+
+        blocks = self.get_from_cached_tree().data['blocks']
+
+        assert blocks[str(self.vertical.location)]['complete']
+        assert blocks[str(self.vertical.location)]['completion_stat'] == {'completion': 2, 'completable_children': 2}
+        assert blocks[str(self.ungraded_vertical.location)]['complete']
+        assert blocks[str(self.sequential.location)]['complete']
+
+    def test_pruning_does_not_change_response(self):
+        """
+        Test that the response is the same as one built from a whole tree, with no blocks reduced below units.
+        """
+        problem, _html, video, _library_problem = self.add_blocks_below_units()
+        CourseEnrollment.enroll(self.user, self.course.id)
+        self.create_completion(problem, 1)
+        self.create_completion(video, 0.5)
+
+        with patch.object(CourseNavigationBlocksView, 'prune_below_units', side_effect=lambda block: block):
+            unpruned = self.client.get(self.url)
+        cache.clear()
+        pruned = self.client.get(self.url)
+
+        assert unpruned.status_code == pruned.status_code == 200
+        assert pruned.content == unpruned.content
 
 
 class GetInstalledXBlockClassesTests(TestCase):

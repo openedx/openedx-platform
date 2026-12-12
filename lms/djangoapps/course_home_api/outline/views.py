@@ -10,6 +10,8 @@ from completion.models import BlockCompletion
 from completion.utilities import get_key_to_last_completed_block  # pylint: disable=wrong-import-order
 from django.conf import settings  # pylint: disable=wrong-import-order
 from django.core.cache import cache
+from django.db.models import CharField
+from django.db.models.functions import Cast
 from django.shortcuts import get_object_or_404  # pylint: disable=wrong-import-order
 from django.urls import reverse  # pylint: disable=wrong-import-order
 from django.utils.translation import gettext as _  # pylint: disable=wrong-import-order
@@ -71,6 +73,24 @@ from xmodule.course_block import (  # pylint: disable=wrong-import-order
     COURSE_VISIBILITY_PUBLIC,
     COURSE_VISIBILITY_PUBLIC_OUTLINE,
 )
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
+
+
+def _in_course_bulk_operation(view_method):
+    """
+    Run a course view's handler inside a modulestore bulk operation on the requested course.
+
+    Outside a bulk operation, every modulestore ``get_course()`` or ``get_item()`` call fetches the course
+    structure again. Inside one, the structure is fetched once and reused for the rest of the request. These
+    views only read from the modulestore, and a bulk operation that writes nothing also sends no signals
+    when it ends.
+    """
+    @functools.wraps(view_method)
+    def wrapper(self, request, *args, **kwargs):
+        course_key = CourseKey.from_string(kwargs.get('course_key_string'))
+        with modulestore().bulk_operations(course_key):
+            return view_method(self, request, *args, **kwargs)
+    return wrapper
 
 
 class UnableToDismissWelcomeMessage(APIException):
@@ -191,6 +211,7 @@ class OutlineTabView(RetrieveAPIView):
 
     serializer_class = OutlineTabSerializer
 
+    @_in_course_bulk_operation
     def get(self, request, *args, **kwargs):  # pylint: disable=too-many-statements
         course_key_string = kwargs.get('course_key_string')
         course_key = CourseKey.from_string(course_key_string)
@@ -441,6 +462,7 @@ class CourseNavigationBlocksView(RetrieveAPIView):
     )
     COURSE_BLOCKS_CACHE_TIMEOUT = 60 * 60  # 1 hour
 
+    @_in_course_bulk_operation
     def get(self, request, *args, **kwargs):
         """
         Get the visible course blocks (from course to vertical types) for the given course.
@@ -490,6 +512,7 @@ class CourseNavigationBlocksView(RetrieveAPIView):
             elif allow_public_outline or allow_public or user_is_masquerading:
                 course_blocks = get_course_outline_block_tree(request, course_key_string, None)
 
+            course_blocks = self.prune_below_units(course_blocks)
             if not navigation_sidebar_caching_is_disabled:
                 cache.set(cache_key, course_blocks, self.COURSE_BLOCKS_CACHE_TIMEOUT)
 
@@ -506,6 +529,37 @@ class CourseNavigationBlocksView(RetrieveAPIView):
         serializer = self.get_serializer_class()(course_blocks, context=context)
 
         return Response(serializer.data)
+
+    @classmethod
+    def prune_below_units(cls, block):
+        """
+        Reduce every block below a unit to the fields this view reads from it, and return the course tree.
+
+        The sidebar shows the course down to its units. Below a unit, ``mark_complete_recursive`` reads only
+        each block's id, type and children, and the serializer reads only the type and icon_class of a unit's
+        children, to choose the unit's icon. The tree is cached per user, so dropping the other fields keeps the
+        cache entry small. In a course with about 2,300 blocks, 1,800 of them below units, this shrinks the
+        pickled entry from 1.16 MB to 445 KB, which fits under memcached's default limit of 1 MB per item.
+
+        The tree is changed in place.
+        """
+        if block and 'children' in block:
+            if block['type'] == 'vertical':
+                block['children'] = [cls._reduce_block_below_unit(child) for child in block['children']]
+            else:
+                for child in block['children']:
+                    cls.prune_below_units(child)
+        return block
+
+    @classmethod
+    def _reduce_block_below_unit(cls, block):
+        """
+        Return a copy of a block below a unit, and of its descendants, with only the fields the view reads.
+        """
+        reduced = {field: block[field] for field in ('id', 'type', 'icon_class') if field in block}
+        if 'children' in block:
+            reduced['children'] = [cls._reduce_block_below_unit(child) for child in block['children']]
+        return reduced
 
     def filter_inaccessible_blocks(self, course_blocks, course_key):
         """
@@ -622,14 +676,14 @@ class CourseNavigationBlocksView(RetrieveAPIView):
 
         course_key_string = self.kwargs.get('course_key_string')
         course_key = CourseKey.from_string(course_key_string)
+        # Read block_key as the string stored in the database. UsageKeyField stores str(usage_key), which is
+        # what the outline uses as block ids, so parsing each one into a UsageKey and turning it back into a
+        # string would give the same value. That costs a few milliseconds per request in large courses.
         completions = BlockCompletion.objects.filter(user=self.request.user, context_key=course_key).values_list(
-            'block_key',
+            Cast('block_key', output_field=CharField()),
             'completion',
         )
-        return {
-            str(block_key): completion
-            for block_key, completion in completions
-        }
+        return dict(completions)
 
     @cached_property
     def aggregator_block_types(self) -> set[str]:
