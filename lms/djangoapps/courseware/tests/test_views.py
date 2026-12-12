@@ -578,6 +578,126 @@ class ViewsTestCase(BaseViewsTestCase):
         assert '#2' in response_content
         assert '#3' not in response_content
 
+    def _submit_attempts(self, user, usage_key, attempts):
+        """
+        Save one history entry per attempt, with state ``{'attempt': n}`` and a score of ``n / attempts``.
+        """
+        state_client = DjangoXBlockUserStateClient(user)
+        for attempt in range(1, attempts + 1):
+            # Only one history entry is written per request: clear the cache to simulate a request per attempt.
+            RequestCache('studentmodulehistory').clear()
+            state_client.set(username=user.username, block_key=usage_key, state={'attempt': attempt})
+            set_score(user.id, usage_key, attempt, attempts)
+
+    def _get_submission_history(self, url):
+        """
+        Return the unescaped submission history page at ``url``, the ``(number, state, score)`` of each
+        entry on it, and its page links by text.
+        """
+        response = self.client.get(url)
+        assert response.status_code == 200
+        content = html.unescape(response.content.decode('utf-8'))
+        entry_pattern = r'<b>#(\d+)</b>.*?Score: (.*?)\n<pre>\n(.*?)\n</pre>'
+        entries = [
+            (int(number), json.loads(state), score)
+            for number, score, state in re.findall(entry_pattern, content, re.S)
+        ]
+        link_pattern = r'<a class="submission-history-page" href="(.*?)">(.*?)</a>'
+        links = {text: href for href, text in re.findall(link_pattern, content)}
+        return content, entries, links
+
+    def _submission_history_url(self, user, usage_key):
+        """
+        Return the URL of the submission history of ``user`` for ``usage_key``.
+        """
+        return reverse('submission_history', kwargs={
+            'course_id': str(self.course_key),
+            'learner_identifier': user.username,
+            'location': str(usage_key),
+        })
+
+    def _login_with_history(self, attempts):
+        """
+        Log in as an admin who has submitted a problem ``attempts`` times, and return the admin and the problem.
+        """
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+        self._submit_attempts(admin, usage_key, attempts=attempts)
+        return admin, usage_key
+
+    @override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=2)
+    def test_submission_history_pages(self):
+        admin, usage_key = self._login_with_history(attempts=5)
+
+        content, entries, links = self._get_submission_history(self._submission_history_url(admin, usage_key))
+        assert entries == [(5, {'attempt': 5}, '5.0 / 5.0'), (4, {'attempt': 4}, '4.0 / 5.0')]
+        assert 'Showing submissions 5 to 4 of 5.' in content
+        assert set(links) == {'Older submissions'}
+
+        content, entries, links = self._get_submission_history(links['Older submissions'])
+        assert entries == [(3, {'attempt': 3}, '3.0 / 5.0'), (2, {'attempt': 2}, '2.0 / 5.0')]
+        assert 'Showing submissions 3 to 2 of 5.' in content
+        assert set(links) == {'Most recent submissions', 'Older submissions'}
+
+        content, entries, links = self._get_submission_history(links['Older submissions'])
+        assert entries == [(1, {'attempt': 1}, '1.0 / 5.0')]
+        assert 'Showing submissions 1 to 1 of 5.' in content
+        assert set(links) == {'Most recent submissions'}
+
+        _, entries, _ = self._get_submission_history(links['Most recent submissions'])
+        assert [number for number, _, _ in entries] == [5, 4]
+
+    def test_submission_history_on_one_page(self):
+        admin, usage_key = self._login_with_history(attempts=3)
+
+        content, entries, links = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [number for number, _, _ in entries] == [3, 2, 1]
+        assert 'Showing submissions' not in content
+        assert not links
+
+    @ddt.data(
+        # (states that fit in the size limit, entries shown): the latest entry is shown even if it doesn't fit.
+        (0, 1),
+        (2, 2),
+        (4, 4),
+    )
+    @ddt.unpack
+    def test_submission_history_state_size_is_limited(self, states_in_limit, expected_entries):
+        admin, usage_key = self._login_with_history(attempts=4)
+        state_size = len(json.dumps({'attempt': 1}))
+
+        with override_settings(SUBMISSION_HISTORY_MAX_STATE_SIZE=states_in_limit * state_size):
+            content, entries, links = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [number for number, _, _ in entries] == [4, 3, 2, 1][:expected_entries]
+        if expected_entries < 4:
+            assert f'Showing submissions 4 to {5 - expected_entries} of 4.' in content
+            assert set(links) == {'Older submissions'}
+        else:
+            assert not links
+
+    @ddt.data('nonsense', 'studentmodulehistoryextended-nonsense', 'unknownmodel-1')
+    def test_submission_history_invalid_page(self, before):
+        admin, usage_key = self._login_with_history(attempts=2)
+
+        content, entries, _ = self._get_submission_history(
+            self._submission_history_url(admin, usage_key) + '?' + urlencode({'before': before})
+        )
+
+        assert 'Invalid page.' in content
+        assert not entries
+
+    def test_submission_history_never_accessed(self):
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+
+        content, _, _ = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert f'User {admin.username} has never accessed problem {usage_key}' in content
+
     @ddt.data(('America/New_York', -5),  # UTC - 5
               ('Asia/Pyongyang', 9),  # UTC + 9
               ('Europe/London', 0),  # UTC
