@@ -926,6 +926,7 @@ INSTALLED_APPS = [
     'openedx.features.content_type_gating',
     'openedx.features.discounts',
     'openedx.features.effort_estimation',
+    'openedx.features.offline_content',
     'lms.djangoapps.experiments',
 
     'openedx.core.djangoapps.external_user_ids',

@@ -817,6 +817,7 @@ isolated_apps = [
     "openedx.core.djangoapps.olx_rest_api",
     "openedx.core.djangoapps.xblock",
     "openedx.core.lib.xblock_serializer",
+    "openedx.features.offline_content",
     "openedx_catalog",
     "openedx_learning",
 ]
