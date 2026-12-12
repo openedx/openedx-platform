@@ -381,7 +381,11 @@ def _studio_wrap_xblock(xblock, view, frag, context, display_name_only=False):
             'can_manage_tags': can_manage_tags,
         }
 
+        # Factories called by studio_xblock_wrapper.html's inline scripts. They must be fragment resources,
+        # which Studio loads before inserting the HTML: a <script src> inside the HTML is loaded asynchronously
+        # by jQuery when it is cross-origin (assets on a CDN), so the inline call would run before it.
         add_webpack_js_to_fragment(frag, "js/factories/xblock_validation")
+        add_webpack_js_to_fragment(frag, "js/factories/tag_count")
 
         html = render_to_string('studio_xblock_wrapper.html', template_context)
         frag = wrap_fragment(frag, html)
