@@ -44,9 +44,12 @@ class RegistrationFieldsContext(APIView):
         """
         Returns the order in which fields must appear on registration form
         """
-        field_order = configuration_helpers.get_value('REGISTRATION_FIELD_ORDER')
-        if not field_order:
-            field_order = settings.REGISTRATION_FIELD_ORDER or self.EXTRA_FIELDS
+        # Copy the configured order: every request shares the setting, so it must not be changed in place.
+        field_order = list(
+            configuration_helpers.get_value('REGISTRATION_FIELD_ORDER')
+            or settings.REGISTRATION_FIELD_ORDER
+            or self.EXTRA_FIELDS
+        )
 
         # Check that all of the EXTRA_FIELDS are in the field order and vice versa,
         # if not append missing fields at end of field order
