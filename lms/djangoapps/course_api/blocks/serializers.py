@@ -2,6 +2,7 @@
 Serializers for Course Blocks related return objects.
 """
 
+from functools import cached_property
 from urllib.parse import quote
 
 from django.conf import settings
@@ -163,28 +164,78 @@ class JumpToUrlBuilder:
         )
 
 
+def _get_blocks_outside_units(block_structure):
+    """
+    Return the set of keys of the blocks in block_structure that are not inside a unit.
+
+    A block is inside a unit if every path to it from the root of the structure passes
+    through both a subsection (sequential) and a unit (vertical) above it. So a block is
+    outside units if the root can reach it without passing through a subsection, or
+    without passing through a unit. In a course with the usual structure, these are the
+    course, its sections, subsections and units.
+    """
+    outside_units = set()
+    for container_type in ('sequential', 'vertical'):
+        # Collect the blocks that the root reaches without passing through this type.
+        reached = set()
+        to_visit = [block_structure.root_block_usage_key]
+        while to_visit:
+            block_key = to_visit.pop()
+            if block_key not in reached:
+                reached.add(block_key)
+                if block_key.block_type != container_type:
+                    to_visit.extend(block_structure.get_children(block_key))
+        outside_units |= reached
+    return outside_units
+
+
+class _BlockSerializerOptions:
+    """
+    The parts of a BlockSerializer's context that are the same for every block.
+
+    One BlockSerializer serializes every block in a course, so it reads these from its
+    context once, when it serializes the first block, rather than once per block.
+    """
+
+    def __init__(self, context):
+        requested_fields = context['requested_fields']
+        self.request = context['request']
+        self.block_structure = context['block_structure']
+        self.jump_to_url_builder = context.get('jump_to_url_builder')
+        self.only_lms_web_url = context.get('only_lms_web_url')
+        self.include_lti_url = settings.ENABLE_LTI_PROVIDER and 'lti_url' in requested_fields
+        self.include_children = 'children' in requested_fields
+        # The requested fields from SUPPORTED_FIELDS, in SUPPORTED_FIELDS order.
+        self.supported_fields = [
+            supported_field for supported_field in SUPPORTED_FIELDS
+            if supported_field.requested_field_name in requested_fields
+        ]
+
+        # If unit_content_fields is given, blocks inside units get only those of the
+        # requested fields (see get_blocks()).
+        unit_content_fields = context.get('unit_content_fields')
+        if unit_content_fields is None:
+            self.blocks_outside_units = None
+        else:
+            self.blocks_outside_units = _get_blocks_outside_units(self.block_structure)
+            self.unit_content_include_children = self.include_children and 'children' in unit_content_fields
+            self.unit_content_supported_fields = [
+                supported_field for supported_field in self.supported_fields
+                if supported_field.requested_field_name in unit_content_fields
+            ]
+
+
 class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """
     Serializer for single course block
     """
 
-    def _get_field(self, block_key, transformer, field_name, default):
+    @cached_property
+    def _options(self):
         """
-        Get the field value requested.  The field may be an XBlock field, a
-        transformer block field, or an entire tranformer block data dict.
+        The options from this serializer's context that apply to every block.
         """
-        value = None
-        if transformer is None:
-            value = self.context['block_structure'].get_xblock_field(block_key, field_name)
-        elif field_name is None:
-            try:
-                value = self.context['block_structure'].get_transformer_block_data(block_key, transformer).fields
-            except KeyError:
-                pass
-        else:
-            value = self.context['block_structure'].get_transformer_block_field(block_key, transformer, field_name)
-
-        return value if (value is not None) else default
+        return _BlockSerializerOptions(self.context)
 
     def to_representation(self, block_key):  # pylint: disable=arguments-differ
         """
@@ -192,13 +243,13 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
         """
         # create response data dict for basic fields
 
-        block_structure = self.context['block_structure']
+        options = self._options
+        block_structure = options.block_structure
         authorization_denial_reason = block_structure.get_xblock_field(block_key, 'authorization_denial_reason')
         authorization_denial_message = block_structure.get_xblock_field(block_key, 'authorization_denial_message')
 
-        jump_to_url_builder = self.context.get('jump_to_url_builder')
-        if jump_to_url_builder:
-            jump_to_courseware_url = jump_to_url_builder.url(block_key)
+        if options.jump_to_url_builder:
+            jump_to_courseware_url = options.jump_to_url_builder.url(block_key)
         else:
             jump_to_courseware_url = reverse(
                 'jump_to',
@@ -206,7 +257,7 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
                     'course_id': str(block_key.course_key),
                     'location': str(block_key),
                 },
-                request=self.context['request'],
+                request=options.request,
             )
 
         data = {
@@ -214,35 +265,49 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
             'block_id': str(block_key.block_id),
             'lms_web_url': jump_to_courseware_url,
         }
-        if not self.context.get('only_lms_web_url'):
+        if not options.only_lms_web_url:
             data['legacy_web_url'] = jump_to_courseware_url + '?experience=legacy'
             data['student_view_url'] = reverse(
                 'render_xblock',
                 kwargs={'usage_key_string': str(block_key)},
-                request=self.context['request'],
+                request=options.request,
             )
 
-        if settings.ENABLE_LTI_PROVIDER and 'lti_url' in self.context['requested_fields']:
+        if options.include_lti_url:
             data['lti_url'] = reverse(
                 'lti_provider_launch',
                 kwargs={'course_id': str(block_key.course_key), 'usage_id': str(block_key)},
-                request=self.context['request'],
+                request=options.request,
             )
 
-        # add additional requested fields that are supported by the various transformers
-        for supported_field in SUPPORTED_FIELDS:
-            if supported_field.requested_field_name in self.context['requested_fields']:
-                field_value = self._get_field(
-                    block_key,
-                    supported_field.transformer,
-                    supported_field.block_field_name,
-                    supported_field.default_value,
-                )
-                if field_value is not None:
-                    # only return fields that have data
-                    data[supported_field.serializer_field_name] = field_value
+        supported_fields = options.supported_fields
+        include_children = options.include_children
+        if options.blocks_outside_units is not None and block_key not in options.blocks_outside_units:
+            supported_fields = options.unit_content_supported_fields
+            include_children = options.unit_content_include_children
 
-        if 'children' in self.context['requested_fields']:
+        # add additional requested fields that are supported by the various transformers
+        for supported_field in supported_fields:
+            # The field may be an XBlock field, a transformer block field, or an
+            # entire transformer block data dict.
+            transformer = supported_field.transformer
+            field_name = supported_field.block_field_name
+            if transformer is None:
+                field_value = block_structure.get_xblock_field(block_key, field_name)
+            elif field_name is None:
+                try:
+                    field_value = block_structure.get_transformer_block_data(block_key, transformer).fields
+                except KeyError:
+                    field_value = None
+            else:
+                field_value = block_structure.get_transformer_block_field(block_key, transformer, field_name)
+            if field_value is None:
+                field_value = supported_field.default_value
+            if field_value is not None:
+                # only return fields that have data
+                data[supported_field.serializer_field_name] = field_value
+
+        if include_children:
             children = block_structure.get_children(block_key)
             if children:
                 data['children'] = [str(child) for child in children]
@@ -271,7 +336,11 @@ class BlockDictSerializer(serializers.Serializer):  # pylint: disable=abstract-m
         """
         Serialize to a dictionary of blocks keyed by the block's usage_key.
         """
+        # One BlockSerializer serializes every block, so that it reads the context once
+        # rather than once per block. Like BlockSerializer(many=True), this makes each
+        # block a plain dict rather than a ReturnDict; both render as the same JSON.
+        block_serializer = BlockSerializer(context=self.context)
         return {
-            str(block_key): BlockSerializer(block_key, context=self.context).data
+            str(block_key): block_serializer.to_representation(block_key)
             for block_key in structure
         }

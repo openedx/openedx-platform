@@ -251,3 +251,87 @@ class TestGetBlocksQueryCounts(TestGetBlocksQueryCountsBase):
             expected_mongo_queries,
             expected_sql_queries=num_sql_queries,
         )
+
+
+@ddt.ddt
+class TestGetBlocksUnitContentFields(SharedModuleStoreTestCase):
+    """
+    Tests for the unit_content_fields option of get_blocks.
+    """
+
+    REQUESTED_FIELDS = ['children', 'display_name', 'type', 'graded', 'has_score', 'weight', 'format', 'due']
+    UNIT_CONTENT_FIELDS = ['children', 'type', 'weight']
+
+    # The blocks that are inside both a subsection and a unit.
+    INSIDE_UNITS = [
+        ('problem', 'problem'), ('html', 'html'), ('vertical', 'nested_unit'), ('problem', 'nested_problem'),
+    ]
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        with cls.store.default_store(ModuleStoreEnum.Type.split):
+            cls.course = SampleCourseFactory.create(
+                block_info_tree=[
+                    BlockInfo('chapter', 'chapter', {}, [
+                        BlockInfo('sequential', 'sequential', {'graded': True, 'format': 'Homework'}, [
+                            BlockInfo('unit', 'vertical', {}, [
+                                BlockInfo('problem', 'problem', {'weight': 2}, []),
+                                BlockInfo('html', 'html', {}, []),
+                                BlockInfo('nested_unit', 'vertical', {}, [
+                                    BlockInfo('nested_problem', 'problem', {}, []),
+                                ]),
+                            ]),
+                            # Some courses have content directly in a subsection, which the
+                            # course navigation sidebar shows...
+                            BlockInfo('problem_in_sequential', 'problem', {}, []),
+                        ]),
+                        # ...or a unit directly in a section, whose content the Outline tab shows.
+                        BlockInfo('unit_in_chapter', 'vertical', {}, [
+                            BlockInfo('html_in_unit_in_chapter', 'html', {}, []),
+                        ]),
+                    ]),
+                ]
+            )
+
+    def setUp(self):
+        super().setUp()
+        self.request = RequestFactory().get("/dummy")
+        self.request.user = UserFactory.create()
+
+    def _get_blocks_by_id(self, return_type, **kwargs):
+        """
+        Return the blocks from get_blocks() as a dict keyed by block id, whatever the return_type.
+        """
+        blocks = get_blocks(
+            self.request,
+            self.course.location,
+            self.request.user,
+            requested_fields=list(self.REQUESTED_FIELDS),
+            return_type=return_type,
+            **kwargs,
+        )
+        return blocks['blocks'] if return_type == 'dict' else {block['id']: block for block in blocks}
+
+    @ddt.data('dict', 'list')
+    def test_unit_content_fields(self, return_type):
+        """
+        Blocks inside units get only the unit_content_fields of the requested fields. Other
+        blocks, including content that isn't inside both a subsection and a unit, get them all.
+        """
+        all_fields = self._get_blocks_by_id(return_type)
+        unit_fields = self._get_blocks_by_id(return_type, unit_content_fields=self.UNIT_CONTENT_FIELDS)
+
+        inside_units = {
+            str(self.course.id.make_usage_key(block_type, block_id)) for block_type, block_id in self.INSIDE_UNITS
+        }
+        assert unit_fields.keys() == all_fields.keys()
+        assert inside_units < all_fields.keys()
+        left_out = set(self.REQUESTED_FIELDS) - set(self.UNIT_CONTENT_FIELDS)
+        for block_id, block in all_fields.items():
+            if block_id in inside_units:
+                expected = {field: value for field, value in block.items() if field not in left_out}
+                assert expected != block
+            else:
+                expected = block
+            assert list(unit_fields[block_id].items()) == list(expected.items())

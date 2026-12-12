@@ -30,6 +30,7 @@ def get_blocks(
         hide_access_denials=False,
         allow_start_dates_in_future=False,
         only_lms_web_url=False,
+        unit_content_fields=None,
 ):
     """
     Return a serialized representation of the course blocks.
@@ -67,6 +68,14 @@ def get_blocks(
             call instead of one per block. This is for internal callers that
             serialize large courses and don't use those fields. The REST API
             always includes them.
+        unit_content_fields (list): Optional list of names of requested_fields.
+            When given, blocks inside units get only these of the
+            requested_fields. They still get the fields that every block gets,
+            such as id, lms_web_url and any access denial fields. A block is
+            inside a unit if every path to it from usage_key passes through
+            both a subsection (sequential) and a unit (vertical). This is for
+            internal callers that serialize large courses and read only a few
+            fields from the blocks in units. The REST API doesn't use it.
     """
 
     if HIDE_ACCESS_DENIALS_FLAG.is_enabled():
@@ -150,6 +159,7 @@ def get_blocks(
         'block_structure': blocks,
         'requested_fields': requested_fields or [],
         'only_lms_web_url': only_lms_web_url,
+        'unit_content_fields': unit_content_fields,
     }
     if only_lms_web_url:
         serializer_context['jump_to_url_builder'] = JumpToUrlBuilder(request)
