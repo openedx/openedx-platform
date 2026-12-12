@@ -1521,12 +1521,12 @@ def get_help_urls():
     """
     Utils is used to get help tokens urls.
     """
-    ini = HelpUrlExpert.the_one()
-    ini.config = configparser.ConfigParser()
-    ini.config.read(ini.ini_file_name)
-    tokens = list(ini.config['pages'].keys())
-    help_tokens = {token: HelpUrlExpert.the_one().url_for_token(token) for token in tokens}
-    return help_tokens
+    # Read the file into a private expert. The shared HelpUrlExpert.the_one() serves every help
+    # lookup in the process, so replacing its config here broke lookups on other request threads.
+    expert = HelpUrlExpert(settings.HELP_TOKENS_INI_FILE)
+    expert.config = configparser.ConfigParser()
+    expert.config.read(expert.ini_file_name)
+    return {token: expert.url_for_token(token) for token in expert.config['pages']}
 
 
 def get_response_format(request):
