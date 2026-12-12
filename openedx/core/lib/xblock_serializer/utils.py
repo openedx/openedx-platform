@@ -18,7 +18,7 @@ from xmodule.contentstore.django import contentstore
 from xmodule.exceptions import NotFoundError
 from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.util.sandboxing import course_code_library_asset_name
-from xmodule.xml_block import XmlMixin
+from xmodule.xml_block import export_inline
 
 from .data import StaticFile
 
@@ -200,8 +200,8 @@ def override_export_fs(block):
     have to be exported as separate files.
 
     This method temporarily replaces a block's runtime's `export_fs` system with an in-memory filesystem.
-    Also, it abuses the `XmlMixin.export_to_file` API to prevent the XBlock export code from exporting
-    each block as two files (one .olx pointing to one .xml file).
+    Also, it makes `XmlMixin.export_to_file` return False on the current thread to prevent the XBlock export
+    code from exporting each block as two files (one .olx pointing to one .xml file).
 
     Although `XModuleDescriptor` has been removed a long time ago, we have to keep this hack untill the legacy
     `add_xml_to_node` implementation is removed in favor of `XmlSerialization.add_xml_to_node`, which itself
@@ -216,13 +216,14 @@ def override_export_fs(block):
     if hasattr(block, 'export_to_file'):
         old_export_to_file = block.export_to_file
         block.export_to_file = lambda: False
-    old_global_export_to_file = XmlMixin.export_to_file
-    XmlMixin.export_to_file = lambda _: False  # So this applies to child blocks that get loaded during export
-    yield fs
-    block.runtime.export_fs = old_export_fs
-    if hasattr(block, 'export_to_file'):
-        block.export_to_file = old_export_to_file
-    XmlMixin.export_to_file = old_global_export_to_file
+    token = export_inline.set(True)  # So this applies to child blocks that get loaded during export
+    try:
+        yield fs
+    finally:
+        export_inline.reset(token)
+        block.runtime.export_fs = old_export_fs
+        if hasattr(block, 'export_to_file'):
+            block.export_to_file = old_export_to_file
 
 
 def openedx_core_def_key_from_modulestore_usage_key(usage_key):

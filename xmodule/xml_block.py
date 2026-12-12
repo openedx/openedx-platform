@@ -5,6 +5,7 @@ import datetime
 import json
 import logging
 import os
+from contextvars import ContextVar
 
 from lxml import etree
 from lxml.etree import ElementTree, XMLParser
@@ -16,6 +17,8 @@ from xmodule.modulestore import EdxJSONEncoder
 from xmodule.modulestore.inheritance import InheritanceKeyValueStore, own_metadata
 
 log = logging.getLogger(__name__)
+
+export_inline = ContextVar("export_inline", default=False)
 
 # assume all XML files are persisted as utf-8.
 EDX_XML_PARSER = XMLParser(dtd_validation=False, load_dtd=False, remove_blank_text=True, encoding="utf-8")
@@ -449,7 +452,7 @@ class XmlMixin:
         NOTE: Do not override this without a good reason.  It is here
         specifically for customtag...
         """
-        return True
+        return not export_inline.get()
 
     def add_xml_to_node(self, node):
         """
