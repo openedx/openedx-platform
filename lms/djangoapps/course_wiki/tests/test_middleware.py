@@ -2,11 +2,16 @@
 Tests for wiki middleware.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, patch
 
+from django.http import HttpResponse
+from django.test import RequestFactory
 from django.test.client import Client
-from wiki.models import URLPath
+from wiki.models import URLPath, reverse
 
 from common.djangoapps.student.tests.factories import InstructorFactory
+from lms.djangoapps.course_wiki.middleware import WikiAccessMiddleware
 from lms.djangoapps.course_wiki.views import get_or_create_root
 from xmodule.modulestore.tests.django_utils import TEST_DATA_SPLIT_MODULESTORE, ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
@@ -41,3 +46,22 @@ class TestWikiAccessMiddleware(ModuleStoreTestCase):
         request = response.wsgi_request
         self.assertTrue(hasattr(request, 'course'))  # noqa: PT009
         self.assertEqual(request.course.id, self.course_math101.id)  # noqa: PT009
+
+    @patch('lms.djangoapps.course_wiki.middleware.get_course_with_access', Mock())
+    def test_url_transform_overlapping_requests(self):
+        """Test that a request keeps its course prefix while another request starts and finishes."""
+        middleware = WikiAccessMiddleware(Mock())
+
+        def process_view(course):
+            request = RequestFactory().get(f'/courses/course-v1:edx+{course}+2014/wiki/{course}/')
+            request.user = Mock()
+            middleware.process_view(request, Mock(__module__='wiki.views'), (), {})
+
+        with ThreadPoolExecutor(max_workers=1) as request_a:
+            request_a.submit(process_view, 'math101').result()
+            process_view('math102')
+            middleware.process_response(RequestFactory().get('/'), HttpResponse())
+            url = request_a.submit(reverse, 'wiki:get', kwargs={'path': 'math101/'}).result()
+
+        self.assertEqual(url, '/courses/course-v1:edx+math101+2014/wiki/math101/')  # noqa: PT009
+        self.assertEqual(reverse('wiki:get', kwargs={'path': 'math101/'}), '/wiki/math101/')  # noqa: PT009
