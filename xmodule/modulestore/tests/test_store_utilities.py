@@ -6,8 +6,13 @@ import unittest
 from unittest.mock import Mock
 
 import ddt
+from opaque_keys.edx.locator import CourseLocator
 
-from xmodule.modulestore.store_utilities import draft_node_constructor, get_draft_subtree_roots
+from xmodule.modulestore.store_utilities import (
+    draft_node_constructor,
+    get_draft_subtree_roots,
+    rewrite_nonportable_content_links,
+)
 
 
 @ddt.ddt
@@ -81,3 +86,43 @@ class TestUtils(unittest.TestCase):
         subtree_roots_urls = [root.url for root in get_draft_subtree_roots(block_nodes)]
         # check that we return the expected urls
         assert set(subtree_roots_urls) == set(expected_roots_urls)
+
+
+@ddt.ddt
+class TestRewriteNonportableContentLinks(unittest.TestCase):
+    """
+    Tests for rewrite_nonportable_content_links
+    """
+    SOURCE = CourseLocator('org', 'course', 'run1', deprecated=True)
+    DEST = CourseLocator('org', 'course', 'run2')
+
+    @ddt.data(
+        ('<a href="/c4x/org/course/asset/a.pdf">', '<a href="/static/a.pdf">'),
+        ('<a href="/asset-v1:org+course+run1+type@asset+block@a.pdf">', '<a href="/static/a.pdf">'),
+        ("<img src='/asset-v1:org+course+run1+type@asset+block@pic.jpg'/>", "<img src='/static/pic.jpg'/>"),
+        (
+            '<a href="https://lms.example.com/asset-v1:org+course+run1+type@asset+block@a.pdf">',
+            '<a href="/static/a.pdf">',
+        ),
+        (
+            '<a href="//lms.example.com/asset-v1:org+course+run1+type@asset+block@a.pdf">',
+            '<a href="/static/a.pdf">',
+        ),
+        (
+            '<img src="/assets/courseware/v1/0a1b/asset-v1:org+course+run1+type@asset+block/pic.jpg"/>',
+            '<img src="/static/pic.jpg"/>',
+        ),
+        # Links to another course's assets are left alone.
+        (
+            '<a href="/asset-v1:org+course+run1_v2+type@asset+block@a.pdf">',
+            '<a href="/asset-v1:org+course+run1_v2+type@asset+block@a.pdf">',
+        ),
+        (
+            '<a href="/asset-v1:other+course+run1+type@asset+block@a.pdf">',
+            '<a href="/asset-v1:other+course+run1+type@asset+block@a.pdf">',
+        ),
+        ('<a href="/static/a.pdf">', '<a href="/static/a.pdf">'),
+    )
+    @ddt.unpack
+    def test_asset_links_are_made_portable(self, text, expected):
+        assert rewrite_nonportable_content_links(self.SOURCE, self.DEST, text) == expected

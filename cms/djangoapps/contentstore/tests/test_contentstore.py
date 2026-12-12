@@ -27,6 +27,7 @@ from path import Path as path
 from xblock_problem import ProblemBlock
 from xblock_video import VideoBlock
 
+from cms.djangoapps.contentstore import utils as contentstore_utils
 from cms.djangoapps.contentstore.config import waffle
 from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient, CourseTestCase, get_url, parse_json
 from cms.djangoapps.contentstore.utils import delete_course, get_unit_url, reverse_course_url, reverse_url
@@ -1889,6 +1890,172 @@ class RerunCourseTest(ContentStoreTestCase):
         # Verify that video upload token is empty for rerun.
         new_course = self.store.get_course(destination_course_key)
         self.assertEqual(new_course.video_upload_pipeline, {})  # noqa: PT009
+
+    def test_rerun_course_points_links_at_rerun(self):
+        """
+        Links to the source course are rewritten in the rerun as course import does, in draft and published,
+        without publishing unrelated draft edits.
+        """
+        source_course = CourseFactory.create(default_store=ModuleStoreEnum.Type.split)
+        source = str(source_course.id)[len('course-v1:'):]
+        asset = f'/asset-v1:{source}+type@asset+block@a.pdf'
+        other_asset = '/asset-v1:other+course+run+type@asset+block@a.pdf'
+        unit = BlockFactory.create(
+            category='vertical',
+            parent=BlockFactory.create(
+                category='sequential', parent=BlockFactory.create(category='chapter', parent=source_course),
+            ),
+        )
+        html = (
+            f'<a href="{asset}">a</a><a href="https://lms.example.com{asset}">b</a>'
+            f'<a href="/courses/course-v1:{source}/jump_to/block-v1:{source}+type@html+block@x">c</a>'
+            f'<a href="{other_asset}">d</a><a href="/courses/course-v1:{source}2/about">e</a>'
+        )
+        BlockFactory.create(category='html', parent=unit, data=html, display_name='Clean', publish_item=True)
+        draft_html = BlockFactory.create(
+            category='html', parent=unit, data=html, display_name='Edited', publish_item=True,
+        )
+        BlockFactory.create(
+            category='video', parent=unit, publish_item=True,
+            metadata={'handout': asset, 'html5_sources': [f'https://lms.example.com{asset}']},
+        )
+        # Publishing a new block publishes its unit, so make the unpublished edit last.
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, source_course.id):
+            draft_html = self.store.get_item(draft_html.location)
+            draft_html.display_name = 'Draft'
+            self.store.update_item(draft_html, self.user.id)
+            assert self.store.has_changes(self.store.get_item(draft_html.location))
+
+        destination_course_key = self.post_rerun_request(source_course.id)
+
+        dest = str(destination_course_key)[len('course-v1:'):]
+        expected_html = (
+            '<a href="/static/a.pdf">a</a><a href="/static/a.pdf">b</a>'
+            f'<a href="/courses/course-v1:{dest}/jump_to/block-v1:{dest}+type@html+block@x">c</a>'
+            f'<a href="{other_asset}">d</a><a href="/courses/course-v1:{source}2/about">e</a>'
+        )
+        dest_asset = f'/asset-v1:{dest}+type@asset+block@a.pdf'
+        for branch in (ModuleStoreEnum.Branch.draft_preferred, ModuleStoreEnum.Branch.published_only):
+            with self.store.branch_setting(branch, destination_course_key):
+                html_blocks = self.store.get_items(destination_course_key, qualifiers={'category': 'html'})
+                video = self.store.get_items(destination_course_key, qualifiers={'category': 'video'})[0]
+                assert [block.data for block in html_blocks] == [expected_html, expected_html]
+                assert (video.handout, video.html5_sources) == (dest_asset, [f'https://lms.example.com{dest_asset}'])
+                titles = sorted(block.display_name for block in html_blocks)
+                assert titles == (['Clean', 'Draft'] if branch.startswith('draft') else ['Clean', 'Edited'])
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, destination_course_key):
+            blocks = self.store.get_items(destination_course_key)
+            changed = [block.display_name for block in blocks if self.store.has_changes(block)]
+        assert 'Draft' in changed
+        assert not {'Clean', video.display_name} & set(changed)
+
+    def test_rerun_course_link_rewrite_keeps_unpublished_structure(self):  # pylint: disable=too-many-statements
+        """
+        The rerun's link rewrite reaches nested settings and course updates, and does not publish
+        unpublished deletes, moves or new blocks.
+        """
+        source_course = CourseFactory.create(default_store=ModuleStoreEnum.Type.split)
+        source = str(source_course.id)[len('course-v1:'):]
+        asset = f'/asset-v1:{source}+type@asset+block@a.pdf'
+        link = f'<a href="{asset}">a</a>'
+        sequential = BlockFactory.create(
+            category='sequential', parent=BlockFactory.create(category='chapter', parent=source_course),
+        )
+        unit, unit2 = (BlockFactory.create(category='vertical', parent=sequential) for _ in range(2))
+        kept = BlockFactory.create(category='html', parent=unit, data=link)
+        deleted = BlockFactory.create(category='html', parent=unit, data=link)
+        moved = BlockFactory.create(category='html', parent=unit, data=link)
+        dropped = BlockFactory.create(category='html', parent=unit2, data=link)
+        unit3 = BlockFactory.create(category='vertical', parent=sequential)
+        next_to_new = BlockFactory.create(category='html', parent=unit3, data=link)
+        BlockFactory.create(category='course_info', parent=source_course, display_name='updates',
+                            items=[{'id': 1, 'content': link}])
+        source_course.pdf_textbooks = [{'tab_title': 'Book', 'chapters': [{'title': 'One', 'url': asset}]}]
+        source_course.certificates = {'certificates': [{'signatories': [{'signature_image_path': asset}]}]}
+        self.store.update_item(source_course, self.user.id)
+        self.store.publish(sequential.location, self.user.id)
+        with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, source_course.id):
+            never_published = BlockFactory.create(category='html', parent=unit2, data=link, publish_item=False)
+            BlockFactory.create(category='html', parent=unit3, publish_item=False)
+            self.store.delete_item(deleted.location, self.user.id)
+            parent, new_parent = self.store.get_item(unit.location), self.store.get_item(unit2.location)
+            parent.children.remove(moved.location)
+            new_parent.children.append(moved.location)
+            self.store.update_item(parent, self.user.id)
+            self.store.update_item(new_parent, self.user.id)
+            draft = self.store.get_item(dropped.location)
+            draft.data = '<p>No link</p>'
+            self.store.update_item(draft, self.user.id)
+
+        dest_key = self.post_rerun_request(source_course.id)
+
+        dest_asset = f'/asset-v1:{str(dest_key)[len("course-v1:"):]}+type@asset+block@a.pdf'
+
+        def in_rerun(block, branch):
+            with self.store.branch_setting(branch, dest_key):
+                return self.store.get_item(block.location.map_into_course(dest_key))
+
+        draft, published = ModuleStoreEnum.Branch.draft_preferred, ModuleStoreEnum.Branch.published_only
+        portable = '<a href="/static/a.pdf">a</a>'
+        assert [in_rerun(kept, branch).data for branch in (draft, published)] == [portable, portable]
+        assert [in_rerun(dropped, branch).data for branch in (draft, published)] == ['<p>No link</p>', portable]
+        assert in_rerun(never_published, draft).data == portable
+        # A new unpublished sibling does not stop the block from being published again.
+        assert [in_rerun(next_to_new, branch).data for branch in (draft, published)] == [portable, portable]
+        with self.store.branch_setting(draft, dest_key):
+            assert not self.store.has_changes(in_rerun(next_to_new, draft))
+        with self.store.branch_setting(published, dest_key):
+            assert not self.store.has_item(never_published.location.map_into_course(dest_key))
+            assert in_rerun(deleted, published).data == portable
+        published_children = [
+            [child.block_id for child in in_rerun(parent, published).children] for parent in (unit, unit2)
+        ]
+        assert published_children == [
+            [kept.location.block_id, deleted.location.block_id, moved.location.block_id],
+            [dropped.location.block_id],
+        ]
+        course = self.store.get_course(dest_key)
+        assert course.pdf_textbooks[0]['chapters'][0]['url'] == dest_asset
+        assert course.certificates['certificates'][0]['signatories'][0]['signature_image_path'] == dest_asset
+        updates = self.store.get_item(dest_key.make_usage_key('course_info', 'updates'))
+        assert updates.items == [{'id': 1, 'content': f'<a href="{dest_asset}">a</a>'}]
+
+    def test_rerun_course_succeeds_when_link_rewrite_fails(self):
+        """
+        A failure while rewriting links is logged, and the rerun is kept.
+        """
+        source_course = CourseFactory.create(default_store=ModuleStoreEnum.Type.split)
+        with mock.patch(
+            'cms.djangoapps.contentstore.tasks.rewrite_rerun_course_links', side_effect=Exception('boom'),
+        ) as rewrite:
+            destination_course_key = self.post_rerun_request(source_course.id)
+
+        rewrite.assert_called_once()
+        self.verify_rerun_course(source_course.id, destination_course_key, self.destination_course_data['display_name'])
+
+    def test_rerun_course_link_rewrite_skips_failing_block(self):
+        """
+        A block whose links cannot be rewritten is skipped, and the other blocks are still rewritten.
+        """
+        source_course = CourseFactory.create(default_store=ModuleStoreEnum.Type.split)
+        asset = f'/asset-v1:{str(source_course.id)[len("course-v1:"):]}+type@asset+block@a.pdf'
+        unit = BlockFactory.create(category='vertical', parent=BlockFactory.create(
+            category='sequential', parent=BlockFactory.create(category='chapter', parent=source_course),
+        ))
+        failing = BlockFactory.create(category='html', parent=unit, data=f'<a href="{asset}">a</a>')
+        working = BlockFactory.create(category='html', parent=unit, data=f'<a href="{asset}">a</a>')
+        original = contentstore_utils._rewrite_rerun_block_links  # pylint: disable=protected-access
+
+        def rewrite(store, block, *args):
+            if block.location.block_id == failing.location.block_id:
+                raise ValueError('boom')
+            return original(store, block, *args)
+
+        with mock.patch.object(contentstore_utils, '_rewrite_rerun_block_links', side_effect=rewrite):
+            dest_key = self.post_rerun_request(source_course.id)
+
+        assert self.store.get_item(working.location.map_into_course(dest_key)).data == '<a href="/static/a.pdf">a</a>'
+        assert asset in self.store.get_item(failing.location.map_into_course(dest_key)).data
 
     def test_rerun_course_resets_advertised_date(self):
         source_course = CourseFactory.create(
