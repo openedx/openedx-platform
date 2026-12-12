@@ -163,56 +163,59 @@ class CourseDetailsTestCase(ModuleStoreTestCase):
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
             CertificatesDisplayBehaviors.END,
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
-            CertificatesDisplayBehaviors.END_WITH_DATE
+            CertificatesDisplayBehaviors.END_WITH_DATE.value
         ),
         (
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
             CertificatesDisplayBehaviors.END_WITH_DATE,
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
-            CertificatesDisplayBehaviors.END_WITH_DATE
+            CertificatesDisplayBehaviors.END_WITH_DATE.value
         ),
         (
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
             CertificatesDisplayBehaviors.EARLY_NO_INFO,
             None,
-            CertificatesDisplayBehaviors.EARLY_NO_INFO
+            CertificatesDisplayBehaviors.EARLY_NO_INFO.value
         ),
         (
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
             "invalid_option",
             EXAMPLE_CERTIFICATE_AVAILABLE_DATE,
-            CertificatesDisplayBehaviors.END_WITH_DATE
+            CertificatesDisplayBehaviors.END_WITH_DATE.value
         ),
         (
             None,
             CertificatesDisplayBehaviors.END,
             None,
-            CertificatesDisplayBehaviors.END
+            CertificatesDisplayBehaviors.END.value
         ),
         (
             None,
             CertificatesDisplayBehaviors.END_WITH_DATE,
             None,
-            CertificatesDisplayBehaviors.END
+            CertificatesDisplayBehaviors.END.value
         ),
         (
             None,
             CertificatesDisplayBehaviors.EARLY_NO_INFO,
             None,
-            CertificatesDisplayBehaviors.EARLY_NO_INFO
+            CertificatesDisplayBehaviors.EARLY_NO_INFO.value
         ),
         (
             None,
             "invalid_option",
             None,
-            CertificatesDisplayBehaviors.END
+            CertificatesDisplayBehaviors.END.value
         ),
     )
     @ddt.unpack
     def test_validate_certificate_settings(self, stored_date, stored_behavior, expected_date, expected_behavior):
-        assert CourseDetails.validate_certificate_settings(
+        actual_date, actual_behavior = CourseDetails.validate_certificate_settings(
             stored_date, stored_behavior
-        ) == (expected_date, expected_behavior)
+        )
+        assert (actual_date, actual_behavior) == (expected_date, expected_behavior)
+        # DRF's CharField uses str(), so enum members would serialize as their repr.
+        assert type(actual_behavior) is str
 
     def test_update_from_json_emits_course_published_signal_once(self):
         """
