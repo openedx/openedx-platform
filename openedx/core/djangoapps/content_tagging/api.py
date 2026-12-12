@@ -230,9 +230,11 @@ def set_all_object_tags(
                 raise
 
 
-def generate_csv_rows(object_id, buffer) -> Iterator[str]:
+def generate_csv_rows(object_id, buffer, object_ids: set[str] | None = None) -> Iterator[str]:
     """
     Returns a CSV string with tags and taxonomies of all blocks of `object_id`
+
+    :param object_ids: filled with each walked block's id; complete only once the generator is exhausted.
     """
     content_key = get_content_key_from_string(object_id)
 
@@ -253,6 +255,8 @@ def generate_csv_rows(object_id, buffer) -> Iterator[str]:
 
     # Iterate over the blocks and yield the rows
     for item, level in iterate_with_level(tagged_content):
+        if object_ids is not None:
+            object_ids.add(item.block_id)
         block_key = get_content_key_from_string(item.block_id)
 
         block_data = {
@@ -271,19 +275,23 @@ def generate_csv_rows(object_id, buffer) -> Iterator[str]:
         yield csv_writer.writerow(block_data)
 
 
-def export_tags_in_csv_file(object_id, file_dir, file_name) -> None:
+def export_tags_in_csv_file(object_id, file_dir, file_name) -> set[str]:
     """
     Writes a CSV file with tags and taxonomies of all blocks of `object_id`
+
+    :returns: the id of every walked object, including ``object_id`` itself (``str(usage_key)`` for a block).
     """
     buffer = io.StringIO()
-    for _ in generate_csv_rows(object_id, buffer):
-        # The generate_csv_rows function is a generator,
-        # we don't need to do anything with the result here
+    object_ids: set[str] = set()
+    for _ in generate_csv_rows(object_id, buffer, object_ids):
+        # Drive the generator for its side effects: it fills buffer and object_ids.
         pass
 
     with file_dir.open(file_name, 'w') as csv_file:
         buffer.seek(0)
         csv_file.write(buffer.read())
+
+    return object_ids
 
 
 def set_exported_object_tags(

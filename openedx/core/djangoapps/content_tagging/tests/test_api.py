@@ -471,6 +471,12 @@ class TestExportImportTags(TaggedCourseMixin):
         cleaned_expected_csv = self.expected_csv.replace('\r\n', '\n')
         self.assertEqual(cleaned_content, cleaned_expected_csv)  # noqa: PT009
 
+    def test_export_tags_in_csv_file_returns_walked_object_ids(self) -> None:
+        file_dir_name = tempfile.mkdtemp()
+        object_ids = api.export_tags_in_csv_file(str(self.course.id), OSFS(file_dir_name), 'tags.csv')
+
+        assert object_ids == {item.block_id for item, _level in self.expected_course_tagged_content_list}
+
     def test_import_tags_invalid_format(self) -> None:
         csv_path = self._create_csv_file('invalid format, Invalid\r\ntest1, test2')
         with self.assertRaises(ValueError) as exc:  # noqa: PT027

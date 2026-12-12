@@ -3,13 +3,21 @@ Tests for exporting OLX content.
 """
 
 
+import json
 import shutil
 import tarfile
 import unittest
 from io import BytesIO
 from tempfile import mkdtemp
+from unittest import mock
 
+import pytest
 from django.core.management import CommandError, call_command
+from openedx_catalog import api as catalog_api
+from openedx_catalog.models_api import CourseRun
+from openedx_learning.api import associate_competency_criterion, create_competency_taxonomy
+from openedx_learning.models_api import RuleType
+from openedx_tagging.api import add_tag_to_taxonomy
 from path import Path as path
 
 from openedx.core.djangoapps.content_tagging.tests.test_objecttag_export_helpers import TaggedCourseMixin
@@ -112,3 +120,82 @@ class TestCourseExportOlx(TaggedCourseMixin, ModuleStoreTestCase):
         call_command('export_olx', '--output', filename, str(self.course.id))
         with tarfile.open(filename) as tar_file:
             self.check_export_file(tar_file, self.course.id, with_tags=True)
+
+    def _ensure_course_run(self):
+        """Creates the catalog CourseRun for the course if missing, as ModuleStoreTestCase disables signals."""
+        try:
+            catalog_api.get_course_run(self.course.id)
+        except CourseRun.DoesNotExist:
+            catalog_api.create_course_run_for_modulestore_course_with(self.course.id, title=self.course.display_name)
+
+    def _add_criterion(self):
+        """
+        Creates a competency with one criterion on the sequential, through openedx-core's public API.
+        """
+        self._ensure_course_run()
+        taxonomy = create_competency_taxonomy(name='Competencies')
+        tag = add_tag_to_taxonomy(taxonomy, 'Critical Thinking')
+        associate_competency_criterion(
+            tag.id,
+            str(self.sequential.location),
+            rule_type_override=RuleType.GRADE,
+            rule_payload_override={'op': 'gte', 'value': 0.75, 'scale': 'percent'},
+        )
+
+    def _export_course_members(self):
+        """
+        Exports the tagged course and returns its tarball members as a dict of name to bytes.
+        """
+        tmp_dir = path(mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp_dir)
+        filename = tmp_dir / 'test.tar.gz'
+        call_command('export_olx', '--output', filename, str(self.course.id))
+        with tarfile.open(filename) as tar_file:
+            return {
+                member.name: tar_file.extractfile(member).read()
+                for member in tar_file.getmembers() if member.isfile()
+            }
+
+    def test_export_course_writes_competency_criteria_beside_tags(self):
+        self._add_criterion()
+        course_key = self.course.id
+        dirname = f"{course_key.org}-{course_key.course}-{course_key.run}"
+
+        members = self._export_course_members()
+
+        assert f"{dirname}/tags.csv" in members
+        assert f"{dirname}/competency_criteria.json" in members
+        doc = json.loads(members[f"{dirname}/competency_criteria.json"])
+        assert doc["version"] == 1
+        assert len(doc["competencies"]) == 1
+        competency = doc["competencies"][0]
+        assert competency["tag_value"] == "Critical Thinking"
+
+        groups = competency["course_group"]["groups"]
+        assert len(groups) == 1
+        (criterion,) = groups[0]["criteria"]
+        assert criterion["block_type"] == "sequential"
+        assert criterion["block_id"] == self.sequential.location.block_id
+
+    def test_export_course_without_criteria_writes_tags_csv_unchanged_and_no_criteria_file(self):
+        self._ensure_course_run()
+        course_key = self.course.id
+        dirname = f"{course_key.org}-{course_key.course}-{course_key.run}"
+
+        members = self._export_course_members()
+
+        assert f"{dirname}/competency_criteria.json" not in members
+        tags_csv = members[f"{dirname}/tags.csv"].decode('utf-8').replace('\r\n', '\n')
+        assert tags_csv == self.expected_csv.replace('\r\n', '\n')
+
+    def test_export_fails_when_criteria_export_fails(self):
+        self._add_criterion()
+        tmp_dir = path(mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp_dir)
+        filename = tmp_dir / 'test.tar.gz'
+        with mock.patch(
+            'xmodule.modulestore.xml_exporter.export_competency_criteria_for_course',
+            side_effect=RuntimeError('criteria export failed'),
+        ):
+            with pytest.raises(RuntimeError, match='criteria export failed'):
+                call_command('export_olx', '--output', filename, str(self.course.id))
