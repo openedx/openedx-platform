@@ -7,6 +7,7 @@ import datetime
 import itertools
 import logging
 import mimetypes
+import threading
 from collections import namedtuple
 from contextlib import contextmanager
 from shutil import rmtree
@@ -402,6 +403,46 @@ class TestMixedModuleStore(CommonMixedModuleStoreSetup):
             assert self.store.default_modulestore == self.store._get_modulestore_for_courselike(course_key)  # pylint: disable=protected-access, line-too-long
             assert course_key in self.store.mappings
             assert self.store.default_modulestore == self.store._get_modulestore_for_courselike(course_key)  # pylint: disable=protected-access, line-too-long
+
+    @ddt.data(ModuleStoreEnum.Type.split)
+    def test_make_course_key_while_another_thread_caches_a_course(self, default_ms):
+        """
+        A course lookup on another thread adds to `mappings`, which make_course_key() loops over.
+        """
+        self.initdb(default_ms)
+        other_course = self.store.create_course('org.other', 'course.other', 'run.other', self.user_id)
+        del self.store.mappings[other_course.id]
+        assert self.store.mappings
+
+        store = self.store.default_modulestore
+        make_course_key = store.make_course_key
+        paused, release = threading.Event(), threading.Event()
+
+        def pause_in_thread_a(*args):
+            if threading.current_thread().name == 'A':
+                paused.set()
+                assert release.wait(5)
+            return make_course_key(*args)
+
+        result = {}
+
+        def thread_a():
+            try:
+                result['key'] = self.store.make_course_key('org.new', 'course.new', 'run.new')
+            except Exception as exc:  # pylint: disable=broad-except
+                result['error'] = exc
+
+        with patch.object(store, 'make_course_key', side_effect=pause_in_thread_a):
+            thread = threading.Thread(target=thread_a, name='A')
+            thread.start()
+            assert paused.wait(5)
+            assert self.store.has_course(other_course.id)
+            assert other_course.id in self.store.mappings
+            release.set()
+            thread.join(5)
+
+        assert 'error' not in result, result.get('error')
+        assert result['key'] == make_course_key('org.new', 'course.new', 'run.new')
 
     @ddt.data(*itertools.product(
         (ModuleStoreEnum.Type.split,),
