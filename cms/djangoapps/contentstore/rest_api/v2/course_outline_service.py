@@ -8,7 +8,6 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from rest_framework.exceptions import NotFound, ValidationError
 
-from cms.djangoapps.contentstore.config.waffle import CUSTOM_RELATIVE_DATES
 from cms.djangoapps.contentstore.rest_api.v2.serializers.course_outline import NOT_AN_OUTLINE_BLOCK_MESSAGE
 from cms.djangoapps.contentstore.utils import (
     get_lms_link_for_item,
@@ -193,6 +192,8 @@ def get_full_outline(request, course_key, show=None):
             "reindex_link": reindex_link,
             "rerun_notification_id": rerun.id if rerun else None,
             "advance_settings_url": reverse_course_url("advanced_settings_handler", course.id),
-            "is_custom_relative_dates_active": CUSTOM_RELATIVE_DATES.is_enabled(course_key),
+            # Custom relative dates are always on. Kept for parity with the v1 course index;
+            # remove from both once frontend-app-authoring no longer reads it.
+            "is_custom_relative_dates_active": True,
             "created_on": overview["created"] if overview else None,
         }
