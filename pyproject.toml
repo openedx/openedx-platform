@@ -851,6 +851,8 @@ layers = [
 ignore_imports = [
     # Test code can break these layering rules
     "**.tests.** -> **",
+    # Services are initialized after everything else, and may provide things from higher-level apps.
+    "openedx.core.djangoapps.xblock.runtime.runtime -> openedx.core.lib.xblock_services.*",
     # FIXME: the exceptions below are from before we added this import linting rule. Should refactor to eliminate them.
     # In particular, the contentstore.helpers module is too big and has too many imports
     # See https://github.com/openedx/edx-platform/issues/37637

@@ -245,7 +245,7 @@ def xblock_view_handler(request, usage_key_string, view_name): # pylint: disable
 
             if view_name in (STUDIO_VIEW, VISIBILITY_VIEW):
                 if view_name == STUDIO_VIEW:
-                    load_services_for_studio(xblock.runtime, request.user)
+                    load_services_for_studio(xblock, request.user)
 
                 try:
                     fragment = xblock.render(view_name)

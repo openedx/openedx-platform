@@ -1,6 +1,7 @@
 """
 Common utility functions useful throughout the contentstore
 """
+
 from __future__ import annotations
 
 import configparser
@@ -26,7 +27,11 @@ from lti_consumer.models import CourseAllowPIISharingInLTIFlag
 from milestones import api as milestones_api
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey, UsageKeyV2
-from opaque_keys.edx.locator import BlockUsageLocator, LibraryContainerLocator, LibraryLocator
+from opaque_keys.edx.locator import (
+    BlockUsageLocator,
+    LibraryContainerLocator,
+    LibraryLocator,
+)
 from openedx_events.content_authoring.data import DuplicatedXBlockData
 from openedx_events.content_authoring.signals import XBLOCK_DUPLICATED
 from openedx_events.learning.data import CourseNotificationData
@@ -86,6 +91,7 @@ from openedx.core.djangoapps.xblock.api import get_component_from_usage_key
 from openedx.core.lib.courses import course_image_url
 from openedx.core.lib.html_to_text import html_to_text
 from openedx.core.lib.teams_config import CONTENT_GROUPS_FOR_TEAMS, TEAM_SCHEME
+from openedx.core.lib.xblock_services.files import FileService
 from openedx.features.content_type_gating.models import ContentTypeGatingConfig
 from openedx.features.content_type_gating.partitions import CONTENT_TYPE_GATING_SCHEME
 from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBAR_HTML
@@ -1156,7 +1162,7 @@ def duplicate_block(
             # Allow an XBlock to do anything fancy it may need to when duplicated from another block.
             # These blocks may handle their own children or parenting if needed. Let them return booleans to
             # let us know if we need to handle these or not.
-            load_services_for_studio(dest_block.runtime, user)
+            load_services_for_studio(dest_block, user)
             children_handled = dest_block.studio_post_duplicate(store, source_item)
 
         # Children are not automatically copied over (and not all xblocks have a 'children' attribute).
@@ -1270,7 +1276,7 @@ def gather_block_attributes(source_item, display_name=None, is_child=False):
     return duplicate_metadata, asides_to_create
 
 
-def load_services_for_studio(runtime, user):
+def load_services_for_studio(xblock, user):
     """
     Function to set some required services used for XBlock edits and studio_view.
     (i.e. whenever we're not loading _prepare_runtime_for_preview.) This is required to make information
@@ -1279,6 +1285,11 @@ def load_services_for_studio(runtime, user):
     services = {
         "user": DjangoXBlockUserService(user),
         "studio_user_permissions": StudioPermissionsService(user),
+        "files": FileService(
+            user=user,
+            block=xblock,
+            lookup_asset_url=getattr(xblock.runtime, "_lookup_asset_url", None),  # pylint: disable=protected-access
+        ),
         "mako": MakoService(),
         "settings": SettingsService(),
         "lti-configuration": ConfigurationService(CourseAllowPIISharingInLTIFlag),
@@ -1287,7 +1298,7 @@ def load_services_for_studio(runtime, user):
         "video_config": VideoConfigService(),
     }
 
-    runtime._services.update(services)  # pylint: disable=protected-access
+    xblock.runtime._services.update(services)  # pylint: disable=protected-access
 
 
 def update_course_details(request, course_key, payload, course_block):
