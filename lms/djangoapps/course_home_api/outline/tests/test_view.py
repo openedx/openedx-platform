@@ -11,9 +11,10 @@ import ddt
 from completion.models import BlockCompletion
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.test import override_settings
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
+from xblock.core import XBlock
 
 from cms.djangoapps.contentstore.outlines import update_outline_from_modulestore
 from common.djangoapps.course_modes.models import CourseMode
@@ -21,7 +22,10 @@ from common.djangoapps.course_modes.tests.factories import CourseModeFactory
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import CourseInstructorRole
 from common.djangoapps.student.tests.factories import UserFactory
-from lms.djangoapps.course_home_api.outline.views import CourseNavigationBlocksView
+from lms.djangoapps.course_home_api.outline.views import (
+    CourseNavigationBlocksView,
+    get_installed_xblock_classes,
+)
 from lms.djangoapps.course_home_api.tests.utils import BaseCourseHomeTests
 from lms.djangoapps.course_home_api.toggles import COURSE_HOME_SEND_COURSE_PROGRESS_ANALYTICS_FOR_STUDENT
 from lms.djangoapps.grades.course_grade_factory import CourseGradeFactory
@@ -958,3 +962,24 @@ class SidebarBlocksTestViews(BaseCourseHomeTests):
         assert response.status_code == 200
         sequential_data = response.data['blocks'][str(self.sequential.location)]
         assert str(self.vertical.location) not in sequential_data['children']
+
+
+class GetInstalledXBlockClassesTests(TestCase):
+    """
+    Tests for get_installed_xblock_classes, which the navigation sidebar uses to roll up completion.
+    """
+
+    def setUp(self):
+        super().setUp()
+        get_installed_xblock_classes.cache_clear()
+        self.addCleanup(get_installed_xblock_classes.cache_clear)
+
+    def test_matches_load_classes(self):
+        assert get_installed_xblock_classes() == tuple(XBlock.load_classes())
+
+    def test_scans_installed_xblocks_once(self):
+        with patch.object(XBlock, 'load_classes', wraps=XBlock.load_classes) as mock_load_classes:
+            first = get_installed_xblock_classes()
+            second = get_installed_xblock_classes()
+        assert first is second
+        mock_load_classes.assert_called_once()

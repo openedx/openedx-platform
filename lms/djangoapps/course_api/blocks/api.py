@@ -10,7 +10,7 @@ from openedx.core.djangoapps.content.block_structure.transformers import BlockSt
 from openedx.core.djangoapps.discussions.transformers import DiscussionsTopicLinkTransformer
 from openedx.features.effort_estimation.api import EffortEstimationTransformer
 
-from .serializers import BlockDictSerializer, BlockSerializer
+from .serializers import BlockDictSerializer, BlockSerializer, JumpToUrlBuilder
 from .toggles import HIDE_ACCESS_DENIALS_FLAG
 from .transformers.blocks_api import BlocksAPITransformer
 from .transformers.milestones import MilestonesAndSpecialExamsTransformer
@@ -29,6 +29,7 @@ def get_blocks(
         block_types_filter=None,
         hide_access_denials=False,
         allow_start_dates_in_future=False,
+        only_lms_web_url=False,
 ):
     """
     Return a serialized representation of the course blocks.
@@ -61,6 +62,11 @@ def get_blocks(
         allow_start_dates_in_future (bool): When True, will allow blocks to be
             returned that can bypass the StartDateTransformer's filter to show
             blocks with start dates in the future.
+        only_lms_web_url (bool): When True, leave out the student_view_url and
+            legacy_web_url fields, and build lms_web_url from a single reverse()
+            call instead of one per block. This is for internal callers that
+            serialize large courses and don't use those fields. The REST API
+            always includes them.
     """
 
     if HIDE_ACCESS_DENIALS_FLAG.is_enabled():
@@ -143,7 +149,10 @@ def get_blocks(
         'request': request,
         'block_structure': blocks,
         'requested_fields': requested_fields or [],
+        'only_lms_web_url': only_lms_web_url,
     }
+    if only_lms_web_url:
+        serializer_context['jump_to_url_builder'] = JumpToUrlBuilder(request)
 
     if return_type == 'dict':
         serializer = BlockDictSerializer(blocks, context=serializer_context, many=False)
