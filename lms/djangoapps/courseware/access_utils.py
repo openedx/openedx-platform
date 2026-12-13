@@ -86,7 +86,9 @@ def check_start_date(user, days_early_for_beta, start, course_key, display_error
         if start is None:
             return ACCESS_GRANTED
 
-        if not ENFORCE_MASQUERADE_START_DATES.is_enabled(course_key) and get_course_masquerade(user, course_key):
+        # Check the masquerade first: it is a dict lookup, while the flag check runs once per block and, without a
+        # request (e.g. in Celery tasks), queries the database and logs a warning every time.
+        if get_course_masquerade(user, course_key) and not ENFORCE_MASQUERADE_START_DATES.is_enabled(course_key):
             return ACCESS_GRANTED
 
         if now is None:
