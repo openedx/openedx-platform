@@ -22,6 +22,7 @@ from opaque_keys.edx.locator import CourseLocator
 
 import lms.djangoapps.courseware.access as access
 import lms.djangoapps.courseware.access_response as access_response
+import lms.djangoapps.courseware.access_utils as access_utils
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import CourseCcxCoachRole, CourseStaffRole
 from common.djangoapps.student.tests.factories import (
@@ -509,6 +510,28 @@ class AccessTestCase(LoginEnrollmentTestCase, ModuleStoreTestCase, MilestonesTes
                 assert isinstance(response, access_response.StartDateError)
                 assert response.to_json()["error_code"] is not None
                 assert str(self.DATES[start]) in response.developer_message
+
+    @ddt.data(True, False)
+    @override_settings(DISABLE_START_DATES=False)
+    def test_enforce_masquerade_start_dates_flag_checked_only_when_masquerading(self, is_masquerading):
+        """
+        Test that check_start_date evaluates the ENFORCE_MASQUERADE_START_DATES flag only for masquerading users.
+
+        check_start_date runs for every block of a course. Without a request (e.g. in Celery tasks), evaluating the
+        flag queries the database and logs a warning every time.
+        """
+        if is_masquerading:
+            self.course_staff.masquerade_settings = {self.course.id: CourseMasquerade(self.course.id, role="student")}
+
+        with patch.object(ENFORCE_MASQUERADE_START_DATES, "is_enabled", return_value=False) as mock_is_enabled:
+            response = access_utils.check_start_date(self.course_staff, None, self.DATES[self.TOMORROW], self.course.id)
+
+        if is_masquerading:
+            mock_is_enabled.assert_called_once_with(self.course.id)
+            assert response == access.ACCESS_GRANTED
+        else:
+            mock_is_enabled.assert_not_called()
+            assert isinstance(response, access_response.StartDateError)
 
     def test__has_access_course_can_enroll(self):
         yesterday = datetime.datetime.now(pytz.utc) - datetime.timedelta(days=1)
