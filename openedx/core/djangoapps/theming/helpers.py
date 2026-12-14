@@ -27,6 +27,12 @@ from openedx.core.lib.cache_utils import request_cached
 
 logger = getLogger(__name__)  # pylint: disable=invalid-name
 
+# Annotated where the setting is defined, in openedx/envs/common.py. Built once here because
+# every toggle adds itself to a class-level set that the toggle state report iterates.
+ENABLE_COMPREHENSIVE_THEMING = SettingToggle(  # pylint: disable=toggle-missing-annotation
+    "ENABLE_COMPREHENSIVE_THEMING", default=False, module_name=__name__
+)
+
 
 @request_cached()
 def get_template_path(relative_path, **kwargs):  # pylint: disable=unused-argument
@@ -319,8 +325,6 @@ def is_comprehensive_theming_enabled():
     Returns:
          (bool): True if comprehensive theming is enabled else False
     """
-    ENABLE_COMPREHENSIVE_THEMING = SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False)
-
     if ENABLE_COMPREHENSIVE_THEMING.is_enabled() and current_request_has_associated_site_theme():
         return True
 
