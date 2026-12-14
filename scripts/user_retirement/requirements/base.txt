@@ -74,10 +74,8 @@ jmespath==1.1.0
     # via
     #   boto3
     #   botocore
-lxml==5.3.2
-    # via
-    #   -c requirements/constraints.txt
-    #   zeep
+lxml==6.2.1
+    # via zeep
 more-itertools==11.0.2
     # via simple-salesforce
 platformdirs==4.9.6
