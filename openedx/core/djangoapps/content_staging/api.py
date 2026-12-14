@@ -156,8 +156,9 @@ def _save_static_assets_to_staged_content(
         md5_hash = hashlib.md5(content).hexdigest()
 
         # Because we store clipboard files on S3, uploading really large files will be too slow. And it's wasted if
-        # the copy-paste is just happening within a single course. So for files > 10MB, users must copy the files
-        # manually. In the future we can consider removing this or making it configurable or filterable.
+        # the copy-paste is just happening within a single course. So files > 10MB aren't copied here;
+        # for course assets, get_staged_content_static_file_data reads them from the source course instead.
+        # In the future we can consider removing this or making it configurable or filterable.
         limit = 10 * 1024 * 1024
         if content and len(content) > limit:
             content = None
@@ -167,9 +168,9 @@ def _save_static_assets_to_staged_content(
                 for_content=staged_content,
                 filename=f.name,
                 # In some cases (e.g. really large files), we don't store the data here but we still keep track of
-                # the metadata. You can still use the metadata to determine if the file is already present or not,
-                # and then either inform the user or find another way to import the file (e.g. if the file still
-                # exists in the "Files & Uploads" contentstore of the source course, based on source_key_str).
+                # the metadata. You can still use the metadata to determine if the file is already present or not.
+                # get_staged_content_static_file_data falls back to the source course's "Files & Uploads"
+                # contentstore (based on source_key_str) when the file still exists there.
                 data_file=ContentFile(content=content, name=f.name) if content else None,
                 source_key_str=str(source_key) if source_key else "",
                 md5_hash=md5_hash,
@@ -371,10 +372,20 @@ def get_staged_content_static_file_data(staged_content_id: StagedContentID, file
     """
     Get the data for the static asset associated with the given staged content.
 
+    Files too large to be copied into staged content are read from the source course's contentstore instead,
+    so None is returned if that asset no longer exists (or the file didn't come from a course's assets).
+
     Does not check permissions!
     """
     sc = _StagedContent.objects.get(id=staged_content_id)
     file_data_obj = sc.files.filter(filename=filename).first()
-    if file_data_obj:
+    if not file_data_obj:
+        return None
+    if file_data_obj.data_file:
         return file_data_obj.data_file.open().read()
-    return None
+    try:
+        asset_key = AssetKey.from_string(file_data_obj.source_key_str)
+    except InvalidKeyError:
+        return None
+    asset = contentstore().find(asset_key, throw_on_not_found=False)
+    return asset.data if asset else None

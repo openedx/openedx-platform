@@ -115,13 +115,6 @@ div.wrapper-comp-editor.is-inactive ~ div.launch-latex-compiler {
 
 // ====================
 
-// xmodule editor tab font-weight override
-.xmodule_edit.xmodule_VideoBlock .editor-with-tabs .editor-tabs .inner_tab_wrap a.tab {
-  font-weight: normal !important;
-}
-
-// ====================
-
 // xblock message UI override
 // (to fake the Studio no-content pattern design since validation classes cannot be removed in logic layer)
 .wrapper-xblock .xblock-message.no-container-content.xblock-message.no-container-content {

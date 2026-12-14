@@ -208,10 +208,6 @@ HIDE_DASHBOARD_COURSES_UNTIL_ACTIVATED = False
 # .. toggle_tickets: https://github.com/openedx/edx-platform/commit/8f17e6ae9ed76fa75b3caf867b65ccb632cb6870
 ENABLE_STUDENT_HISTORY_VIEW = True
 
-# Turn on a page that lets staff enter Python code to be run in the
-# sandbox, for testing whether it's enabled properly.
-ENABLE_DEBUG_RUN_PYTHON = False
-
 # Enable instructor dash to submit background tasks
 ENABLE_INSTRUCTOR_BACKGROUND_TASKS = True
 
@@ -806,8 +802,6 @@ COURSE_BLOCKS_API_EXTRA_FIELDS = []
 #     e.g. ``'my_package.blocks.MyXBlock.my_callback_handler'``. Paths that cannot be imported are skipped.
 XBLOCK_NOAUTH_HANDLER_ALLOWLIST = [
     # LTI 1.1 tools posting grades back; these verify the OAuth1 body signature.
-    'xmodule.lti_block._BuiltInLTIBlock.grade_handler',
-    'xmodule.lti_2_util.LTI20BlockMixin.lti_2_0_result_rest_handler',
     'xblock_lti.block.LTIBlock.grade_handler',
     'xblock_lti.lti_2_util.LTI20BlockMixin.lti_2_0_result_rest_handler',
     'lti_consumer.lti_xblock.LtiConsumerXBlock.outcome_service_handler',
@@ -1707,7 +1701,6 @@ REQUIRE_JS_PATH_OVERRIDES = {
     'js/groups/discussions_management/discussions_dashboard_factory':
         'js/discussions_management/views/discussions_dashboard_factory.js',
     'draggabilly': 'js/vendor/draggabilly.js',
-    'hls': 'common/js/vendor/hls.js'
 }
 
 ############################ SERVICE_VARIANT ##################################

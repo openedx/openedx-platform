@@ -39,8 +39,7 @@
             'backbone-super': 'js/vendor/backbone-super',
             'jasmine-imagediff': 'js/vendor/jasmine-imagediff',
             'URI': 'js/vendor/URI.min',
-            'draggabilly': 'js/vendor/draggabilly',
-            'hls': 'common/js/vendor/hls'
+            'draggabilly': 'js/vendor/draggabilly'
         },
         shim: {
             'gettext': {

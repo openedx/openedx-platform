@@ -11,6 +11,7 @@ from django.core.exceptions import ValidationError
 from openedx_authz.authz import COURSE_AUDITOR
 from xblock.core import XBlock
 
+from common.djangoapps.student.roles import CourseStaffRole
 from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.content_libraries.tests.base import (
     URL_BLOCK_EMBED_VIEW,
@@ -235,152 +236,144 @@ class LibrariesEmbedViewTestCase(ContentLibrariesRestApiTest):
     # version.
 
 
+@ddt.ddt
 @skip_unless_cms
-class EmbedViewAuthzBypassTest(CourseAuthoringAuthzTestMixin, ContentLibrariesRestApiTest, ModuleStoreTestCase):
+class EmbedViewCoursePreviewPermissionTest(
+    CourseAuthoringAuthzTestMixin, ContentLibrariesRestApiTest, ModuleStoreTestCase,
+):
     """
-    A course auditor has no direct permissions on the library backing a block they're
-    reviewing, but does hold `courses.view_library_updates` in the course. Passing the
-    linked downstream block's usage key as `course_id` should let them view the upstream
-    block's embed anyway, but only because that specific downstream is actually linked to
-    it: holding the permission in the course alone isn't enough.
-
-    See openedx-authz#441.
+    Previewing a library block from a course requires access to the library.
     """
 
     def setUp(self):
         super().setUp()
         self.course = CourseFactory.create()
-        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
 
-        lib = self._create_library(slug="embed-authz-bypass-lib", title="Embed AuthZ Bypass Test Library")
+        lib = self._create_library(slug="embed-course-preview-lib", title="Embed Course Preview Test Library")
         create_response = self._add_block_to_library(lib["id"], "html", "block1")
+        self.lib_id = lib["id"]
         self.block_id = create_response["id"]
         self._set_library_block_olx(self.block_id, "<html>Hello world</html>")
         self._commit_library_changes(lib["id"])
 
-        # Linked to self.block_id: this is the downstream that should grant access.
         self.linked_downstream_id = str(
             BlockFactory.create(category="html", parent=self.course, upstream=self.block_id).location
         )
-        # In the same (accessible) course, but not linked to self.block_id at all: this is
-        # what openedx-authz#441 was actually about, holding the course permission must not
-        # be enough on its own, the resource has to be linked to that specific downstream.
-        self.unrelated_downstream_id = str(
-            BlockFactory.create(category="html", parent=self.course).location
+
+    def _preview_embed(self):
+        """
+        Request the embed the way a course preview does, sending the linked downstream block.
+
+        Returns:
+            The HTTP response.
+        """
+        return self.client.get(
+            URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"),
+            {"downstream_block_id": self.linked_downstream_id},
         )
 
-    def test_embed_denied_without_course_id(self):
-        """A course auditor with no library access is denied when course_id isn't given."""
+    def test_embed_denied_to_course_user_without_library_access(self):
+        """Course permissions and a linked downstream block do not grant access to the library."""
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
+
         with self.as_user(self.authorized_user), self.allow_transaction_exception():
-            response = self.client.get(URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"))
+            response = self._preview_embed()
+
         assert response.status_code == 403
 
-    def test_embed_allowed_with_linked_downstream(self):
-        """The same course auditor is allowed once course_id points at the linked downstream."""
+    def test_embed_denied_to_legacy_course_staff_without_library_access(self):
+        """The same applies when AuthZ course authoring is disabled for the course."""
+        self.set_authz_enabled(False)
+        CourseStaffRole(self.course.id).add_users(self.authorized_user)
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_embed()
+
+        assert response.status_code == 403
+
+    @ddt.data(True, False)
+    def test_embed_allowed_with_library_access(self, authz_enabled):
+        """
+        Users who can view the library can preview, with AuthZ course authoring enabled or disabled.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+        self._add_user_by_email(self.lib_id, self.authorized_user.email, access_level="read")
+
         with self.as_user(self.authorized_user):
-            response = self.client.get(
-                URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"),
-                {"downstream_block_id": self.linked_downstream_id},
-            )
-        assert response.status_code == 200
+            response = self._preview_embed()
 
-    def test_unrelated_course_id_is_denied(self):
-        """A course_id where the user holds no role at all must not grant access."""
-        with self.as_user(self.authorized_user), self.allow_transaction_exception():
-            response = self.client.get(
-                URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"),
-                {"downstream_block_id": "course-v1:CL-TEST+OTHER101+2025"},
-            )
-        assert response.status_code == 403
-
-    def test_downstream_not_linked_to_this_block_is_denied(self):
-        """
-        A downstream in a course the user can review, but that isn't linked to this block,
-        must not grant access. Regression test for openedx-authz#441: the original
-        implementation trusted the course_id alone, so holding the permission in any course
-        was enough to read any library resource, whether or not that course actually used it.
-        """
-        with self.as_user(self.authorized_user), self.allow_transaction_exception():
-            response = self.client.get(
-                URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"),
-                {"downstream_block_id": self.unrelated_downstream_id},
-            )
-        assert response.status_code == 403
-
-    def test_library_permission_alone_still_works_without_course_id(self):
-        """
-        Backward compatibility: a user with direct library access (self.user, who created
-        the library) keeps working exactly as before, without ever passing course_id.
-        """
-        response = self.client.get(URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"))
         assert response.status_code == 200
 
 
+@ddt.ddt
 @skip_unless_cms
-class LibraryBlockMetadataAuthzBypassTest(
+class LibraryBlockMetadataCoursePreviewPermissionTest(
     CourseAuthoringAuthzTestMixin, ContentLibrariesRestApiTest, ModuleStoreTestCase,
 ):
     """
-    Same bypass as EmbedViewAuthzBypassTest above, but for LibraryBlockView.get, the
-    metadata endpoint used (among others) to get a block's display name while previewing
-    pending library updates from a course.
-
-    See openedx-authz#441.
+    Reading library block metadata from a course preview requires access to the library.
     """
 
     def setUp(self):
         super().setUp()
         self.course = CourseFactory.create()
-        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
 
-        lib = self._create_library(slug="block-metadata-authz-bypass-lib", title="Block Metadata AuthZ Bypass Lib")
+        lib = self._create_library(slug="block-metadata-course-preview-lib", title="Block Metadata Course Preview Lib")
         create_response = self._add_block_to_library(lib["id"], "html", "block1")
+        self.lib_id = lib["id"]
         self.block_id = create_response["id"]
         self._commit_library_changes(lib["id"])
 
-        # Linked to self.block_id: this is the downstream that should grant access.
         self.linked_downstream_id = str(
             BlockFactory.create(category="html", parent=self.course, upstream=self.block_id).location
         )
-        # In the same (accessible) course, but not linked to self.block_id at all.
-        self.unrelated_downstream_id = str(
-            BlockFactory.create(category="html", parent=self.course).location
+
+    def _preview_block_metadata(self):
+        """
+        Request the block metadata the way a course preview does, sending the linked downstream block.
+
+        Returns:
+            The HTTP response.
+        """
+        return self.client.get(
+            URL_LIB_BLOCK.format(block_key=self.block_id),
+            {"downstream_block_id": self.linked_downstream_id},
         )
 
-    def test_metadata_denied_without_course_id(self):
-        """A course auditor with no library access is denied when course_id isn't given."""
+    def test_block_metadata_denied_to_course_user_without_library_access(self):
+        """Course permissions and a linked downstream block do not grant access to the library."""
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
+
         with self.as_user(self.authorized_user), self.allow_transaction_exception():
-            response = self.client.get(URL_LIB_BLOCK.format(block_key=self.block_id))
+            response = self._preview_block_metadata()
+
         assert response.status_code == 403
 
-    def test_metadata_allowed_with_linked_downstream(self):
-        """The same course auditor is allowed once course_id points at the linked downstream."""
+    def test_block_metadata_denied_to_legacy_course_staff_without_library_access(self):
+        """The same applies when AuthZ course authoring is disabled for the course."""
+        self.set_authz_enabled(False)
+        CourseStaffRole(self.course.id).add_users(self.authorized_user)
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_block_metadata()
+
+        assert response.status_code == 403
+
+    @ddt.data(True, False)
+    def test_block_metadata_allowed_with_library_access(self, authz_enabled):
+        """
+        Users who can view the library can preview, with AuthZ course authoring enabled or disabled.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+        self._add_user_by_email(self.lib_id, self.authorized_user.email, access_level="read")
+
         with self.as_user(self.authorized_user):
-            response = self.client.get(
-                URL_LIB_BLOCK.format(block_key=self.block_id),
-                {"downstream_block_id": self.linked_downstream_id},
-            )
-        assert response.status_code == 200
+            response = self._preview_block_metadata()
 
-    def test_unrelated_course_id_is_denied(self):
-        """A course_id where the user holds no role at all must not grant access."""
-        with self.as_user(self.authorized_user), self.allow_transaction_exception():
-            response = self.client.get(
-                URL_LIB_BLOCK.format(block_key=self.block_id),
-                {"downstream_block_id": "course-v1:CL-TEST+OTHER101+2025"},
-            )
-        assert response.status_code == 403
-
-    def test_downstream_not_linked_to_this_block_is_denied(self):
-        """A downstream in a course the user can review, but that isn't linked to this block, must not grant access."""
-        with self.as_user(self.authorized_user), self.allow_transaction_exception():
-            response = self.client.get(
-                URL_LIB_BLOCK.format(block_key=self.block_id),
-                {"downstream_block_id": self.unrelated_downstream_id},
-            )
-        assert response.status_code == 403
-
-    def test_library_permission_alone_still_works_without_course_id(self):
-        """Backward compatibility: a user with direct library access keeps working as before."""
-        response = self.client.get(URL_LIB_BLOCK.format(block_key=self.block_id))
         assert response.status_code == 200

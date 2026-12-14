@@ -23,7 +23,6 @@ omit =
     lms/djangoapps/*/features/*
     common/djangoapps/*/migrations/*
     openedx/core/djangoapps/*/migrations/*
-    openedx/core/djangoapps/debug/*
     openedx/envs/*
     openedx/features/*/migrations/*
 

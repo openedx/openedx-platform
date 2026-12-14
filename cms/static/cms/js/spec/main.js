@@ -259,7 +259,6 @@
         'js/spec/views/upload_spec',
         'js/spec/video/transcripts/message_manager_spec',
         'js/spec/video/transcripts/utils_spec',
-        'js/spec/video/transcripts/editor_spec',
         'js/spec/video/transcripts/file_uploader_spec',
         'js/spec/models/component_template_spec',
         'js/spec/models/xblock_info_spec',
