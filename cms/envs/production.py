@@ -280,8 +280,9 @@ EVENT_TRACKING_BACKENDS['segmentio']['OPTIONS']['processors'][0]['OPTIONS']['whi
 )
 
 
-if ENABLE_COURSEWARE_INDEX or ENABLE_LIBRARY_INDEX:  # noqa: F405
-    # Use ElasticSearch for the search engine
+if SEARCH_ENGINE is None and (ENABLE_COURSEWARE_INDEX or ENABLE_LIBRARY_INDEX):  # noqa: F405
+    # Default to ElasticSearch, but keep any SEARCH_ENGINE set in CMS_CFG
+    # (e.g. Typesense or Meilisearch).
     SEARCH_ENGINE = "search.elastic.ElasticSearchEngine"
 
 # TODO: Once we have successfully upgraded to ES7, switch this back to ELASTIC_SEARCH_CONFIG.

@@ -76,15 +76,25 @@ jobs:
       # mysqlclient ships no wheels, so pip builds it from source and needs the
       # MySQL and xmlsec headers. migrations-check.yml and unit-tests.yml do the
       # same before installing Python dependencies.
+      #
+      # The runner image ships its own MySQL server. Installing the headers can
+      # upgrade it, and the upgraded server's install script fails on the
+      # runner, so remove it first. The mysql service above is the database
+      # this job uses.
       - name: Install system packages
         run: |
+          sudo apt-get purge -y mysql-server mysql-server-core
           sudo apt-get update
           make ubuntu-requirements
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           enable-cache: true
+          # Without a pin uv uses the runner's system Python, which on
+          # ubuntu-latest is now 3.14. xmlsec 1.3.14 has no 3.14 wheel and its
+          # source build fails there. Matches the other uv workflows.
+          python-version: "3.12"
 
       # `default-groups = []` in pyproject.toml means a bare `uv sync` installs
       # no groups at all, which leaves out ora2 and makes both schema steps fail

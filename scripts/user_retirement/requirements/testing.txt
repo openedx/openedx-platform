@@ -9,11 +9,11 @@ attrs==26.1.0
     # via zeep
 backoff==2.2.1
     # via edx-platform-user-retirement-scripts
-boto3==1.44.10
+boto3==1.44.20
     # via
     #   edx-platform-user-retirement-scripts
     #   moto
-botocore==1.44.10
+botocore==1.44.20
     # via
     #   boto3
     #   moto
@@ -32,13 +32,13 @@ click==8.5.1
     #   edx-platform-user-retirement-scripts
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-cryptography==50.0.2
+cryptography==51.0.1
     # via
     #   google-auth
     #   moto
     #   pyjwt
 ddt==1.7.2
-django==5.2.19
+django==5.2.20
     # via
     #   django-crum
     #   django-waffle
@@ -51,11 +51,11 @@ edx-django-utils==8.2.1
     # via edx-rest-api-client
 edx-rest-api-client==7.1.2
     # via edx-platform-user-retirement-scripts
-google-api-core==2.44.0
+google-api-core==2.46.0
     # via google-api-python-client
-google-api-python-client==2.202.0
+google-api-python-client==2.203.0
     # via edx-platform-user-retirement-scripts
-google-auth==2.63.1
+google-auth==2.63.3
     # via
     #   google-api-core
     #   google-api-python-client
@@ -68,7 +68,7 @@ httplib2==0.32.1
     # via
     #   google-api-python-client
     #   google-auth-httplib2
-idna==3.20
+idna==3.21
     # via requests
 iniconfig==2.3.1
     # via pytest
@@ -87,12 +87,12 @@ markupsafe==3.0.4
 mock==5.2.0
 more-itertools==11.2.1
     # via simple-salesforce
-moto==5.2.6
-opentelemetry-api==1.45.2
+moto==5.2.7
+opentelemetry-api==1.46.1
     # via google-api-core
 packaging==26.4
     # via pytest
-platformdirs==4.14.8
+platformdirs==4.14.9
     # via zeep
 pluggy==1.7.0
     # via pytest
@@ -179,7 +179,7 @@ urllib3==2.8.0
     #   responses
 werkzeug==3.1.9
     # via moto
-xmltodict==1.0.4
+xmltodict==1.1.0
     # via moto
 zeep==4.3.3
     # via simple-salesforce

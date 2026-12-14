@@ -38,7 +38,11 @@ from edx_rest_framework_extensions.auth.session.authentication import SessionAut
 from edx_when.api import get_date_for_block
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from openedx_authz.authz import COURSES_MANAGE_COHORTS, COURSES_VIEW_ENROLLMENTS
+from openedx_authz.authz import (
+    COURSES_MANAGE_COHORTS,
+    COURSES_MANAGE_LEARNER_EXTENSIONS,
+    COURSES_VIEW_ENROLLMENTS,
+)
 from rest_framework import serializers, status  # pylint: disable=wrong-import-order
 from rest_framework.exceptions import MethodNotAllowed
 from rest_framework.permissions import (  # pylint: disable=wrong-import-order
@@ -3365,11 +3369,12 @@ class ChangeDueDate(APIView):
 
 
 @method_decorator(cache_control(no_cache=True, no_store=True, must_revalidate=True), name='dispatch')
-class ResetDueDate(APIView):
+class ResetDueDate(DeveloperErrorViewMixin, APIView):
     """
     Rescinds a due date extension for a student on a particular unit.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.GIVE_STUDENT_EXTENSION
     serializer_class = BlockDueDateSerializer
 
