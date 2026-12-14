@@ -3,7 +3,7 @@ import io
 import os
 import shutil
 import tempfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ddt
 import pytest
@@ -537,9 +537,9 @@ class TestExportImportTags(TaggedCourseMixin):
         assert object_tag.taxonomy is None
         assert object_tag.export_id == '1-taxonomy-1-1'
 
-    def _course_object_tags(self):
+    def _get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value(self):
         """
-        Returns every ObjectTag of the course and of its blocks, keyed by (object id, taxonomy id, value).
+        Returns the id of every ObjectTag of the course and of its blocks, keyed by (object id, taxonomy id, value).
 
         Rows without a taxonomy are the fixture's "deleted tag" rows. The export never lists them, so they
         are left out of the comparisons.
@@ -552,17 +552,20 @@ class TestExportImportTags(TaggedCourseMixin):
         return {(ot.object_id, ot.taxonomy_id, ot.value): ot.pk for ot in object_tags}
 
     def test_reimporting_own_export_keeps_object_tag_rows(self) -> None:
+        # Before (fixture): the course has Tag 1.1 in taxonomy 1, the test sequential has Tag 1.1 and Tag 1.2 in
+        # taxonomy 1 and Tag 2.1 in taxonomy 2, test vertical1 has Tag 2.2, and test html has Tag 2.1.
         csv_path = self._create_csv_file(self.expected_csv)
-        before = self._course_object_tags()
+        before = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
         assert before  # The course fixture is tagged.
 
         api.import_course_tags_from_csv(csv_path, self.course.id)
 
-        assert self._course_object_tags() == before
+        assert self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value() == before
 
     def test_import_removes_a_dropped_tag_value(self) -> None:
+        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
-        before = self._course_object_tags()
+        before = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
         kept_key = (sequential_id, self.taxonomy_1.id, "Tag 1.1")
         dropped_key = (sequential_id, self.taxonomy_1.id, "Tag 1.2")
         assert kept_key in before
@@ -572,13 +575,27 @@ class TestExportImportTags(TaggedCourseMixin):
         assert csv_content != self.expected_csv
         api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
 
-        after = self._course_object_tags()
+        after = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
         assert dropped_key not in after
         assert after[kept_key] == before[kept_key]
 
-    def test_import_removes_a_dropped_taxonomy(self) -> None:
+    def test_import_adds_back_a_tag_that_an_earlier_import_dropped(self) -> None:
+        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
-        before = self._course_object_tags()
+        csv_content = self.expected_csv.replace('"Tag 1.1; Tag 1.2","Tag 2.1"', '"Tag 1.1","Tag 2.1"')
+        assert csv_content != self.expected_csv
+        api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
+        tag_1_2_rows = ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_1, _value="Tag 1.2")
+        assert not tag_1_2_rows.exists()
+
+        api.import_course_tags_from_csv(self._create_csv_file(self.expected_csv), self.course.id)
+
+        assert tag_1_2_rows.count() == 1
+
+    def test_import_removes_a_dropped_taxonomy(self) -> None:
+        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
+        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        before = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
         kept_key = (sequential_id, self.taxonomy_1.id, "Tag 1.1")
         dropped_key = (sequential_id, self.taxonomy_2.id, "Tag 2.1")
         assert dropped_key in before
@@ -587,26 +604,48 @@ class TestExportImportTags(TaggedCourseMixin):
         assert csv_content != self.expected_csv
         api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
 
-        after = self._course_object_tags()
-        assert not [key for key in after if key[0] == sequential_id and key[1] == self.taxonomy_2.id]
+        after = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
+        assert dropped_key not in after
         assert after[kept_key] == before[kept_key]
 
-    def test_import_sweeps_blocks_absent_from_the_file(self) -> None:
+    def test_import_leaves_an_archived_taxonomy_that_the_file_does_not_list(self) -> None:
+        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
+        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        archived_row = ObjectTag.objects.get(object_id=sequential_id, taxonomy=self.taxonomy_2)
+        self.taxonomy_2.archived = True
+        self.taxonomy_2.save()
+
+        # An archived taxonomy is hidden from authors, so an export written now does not list it.
+        csv_content = self.expected_csv.replace('"Tag 1.1; Tag 1.2","Tag 2.1"', '"Tag 1.1; Tag 1.2",""')
+        assert csv_content != self.expected_csv
+        api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
+
+        assert ObjectTag.objects.filter(pk=archived_row.pk).exists()
+
+    def test_import_sweeps_every_object_tag_of_blocks_absent_from_the_file(self) -> None:
+        # Before (fixture): the course has Tag 1.1 in taxonomy 1, test sequential, test vertical1, and test html
+        # have object tags in taxonomies 1 and 2, and each of the four has a "deleted tag" row with no taxonomy.
+        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        assert ObjectTag.objects.filter(object_id=sequential_id, taxonomy__isnull=True).exists()
         csv_path = self._create_csv_file(
             '"Name","Type","ID","1-taxonomy-1","2-taxonomy-2"\r\n'
             '"Test Course","course","course-v1:orgA+test_course+test_run","Tag 1.1",""\r\n'
         )
-        before = self._course_object_tags()
-        course_key = (str(self.course.id), self.taxonomy_1.id, "Tag 1.1")
+        before = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
+        kept_key = (str(self.course.id), self.taxonomy_1.id, "Tag 1.1")
         assert len({key[0] for key in before}) > 1  # Blocks other than the course are tagged.
 
         api.import_course_tags_from_csv(csv_path, self.course.id)
 
-        after = self._course_object_tags()
+        after = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
+        # Only the course is in the file, so only the course still has object tags.
         assert {key[0] for key in after} == {str(self.course.id)}
-        assert after[course_key] == before[course_key]
+        assert after[kept_key] == before[kept_key]
+        # The rows with no taxonomy of a block absent from the file go too.
+        assert not ObjectTag.objects.filter(object_id=sequential_id).exists()
 
     def test_import_removes_a_taxonomy_less_row_the_file_does_not_list(self) -> None:
+        # Before (fixture): test sequential has object tags in taxonomies 1 and 2, and a "deleted tag" row.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
         ObjectTag.objects.create(
             object_id=sequential_id, taxonomy=None, tag=None, _value="orphan", _export_id="9-unlisted-taxonomy",
@@ -616,9 +655,24 @@ class TestExportImportTags(TaggedCourseMixin):
 
         assert not ObjectTag.objects.filter(object_id=sequential_id, _export_id="9-unlisted-taxonomy").exists()
 
-    def test_import_removes_a_taxonomy_less_row_sharing_the_export_id_of_a_listed_taxonomy(self) -> None:
+    def test_reimporting_an_export_id_that_no_taxonomy_has_keeps_its_object_tag(self) -> None:
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
-        before = self._course_object_tags()
+        csv_content = (
+            '"Name","Type","ID","9-no-such-taxonomy"\r\n'
+            '"Sequential","sequential","test_sequential","Value A"\r\n'
+        )
+        api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
+        first = ObjectTag.objects.get(object_id=sequential_id, _export_id="9-no-such-taxonomy")
+
+        api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
+
+        second = ObjectTag.objects.get(object_id=sequential_id, _export_id="9-no-such-taxonomy")
+        assert second.pk == first.pk
+
+    def test_import_removes_a_taxonomy_less_row_sharing_the_export_id_of_a_listed_taxonomy(self) -> None:
+        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
+        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        before = self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value()
         orphan = ObjectTag.objects.create(
             object_id=sequential_id, taxonomy=None, tag=None, _value="orphan", _export_id=self.taxonomy_1.export_id,
         )
@@ -627,9 +681,10 @@ class TestExportImportTags(TaggedCourseMixin):
 
         assert not ObjectTag.objects.filter(pk=orphan.pk).exists()
         # The rows of the listed taxonomy that share the export id are untouched.
-        assert self._course_object_tags() == before
+        assert self._get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value() == before
 
     def test_import_removes_the_rows_of_a_disabled_taxonomy_dropped_from_a_listed_block(self) -> None:
+        # Before (fixture): test sequential has Tag 2.1 in taxonomy 2.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
         self.taxonomy_2.enabled = False
         self.taxonomy_2.save()
@@ -640,18 +695,6 @@ class TestExportImportTags(TaggedCourseMixin):
         api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
 
         assert not ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_2).exists()
-
-    def test_import_removes_every_row_of_a_block_absent_from_the_file(self) -> None:
-        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
-        assert ObjectTag.objects.filter(object_id=sequential_id, taxonomy__isnull=True).exists()
-        csv_path = self._create_csv_file(
-            '"Name","Type","ID","1-taxonomy-1","2-taxonomy-2"\r\n'
-            '"Test Course","course","course-v1:orgA+test_course+test_run","Tag 1.1",""\r\n'
-        )
-
-        api.import_course_tags_from_csv(csv_path, self.course.id)
-
-        assert not ObjectTag.objects.filter(object_id=sequential_id).exists()
 
     def test_import_moves_tags_between_taxonomies_within_the_object_tag_limit(self) -> None:
         # The source taxonomy is closed because an import leaves free-text taxonomies alone.
@@ -673,6 +716,7 @@ class TestExportImportTags(TaggedCourseMixin):
         assert not ObjectTag.objects.filter(object_id=course_id, taxonomy=taxonomy_a).exists()
 
     def test_import_with_no_tags_csv_changes_nothing(self) -> None:
+        # Before (fixture): the course and three of its blocks have object tags.
         before = set(ObjectTag.objects.values_list("id", "object_id"))
         assert before
         missing_dir = tempfile.mkdtemp()
@@ -681,16 +725,18 @@ class TestExportImportTags(TaggedCourseMixin):
         # `import_tags` raises before any ObjectTag is touched. `run_imports` is where the error is
         # swallowed so the import carries on; this test does not run that layer.
         with pytest.raises(FileNotFoundError):
-            CourseImportManager.import_tags(None, missing_dir, self.course.id)
+            CourseImportManager.import_tags(Mock(spec=CourseImportManager), missing_dir, self.course.id)
 
         assert set(ObjectTag.objects.values_list("id", "object_id")) == before
 
     def test_import_sweep_of_a_non_course_v1_key_covers_only_the_exact_key(self) -> None:
+        # For a key that is not course-v1:, the format of its block ids is not known here, so only the object
+        # tags on the exact key are removed. Matching every object id that starts with the key could remove the
+        # object tags of another course.
         ccx_key = CCXLocator.from_string("ccx-v1:orgA+test_course+test_run+ccx@1")
         exact = ObjectTag.objects.create(object_id=str(ccx_key), taxonomy=None, tag=None, _value="a", _export_id="9-x")
-        # A prefix built from the key string would match this id.
-        prefixed = ObjectTag.objects.create(
-            object_id=f"{ccx_key}+type@sequential+block@s", taxonomy=None, tag=None, _value="b", _export_id="9-x",
+        sibling_ccx = ObjectTag.objects.create(
+            object_id="ccx-v1:orgA+test_course+test_run+ccx@12", taxonomy=None, tag=None, _value="b", _export_id="9-x",
         )
 
         # The file needs a data row, or the import does nothing. This row names a block that has no tags yet.
@@ -702,9 +748,11 @@ class TestExportImportTags(TaggedCourseMixin):
         api.import_course_tags_from_csv(csv_path, ccx_key)
 
         assert not ObjectTag.objects.filter(pk=exact.pk).exists()
-        assert ObjectTag.objects.filter(pk=prefixed.pk).exists()
+        assert ObjectTag.objects.filter(pk=sibling_ccx.pk).exists()
 
     def test_import_sweeps_the_tags_of_the_course_key_itself(self) -> None:
+        # Before (fixture): the course has Tag 1.1 in taxonomy 1 and a "deleted tag" row.
+        # The platform's export always writes the course row, so this file can only be written by hand.
         course_id = str(self.course.id)
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
         api.tag_object(object_id=course_id, taxonomy=self.taxonomy_1, tags=["Tag 1.1"])
@@ -719,6 +767,7 @@ class TestExportImportTags(TaggedCourseMixin):
         assert ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_1).exists()
 
     def test_import_of_a_file_without_data_rows_changes_nothing(self) -> None:
+        # Before (fixture): the course and three of its blocks have object tags.
         before = set(ObjectTag.objects.values_list("id", "object_id"))
         assert before
 
@@ -728,7 +777,7 @@ class TestExportImportTags(TaggedCourseMixin):
 
         assert set(ObjectTag.objects.values_list("id", "object_id")) == before
 
-    def _free_text_setup(self):
+    def _tag_sequential_with_free_text_value_and_export_course(self):
         """
         Tags the fixture's sequential with a free-text taxonomy value. The export omits free-text values,
         so the returned csv content is the course export.
@@ -742,7 +791,9 @@ class TestExportImportTags(TaggedCourseMixin):
         return sequential_id, free_text_row, buffer.getvalue()
 
     def test_reimporting_an_export_keeps_free_text_tags(self) -> None:
-        sequential_id, free_text_row, csv_content = self._free_text_setup()
+        sequential_id, free_text_row, csv_content = self._tag_sequential_with_free_text_value_and_export_course()
+        # The helper tagged the sequential with the free-text value 'anything'. The export leaves out free-text
+        # values, so the file does not list it.
         assert "anything" not in csv_content
 
         api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
@@ -750,7 +801,8 @@ class TestExportImportTags(TaggedCourseMixin):
         assert ObjectTag.objects.get(object_id=sequential_id, taxonomy=free_text_row.taxonomy).pk == free_text_row.pk
 
     def test_import_dropping_a_closed_value_keeps_free_text_tags(self) -> None:
-        sequential_id, free_text_row, csv_content = self._free_text_setup()
+        # Before (fixture): test sequential has Tag 2.1 in taxonomy 2.
+        sequential_id, free_text_row, csv_content = self._tag_sequential_with_free_text_value_and_export_course()
         csv_content = csv_content.replace('"Tag 1.1; Tag 1.2","Tag 2.1"', '"Tag 1.1; Tag 1.2",""')
 
         api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
@@ -759,6 +811,8 @@ class TestExportImportTags(TaggedCourseMixin):
         assert not ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_2).exists()
 
     def test_import_continues_when_clearing_a_taxonomy_is_protected(self) -> None:
+        # Before (fixture): the course has Tag 1.1 in taxonomy 1. Test sequential has Tag 1.1 and Tag 1.2 in
+        # taxonomy 1, and Tag 2.1 in taxonomy 2. Test vertical1 and test html have object tags in taxonomy 2.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
         course_id = str(self.course.id)
         real_tag_object = api.oel_tagging.tag_object
@@ -780,7 +834,7 @@ class TestExportImportTags(TaggedCourseMixin):
             with self.assertLogs(api.log, level="WARNING") as logs:
                 api.import_course_tags_from_csv(csv_path, self.course.id)
 
-        assert any("other data protects its tags" in line for line in logs.output)
+        assert any("other data protects its object tags" in line for line in logs.output)
         # The protected rows stay, the other stale rows of the same object are cleared, the listed tags
         # are applied, and the sweep ran.
         assert ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_2).exists()
@@ -792,7 +846,10 @@ class TestExportImportTags(TaggedCourseMixin):
         ).exclude(object_id=sequential_id).exists()
 
     def test_import_continues_when_removing_a_taxonomy_less_row_is_protected(self) -> None:
+        # Before (fixture): the course and test sequential, test vertical1, and test html have object tags, and each
+        # of the four has a "deleted tag" row with no taxonomy.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        deleted_tag_row = ObjectTag.objects.get(object_id=sequential_id, _value="deleted tag")
         orphan = ObjectTag.objects.create(
             object_id=sequential_id, taxonomy=None, tag=None, _value="orphan", _export_id="9-unlisted-taxonomy",
         )
@@ -811,21 +868,25 @@ class TestExportImportTags(TaggedCourseMixin):
             with self.assertLogs(api.log, level="WARNING") as logs:
                 api.import_course_tags_from_csv(csv_path, self.course.id)
 
-        assert any("taxonomy-less tags" in line and sequential_id in line for line in logs.output)
-        # The protected row stays, the listed tags are applied, and the sweep ran.
+        assert any("with a deleted taxonomy" in line and sequential_id in line for line in logs.output)
+        # The protected row stays, the other row with no taxonomy is removed, the listed tags are applied, and the
+        # sweep ran.
         assert ObjectTag.objects.filter(pk=orphan.pk).exists()
+        assert not ObjectTag.objects.filter(pk=deleted_tag_row.pk).exists()
         assert ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_1, _value="Tag 1.1").exists()
         assert not ObjectTag.objects.filter(object_id=str(self.course.id)).exists()
+        assert not ObjectTag.objects.filter(
+            object_id__startswith="block-v1:orgA+test_course+test_run+type@"
+        ).exclude(object_id=sequential_id).exists()
 
     def test_import_sweep_continues_when_deleting_an_object_is_protected(self) -> None:
+        # Before (fixture): test sequential, test vertical1, and test html have object tags.
         course_id = str(self.course.id)
-        real_delete_object_tags = api.oel_tagging.delete_object_tags
-        protected = []
+        protected_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        real_delete_object_tags = api.delete_object_tags
 
         def delete_object_tags(object_id):
-            if not protected:
-                protected.append(object_id)
-            if object_id == protected[0]:
+            if object_id == protected_id:
                 raise ProtectedError("protected", set())
             real_delete_object_tags(object_id)
 
@@ -833,14 +894,14 @@ class TestExportImportTags(TaggedCourseMixin):
             '"Name","Type","ID","1-taxonomy-1"\r\n'
             f'"Test Course","course","{course_id}","Tag 1.1"\r\n'
         )
-        with patch.object(api.oel_tagging, "delete_object_tags", side_effect=delete_object_tags):
+        with patch.object(api, "delete_object_tags", side_effect=delete_object_tags):
             with self.assertLogs(api.log, level="WARNING") as logs:
                 api.import_course_tags_from_csv(csv_path, self.course.id)
 
-        assert any("other data protects them" in line and protected[0] in line for line in logs.output)
-        remaining = {
-            object_id
-            for object_id in ObjectTag.objects.values_list("object_id", flat=True)
-            if object_id != course_id and object_id.startswith("block-v1:orgA+test_course+test_run+type@")
-        }
-        assert remaining == {protected[0]}
+        assert any("other data protects them" in line and protected_id in line for line in logs.output)
+        assert ObjectTag.objects.filter(object_id=protected_id).exists()
+        for object_id in (
+            "block-v1:orgA+test_course+test_run+type@vertical+block@test_vertical1",
+            "block-v1:orgA+test_course+test_run+type@html+block@test_html",
+        ):
+            assert not ObjectTag.objects.filter(object_id=object_id).exists(), object_id

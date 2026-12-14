@@ -11,5 +11,6 @@ type ContentKey = LibraryLocatorV2 | CourseKey | UsageKey | CollectionKey | Cont
 type ContextKey = LibraryLocatorV2 | CourseKey
 
 type TagValuesByTaxonomyIdDict = dict[int, list[str]]
+type TagValuesByTaxonomyExportIdDict = dict[str, list[str]]
 type TagValuesByObjectIdDict = dict[str, TagValuesByTaxonomyIdDict]
 type TaxonomyDict = dict[int, Taxonomy]

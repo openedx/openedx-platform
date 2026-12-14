@@ -99,7 +99,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         # Check if the tags are deleted
         assert self._check_tag(usage_key_str, self.taxonomy.id, None)
 
-    def _create_course_with_section_tree(self) -> dict:
+    def _create_course_with_two_section_trees_and_tag_every_block(self) -> dict:
         """
         Create a course with section > subsection > unit > component, plus a second section
         holding a unit, and tag every block with the test tag. Returns the blocks by name.
@@ -122,7 +122,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         return blocks
 
     def test_delete_section_deletes_descendant_tags(self) -> None:
-        blocks = self._create_course_with_section_tree()
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
 
         self.store.delete_item(blocks["section"].location, self.user_id)
 
@@ -132,7 +132,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             assert self._check_tag(blocks[name].location, self.taxonomy.id, self.tag.value), name
 
     def test_delete_unit_deletes_component_tags(self) -> None:
-        blocks = self._create_course_with_section_tree()
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
 
         self.store.delete_item(blocks["unit"].location, self.user_id)
 
@@ -142,7 +142,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             assert self._check_tag(blocks[name].location, self.taxonomy.id, self.tag.value), name
 
     def test_delete_section_reaches_dynamic_children(self) -> None:
-        blocks = self._create_course_with_section_tree()
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
         split_test = self.store.create_child(self.user_id, blocks["unit"].location, "split_test", "split_test")
         split_child = self.store.create_child(self.user_id, split_test.location, "html", "split_child")
         library_content = self.store.create_child(
@@ -158,70 +158,93 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         for block in dynamic_children:
             assert self._check_tag(block.location, self.taxonomy.id, None), block.location
 
+    def test_delete_subsection_deletes_the_object_tags_of_both_taxonomies(self) -> None:
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
+        other_taxonomy = api.create_taxonomy("Other Taxonomy")
+        other_tag = api.add_tag_to_taxonomy(other_taxonomy, "other tag")
+        api.set_taxonomy_orgs(other_taxonomy, all_orgs=True)
+        for name in ("subsection", "unit"):
+            api.tag_object(str(blocks[name].location), other_taxonomy, [other_tag.value])
+
+        self.store.delete_item(blocks["subsection"].location, self.user_id)
+
+        for name in ("subsection", "unit"):
+            assert self._check_tag(blocks[name].location, self.taxonomy.id, None), name
+            assert self._check_tag(blocks[name].location, other_taxonomy.id, None), name
+
+    def test_unpublish_keeps_the_object_tags_of_descendant_blocks(self) -> None:
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
+        self.store.publish(blocks["unit"].location, self.user_id)
+
+        self.store.unpublish(blocks["unit"].location, self.user_id)
+
+        for name in ("unit", "component"):
+            assert self._check_tag(blocks[name].location, self.taxonomy.id, self.tag.value), name
+
     def test_descendant_tag_cleanup_failure_is_logged_as_a_warning(self) -> None:
         """
-        An unexpected error while deleting descendant tags is logged as a warning with its traceback,
-        and the receiver returns normally.
+        An unexpected error while deleting the object tags of descendant blocks is logged as a warning with its
+        traceback, and the receiver returns normally.
         """
-        blocks = self._create_course_with_section_tree()
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
 
-        with patch.object(handlers, "_delete_tags", side_effect=RuntimeError("boom")):
+        with patch.object(api, "delete_object_tags", side_effect=RuntimeError("boom")):
             with self.assertLogs(handlers.log, level="WARNING") as logs:
-                handlers.delete_descendant_tags(usage_key=blocks["section"].location, user_id=self.user_id)
+                handlers.delete_object_tags_of_descendant_blocks(
+                    usage_key=blocks["section"].location, user_id=self.user_id
+                )
 
-        assert any("Unable to delete descendant tags" in line and "boom" in line for line in logs.output)
+        assert any(
+            "Unable to delete the object tags of the descendant blocks" in line and "boom" in line
+            for line in logs.output
+        )
 
     def test_descendant_tag_cleanup_skips_a_protected_object_and_continues(self) -> None:
-        blocks = self._create_course_with_section_tree()
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
+        protected_id = str(blocks["subsection"].location)
         real_delete_object_tags = api.delete_object_tags
-        calls = []
 
         def delete_object_tags(object_id):
-            # The receiver fires once per branch, so the same object is attempted again.
-            if not calls:
-                calls.append(object_id)
-            if object_id == calls[0]:
+            if object_id == protected_id:
                 raise ProtectedError("protected", set())
             real_delete_object_tags(object_id)
 
         with patch.object(api, "delete_object_tags", side_effect=delete_object_tags):
-            with self.assertLogs(handlers.log, level="WARNING") as logs:
+            with self.assertLogs(api.log, level="WARNING") as logs:
                 self.store.delete_item(blocks["section"].location, self.user_id)
 
-        protected_key = calls[0]
-        assert any("other data protects them" in line and protected_key in line for line in logs.output)
-        for name in ("subsection", "unit", "component"):
-            location = blocks[name].location
-            expected = self.tag.value if str(location) == protected_key else None
-            assert self._check_tag(location, self.taxonomy.id, expected), name
+        assert any("other data protects them" in line and protected_id in line for line in logs.output)
+        assert self._check_tag(protected_id, self.taxonomy.id, self.tag.value)
+        for name in ("unit", "component"):
+            assert self._check_tag(blocks[name].location, self.taxonomy.id, None), name
 
     def test_descendant_tag_cleanup_of_an_already_deleted_block_logs_a_debug_line_and_returns(self) -> None:
         """
-        The signal fires once per branch. When the block is already gone, the receiver logs a debug line,
-        reports no warning or error, and leaves the tags of other blocks alone.
+        When the block is already gone, the receiver logs a debug line, reports no warning or error, and
+        deletes no object tags.
         """
-        blocks = self._create_course_with_section_tree()
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
         self.store.delete_item(blocks["section"].location, self.user_id)
 
         with (
-            patch.object(handlers, "_delete_tags") as delete_tags,
+            patch.object(handlers, "_delete_object_tags_of_each_object") as delete_object_tags_of_each_object,
             patch.object(handlers.log, "debug") as log_debug,
             patch.object(handlers.log, "error") as log_error,
             patch.object(handlers.log, "warning") as log_warning,
         ):
-            handlers.delete_descendant_tags(
+            handlers.delete_object_tags_of_descendant_blocks(
                 usage_key=blocks["section"].location, user_id=self.user_id
             )
 
-        delete_tags.assert_not_called()
+        delete_object_tags_of_each_object.assert_not_called()
         log_debug.assert_called_once()
         log_error.assert_not_called()
         log_warning.assert_not_called()
 
-    def _create_tagged_course(self, run: str) -> dict:
+    def _create_course_with_one_section_tree_and_tag_course_key_and_every_block(self, run: str) -> dict:
         """
-        Create a course in the ``orgA`` org with two blocks, and tag the course key itself
-        and every block. Returns the course and the blocks by name.
+        Create a course in the ``orgA`` org with a section holding a unit, and tag the course key, the
+        course's root block, the section, and the unit. Returns the course and the blocks by name.
         """
         course = self.store.create_course(self.orgA.short_name, "test_course", run, self.user_id)
         section = self.store.create_child(self.user_id, course.location, "chapter", "section")
@@ -233,7 +256,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         return blocks
 
     def test_delete_course_deletes_all_its_tags(self) -> None:
-        blocks = self._create_tagged_course("test_run")
+        blocks = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
         object_ids = {name: str(block.location) for name, block in blocks.items()}
         object_ids["course key"] = str(blocks["course"].id)
 
@@ -243,10 +266,10 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             assert self._check_tag(object_id, self.taxonomy.id, None), name
 
     def test_delete_course_keeps_sibling_course_tags(self) -> None:
-        deleted = self._create_tagged_course("test_run")
+        deleted = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
         # The sibling's run starts with the deleted course's run, so a prefix that
         # lacks the "+type@" delimiter would match both courses.
-        sibling = self._create_tagged_course("test_run2")
+        sibling = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run2")
 
         self.store.delete_course(deleted["course"].id, self.user_id)
 
@@ -258,33 +281,37 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         assert self._check_tag(sibling["course"].id, self.taxonomy.id, self.tag.value)
 
     def test_delete_course_of_a_non_course_v1_key_covers_only_the_exact_key(self) -> None:
+        # For a key that is not course-v1:, the format of its block ids is not known here, so only the object
+        # tags on the exact key are removed. Matching every object id that starts with the key could remove the
+        # object tags of another course.
         ccx_key = CCXLocator.from_string("ccx-v1:orgA+test_course+test_run+ccx@1")
         exact = ObjectTag.objects.create(object_id=str(ccx_key), taxonomy=None, tag=None, _value="a", _export_id="9-x")
-        # A prefix built from the key string would match this id.
-        prefixed = ObjectTag.objects.create(
-            object_id=f"{ccx_key}+type@sequential+block@s", taxonomy=None, tag=None, _value="b", _export_id="9-x",
+        sibling_ccx = ObjectTag.objects.create(
+            object_id="ccx-v1:orgA+test_course+test_run+ccx@12", taxonomy=None, tag=None, _value="b", _export_id="9-x",
         )
 
-        handlers.delete_course_tags(sender=None, course_key=ccx_key)
+        handlers.delete_object_tags_of_deleted_course(sender=None, course_key=ccx_key)
 
         assert not ObjectTag.objects.filter(pk=exact.pk).exists()
-        assert ObjectTag.objects.filter(pk=prefixed.pk).exists()
+        assert ObjectTag.objects.filter(pk=sibling_ccx.pk).exists()
 
     def test_course_tag_cleanup_failure_is_logged_as_a_warning(self) -> None:
         """
         An unexpected error while deleting a course's tags is logged as a warning with its traceback,
         and the receiver returns normally.
         """
-        blocks = self._create_tagged_course("test_run")
+        blocks = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
 
         with patch.object(api, "delete_object_tags", side_effect=RuntimeError("boom")):
             with self.assertLogs(handlers.log, level="WARNING") as logs:
-                handlers.delete_course_tags(sender=None, course_key=blocks["course"].id)
+                handlers.delete_object_tags_of_deleted_course(sender=None, course_key=blocks["course"].id)
 
-        assert any("Unable to delete tags of deleted course" in line and "boom" in line for line in logs.output)
+        assert any(
+            "Unable to delete the object tags of deleted course" in line and "boom" in line for line in logs.output
+        )
 
     def test_course_tag_cleanup_skips_a_protected_object_and_continues(self) -> None:
-        blocks = self._create_tagged_course("test_run")
+        blocks = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
         object_ids = {str(block.location) for block in blocks.values()} | {str(blocks["course"].id)}
         protected_id = sorted(object_ids)[0]
         real_delete_object_tags = api.delete_object_tags
@@ -295,8 +322,8 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             real_delete_object_tags(object_id)
 
         with patch.object(api, "delete_object_tags", side_effect=delete_object_tags):
-            with self.assertLogs(handlers.log, level="WARNING") as logs:
-                handlers.delete_course_tags(sender=None, course_key=blocks["course"].id)
+            with self.assertLogs(api.log, level="WARNING") as logs:
+                handlers.delete_object_tags_of_deleted_course(sender=None, course_key=blocks["course"].id)
 
         assert any("other data protects them" in line and protected_id in line for line in logs.output)
         for object_id in object_ids:
