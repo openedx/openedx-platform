@@ -15,10 +15,25 @@ from django.core.cache import caches
 from django.utils.connection import ConnectionProxy
 from django.utils.translation import get_language
 
+
+class FallbackCacheProxy(ConnectionProxy):
+    """
+    Proxy to the calling thread's own instance of a cache, like django.core.cache.cache.
+
+    Falls back to the 'default' cache when ``alias`` isn't configured. The check is made
+    on each access, not at import, since settings.CACHES can change (e.g. in tests).
+    """
+
+    def __init__(self, alias):
+        super().__init__(caches, alias)
+
+    def __getattr__(self, item):
+        alias = self._alias if self._alias in settings.CACHES else 'default'
+        return getattr(self._connections[alias], item)
+
+
 # Use the 'general' cache if configured, else the default one (as on dev machines).
-# A proxy, like django.core.cache.cache, so each thread uses its own backend instance.
-_CACHE_ALIAS = 'general' if 'general' in settings.CACHES else 'default'
-cache = ConnectionProxy(caches, _CACHE_ALIAS)  # pylint: disable=invalid-name
+cache = FallbackCacheProxy('general')  # pylint: disable=invalid-name
 
 
 def cache_if_anonymous(*get_parameters):

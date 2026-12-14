@@ -7,7 +7,7 @@ from unittest import mock
 
 from django.conf import settings
 from django.core.cache import caches
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from opaque_keys.edx.locator import AssetLocator, CourseLocator
 
 from common.djangoapps.util.cache import cache as general_cache
@@ -79,3 +79,12 @@ class PerThreadCacheTestCase(TestCase):
     def test_general_cache(self):
         alias = 'general' if 'general' in settings.CACHES else 'default'
         self._get_on_new_thread(alias, lambda: general_cache.get('key')).assert_called_once()
+
+    @override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}})
+    def test_falls_back_to_default_when_alias_removed(self):
+        # The alias is checked on each access, so overriding CACHES after import still falls back.
+        general_cache.set('general-key', 'value')
+        location = AssetLocator(CourseLocator('c4x', 'mitX', '800'), 'thumbnail', 'monsters.jpg')
+        set_cached_content(Content(location, 'content'))
+        assert caches['default'].get('general-key') == 'value'
+        assert get_cached_content(location) is not None

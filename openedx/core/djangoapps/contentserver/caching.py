@@ -1,16 +1,13 @@
 """
 Helper functions for caching course assets.
 """
-from django.conf import settings
-from django.core.cache import caches
-from django.utils.connection import ConnectionProxy
 from opaque_keys import InvalidKeyError
 
+from common.djangoapps.util.cache import FallbackCacheProxy
 from xmodule.contentstore.content import STATIC_CONTENT_VERSION
 
 # Use the "course_assets" cache if configured, else the default one.
-# A proxy, like django.core.cache.cache, so each thread uses its own backend instance.
-CONTENT_CACHE = ConnectionProxy(caches, 'course_assets' if 'course_assets' in settings.CACHES else 'default')
+CONTENT_CACHE = FallbackCacheProxy('course_assets')
 
 
 def set_cached_content(content):
