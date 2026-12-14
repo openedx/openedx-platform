@@ -44,7 +44,6 @@ var options = {
         {pattern: 'public/js/split_test_staff.js', included: true},
 
         // Load test utilities
-        {pattern: 'common_static/js/vendor/jasmine-imagediff.js', included: true},
         {pattern: 'common_static/common/js/spec_helpers/jasmine-waituntil.js', included: true},
         {pattern: 'common_static/common/js/spec_helpers/jasmine-extensions.js', included: true},
         {pattern: 'common_static/common/js/vendor/sinon.js', included: true},

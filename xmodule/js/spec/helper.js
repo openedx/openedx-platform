@@ -12,16 +12,7 @@
     }
 
     return spy.and.callFake(function (settings) {
-      if (settings.url.match(/.+\/problem_get$/)) {
-        return settings.success({
-          html: window.readFixtures("problem_content.html"),
-        });
-      } else if (
-        settings.url === "/calculate" ||
-        settings.url.match(/.+\/goto_position$/) ||
-        settings.url.match(/event$/) ||
-        settings.url.match(/.+\/problem_(check|reset|show|save)$/)
-      ) {
+      if (settings.url.match(/.+\/goto_position$/) || settings.url.match(/event$/)) {
         // Do nothing.
         return {};
       } else if (settings.url.match(new RegExp(jasmine.getFixtures().fixturesPath + ".+", "g"))) {

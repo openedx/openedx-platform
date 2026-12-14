@@ -15,7 +15,6 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, Spec
 from edx_rest_framework_extensions.url_converters import register_url_converters
 
 import openedx.core.djangoapps.common_views.xblock
-import openedx.core.djangoapps.debug.views
 import openedx.core.djangoapps.lang_pref.views
 from cms.djangoapps.contentstore import toggles
 from cms.djangoapps.contentstore import views as contentstore_views
@@ -308,11 +307,6 @@ if settings.DEBUG:
         settings.VIDEO_TRANSCRIPTS_SETTINGS['BASE_URL'],
         document_root=settings.VIDEO_TRANSCRIPTS_SETTINGS['STORAGE_KWARGS']['location']
     )
-
-    # UX reference templates: development only. The view renders any template with
-    # request.GET as its context, so it must never be routed in production.
-    urlpatterns.append(path('template/<path:template>', openedx.core.djangoapps.debug.views.show_reference_template,
-                            name='openedx.core.djangoapps.debug.views.show_reference_template'))
 
 if 'debug_toolbar' in settings.INSTALLED_APPS:
     import debug_toolbar
