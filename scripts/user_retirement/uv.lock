@@ -48,30 +48,30 @@ wheels = [
 
 [[package]]
 name = "boto3"
-version = "1.44.19"
+version = "1.44.20"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "botocore" },
     { name = "jmespath" },
     { name = "s3transfer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/44/c7/818162a4f641b24c30e04075256817fd8f781da0b7da3fbb47c635bff433/boto3-1.44.19.tar.gz", hash = "sha256:34e1d0fd923c25435c95131e9c2da4bef1c937d2fe2655d59f200601ab53f3fd", size = 113572, upload-time = "2026-12-04T20:21:46.104Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/46/1b/22e11195661ff6d503fa8b6063e484467cdd5f6f41cad5ca38d108d52bb5/boto3-1.44.20.tar.gz", hash = "sha256:9260343800506e8b75026cc2f247f1197bbb47784733eb95f08d1a9bd640c0c2", size = 113629, upload-time = "2026-12-07T20:27:59.179Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/6c/3e29cde4d4145bc5a9b550098694d8461b7c08f9925b37c92adc4d4e8b96/boto3-1.44.19-py3-none-any.whl", hash = "sha256:44a0df026f03730a3b075c0aa21262d2d8361d1457d6d9c86a038548f7e4b537", size = 140588, upload-time = "2026-12-04T20:21:44.886Z" },
+    { url = "https://files.pythonhosted.org/packages/88/03/a39748b1bc957f8a889eee9195f82d7ba97bdd156761201ce30990037df0/boto3-1.44.20-py3-none-any.whl", hash = "sha256:265f2d884f19486b4f809183a9d8a495b4f0559b4274bbc05b34466acea50274", size = 140587, upload-time = "2026-12-07T20:27:58.023Z" },
 ]
 
 [[package]]
 name = "botocore"
-version = "1.44.19"
+version = "1.44.20"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jmespath" },
     { name = "python-dateutil" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/05/5f8a00fb3304d9861944b087c360ea67539ea2515188e9bc5390653237ac/botocore-1.44.19.tar.gz", hash = "sha256:52d58a57c30c460fd167c6548327636cb1c9f03e99a0a9194827589d5e843a57", size = 17807334, upload-time = "2026-12-04T20:21:40.887Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bc/60/96d6bc28b63b8262c7661390b8468bbed93fcb65530ff44ce9f65363e74e/botocore-1.44.20.tar.gz", hash = "sha256:235761a20cf82233d67bc3fcc55b575701bc0d09dc67c4e890f336d3e44b955b", size = 17837768, upload-time = "2026-12-07T20:27:54.838Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/d8/2fd3579cd466dc24fddb092a767ee2addfd36914765d3499b0a2dc531eae/botocore-1.44.19-py3-none-any.whl", hash = "sha256:9988f00452e58376f2836b27af8572747f14ac00a873b3f4132efeac9c0a12a0", size = 17519907, upload-time = "2026-12-04T20:21:38.456Z" },
+    { url = "https://files.pythonhosted.org/packages/18/c8/c3315be3f46e9e643142065eb8c719efb69124c2637da5884cda75beb212/botocore-1.44.20-py3-none-any.whl", hash = "sha256:666cf293158d80e7902cee3d1844c369a2e889e8d09f6cc1a67c93fa797b05f7", size = 17548622, upload-time = "2026-12-07T20:27:51.867Z" },
 ]
 
 [[package]]
@@ -525,7 +525,7 @@ wheels = [
 
 [[package]]
 name = "google-api-core"
-version = "2.45.0"
+version = "2.46.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "google-auth" },
@@ -535,9 +535,9 @@ dependencies = [
     { name = "protobuf" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/30/7f/de31caaf439e7a0936d8434157da0b8b73510ea6b06787a7a2ecb136491e/google_api_core-2.45.0.tar.gz", hash = "sha256:d965b90fc29e1f8cd84a6e4af2154fd008dd6d74b5fd322e02c6b858cfcac355", size = 317649, upload-time = "2026-12-02T19:27:54.588Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b1/6b/c9b7bef4568e90d61b4077dc6fe845f3f419d89bd342bc02ba8d869f720f/google_api_core-2.46.0.tar.gz", hash = "sha256:366e15efcac99677d83dc5f8abc3a533b9e41be771389624e307c44d60819f9b", size = 315423, upload-time = "2026-12-07T19:50:44.889Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/20/fe58b0aa1fbf79b9f667e4eeb504ae0350e011f20fe07d27933a7137dbfd/google_api_core-2.45.0-py3-none-any.whl", hash = "sha256:9dd9d05baaa141d95a09eb99b30922fd8de5e43c2a9531cf4b501d1201339188", size = 235605, upload-time = "2026-12-02T19:27:48.555Z" },
+    { url = "https://files.pythonhosted.org/packages/16/69/babf615404323232b443a06a51e97fe7707d11d36347cb3b55b1a1d29693/google_api_core-2.46.0-py3-none-any.whl", hash = "sha256:3c2772e27f3712a1df05a788eb2728dd1d84363a02f0aaf8ef27d48efd49afed", size = 233875, upload-time = "2026-12-07T19:50:15.796Z" },
 ]
 
 [[package]]
@@ -830,7 +830,7 @@ wheels = [
 
 [[package]]
 name = "moto"
-version = "5.2.6"
+version = "5.2.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -841,9 +841,9 @@ dependencies = [
     { name = "werkzeug" },
     { name = "xmltodict" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5d/3b/f78761d8d22f172159f5e306928e88d7d5058d4853d4963eaee41261117a/moto-5.2.6.tar.gz", hash = "sha256:247351594cfa4917ec74834a0be62915804d568ad3b667988194668ad39c44a7", size = 9903067, upload-time = "2026-11-23T10:33:14.484Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ec/51/77cb55a1d9668bc020b3278893d213ac707803fe0f6ca07926b0785310da/moto-5.2.7.tar.gz", hash = "sha256:f8bb0cb3812a5416cd40bd9587acf76ec6151ad40112900d21cae8a42d39bb69", size = 10047455, upload-time = "2026-12-07T06:41:53.493Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/31/09/fe35cd5d4c2bc1307e9d8bdcdcac746e802214ea3521cc1ae6b391208a26/moto-5.2.6-py3-none-any.whl", hash = "sha256:1f0b99bceaead4543b743a961df0353d6fbc584fab658f9f84ef17df6ae6f24a", size = 7742803, upload-time = "2026-11-23T10:33:11.65Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/ea/9a2fcb0c605fdc916581c0fd6358de9342f0c004ed65076db162641a2024/moto-5.2.7-py3-none-any.whl", hash = "sha256:188e1a02cbc28a3d9ac51a41e924f911316e69c2a651cb7fd30791268d289cb9", size = 7819978, upload-time = "2026-12-07T06:41:51.378Z" },
 ]
 
 [[package]]
@@ -1410,11 +1410,11 @@ wheels = [
 
 [[package]]
 name = "xmltodict"
-version = "1.0.6"
+version = "1.1.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/98/bb/9756e227d7e4c42e113a0b478da37e6d71993e91c361bc028aecb536f35b/xmltodict-1.0.6.tar.gz", hash = "sha256:396182a5be302c02b50e7bc0f82bc08e12b82c351454318813cc4f1ce2a61c39", size = 33747, upload-time = "2026-12-04T17:00:02.896Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c4/7e/1559c2aa98835b285fbde2bbac3cac0699eae46e4f1483fc4761de75c2d5/xmltodict-1.1.0.tar.gz", hash = "sha256:5e4286de30b4379722733b782c6e2aa9f18aa5194abef49cd2c11e7f65246a35", size = 33857, upload-time = "2026-12-07T22:18:26.086Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2e/f4/5dc2f6d0c555fe6552af35395fb94bc71bcd9b2e9b833e2675a32aed3294/xmltodict-1.0.6-py3-none-any.whl", hash = "sha256:5f589176a225584a0f8332ccf58af15d6188339ab1b8700e49ec7b08ba34c29e", size = 14917, upload-time = "2026-12-04T17:00:01.813Z" },
+    { url = "https://files.pythonhosted.org/packages/17/82/9fb5016046558655b34d9fcf099056b0b57efba1b34a44a1837490f458fb/xmltodict-1.1.0-py3-none-any.whl", hash = "sha256:895a5e7f380d1500dc7c5169e91dd751e04ca2a1d8d4b816d94e6fb2c2700ccd", size = 14900, upload-time = "2026-12-07T22:18:25.062Z" },
 ]
 
 [[package]]

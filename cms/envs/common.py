@@ -1380,6 +1380,10 @@ SPECTACULAR_SETTINGS = {
         'ContentTypeEnum': ['video/mp4', 'video/webm', 'video/ogg'],
         'VideoUploadContentTypeEnum':
             'cms.djangoapps.contentstore.rest_api.v1.serializers.video_uploads.SUPPORTED_UPLOAD_CONTENT_TYPES',
+        # Generic StatusEnum and TypeEnum names would move to whichever
+        # serializer next claims a status or type choice field.
+        'CourseOptimizerStatusEnum': 'cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service.RUN_STATES',
+        'CourseOptimizerLinkTypeEnum': ['course_content', 'course_updates', 'handouts', 'custom_pages'],
     },
     # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
     # than drf-spectacular's default unpinned jsdelivr CDN URLs.
