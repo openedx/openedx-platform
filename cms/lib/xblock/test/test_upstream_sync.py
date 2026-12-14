@@ -4,6 +4,8 @@ Test CMS's upstream->downstream syncing system
 import datetime
 
 import ddt
+from django.core.exceptions import PermissionDenied
+from openedx_content import models_api as content_models
 from organizations.api import ensure_organization
 from organizations.models import Organization
 
@@ -14,9 +16,11 @@ from cms.lib.xblock.upstream_sync import (
     NoUpstream,
     UpstreamLink,
     decline_sync,
+    require_upstream_view_permission,
     sever_upstream_link,
 )
 from cms.lib.xblock.upstream_sync_block import fetch_customizable_fields_from_block, sync_from_upstream_block
+from cms.lib.xblock.upstream_sync_container import sync_from_upstream_container
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content_libraries import api as libs
 from openedx.core.djangoapps.content_tagging import api as tagging_api
@@ -63,12 +67,12 @@ class UpstreamTestCase(ModuleStoreTestCase):
             ' force_save_button="false"'
             ' graceperiod="1d"'
             ' grading_method="last_attempt"'
-            ' matlab_api_key="abc"'
             ' max_attempts="10"'
             ' rerandomize="&quot;always&quot;"'
             ' show_correctness="never"'
             ' show_reset_button="false"'
             ' showanswer="on_correct"'
+            ' source_code="abc"'
             ' submission_wait_seconds="10"'
             ' use_latex_compiler="false"'
             ' weight="1"'
@@ -186,6 +190,78 @@ class UpstreamTestCase(ModuleStoreTestCase):
         with self.assertRaisesRegex(BadUpstream, ".*could not be loaded.*") as exc:  # noqa: F841, PT027
             sync_from_upstream_block(downstream, user_who_cannot_read_upstream)
 
+    def tearDown(self):
+        """
+        Reset the container type cache, which tests that create containers leave populated.
+        """
+        content_models.Container.reset_cache()
+        super().tearDown()
+
+    def _create_downstream(self, upstream_type):
+        """
+        Create a course block linked to a library component or container.
+
+        Args:
+            upstream_type (str): Either "component" or "container".
+
+        Returns:
+            XBlock: The linked course block.
+        """
+        if upstream_type == "component":
+            return BlockFactory.create(category='html', parent=self.unit, upstream=str(self.upstream_key))
+        container = libs.create_container(
+            self.library.key, content_models.Unit, "upstream-unit", "Upstream Unit", self.user.id,
+        )
+        libs.publish_changes(self.library.key, self.user.id)
+        return BlockFactory.create(category='vertical', parent=self.unit, upstream=str(container.container_key))
+
+    @ddt.data("component", "container")
+    def test_require_upstream_view_permission_denied(self, upstream_type):
+        """
+        A user without access to the source library is rejected.
+
+        Args:
+            upstream_type (str): Either "component" or "container".
+        """
+        downstream = self._create_downstream(upstream_type)
+        outsider = UserFactory.create(username="outsider", is_staff=False, is_superuser=False)
+
+        with self.assertRaises(PermissionDenied):  # noqa: PT027
+            require_upstream_view_permission(downstream, outsider)
+
+    @ddt.data("component", "container")
+    def test_require_upstream_view_permission_allowed(self, upstream_type):
+        """
+        A user who can view the source library is accepted.
+
+        Args:
+            upstream_type (str): Either "component" or "container".
+        """
+        downstream = self._create_downstream(upstream_type)
+        reader = UserFactory.create(username="reader", is_staff=False, is_superuser=False)
+        libs.set_library_user_permissions(self.library.key, reader, access_level="read")
+
+        require_upstream_view_permission(downstream, reader)
+
+    def test_require_upstream_view_permission_without_link(self):
+        """
+        A block that is not linked to a library has no source library to check.
+        """
+        downstream = BlockFactory.create(category='html', parent=self.unit)
+
+        with self.assertRaises(NoUpstream):  # noqa: PT027
+            require_upstream_view_permission(downstream, self.user)
+
+    def test_sync_container_not_accessible(self):
+        """
+        Syncing a container whose library the user cannot view raises PermissionDenied.
+        """
+        downstream = self._create_downstream("container")
+        outsider = UserFactory.create(username="outsider", is_staff=False, is_superuser=False)
+
+        with self.assertRaises(PermissionDenied):  # noqa: PT027
+            sync_from_upstream_container(downstream, outsider)
+
     def test_sync_updates_happy_path(self):
         """
         Can we sync updates from a content library block to a linked out-of-date course block?
@@ -250,7 +326,7 @@ class UpstreamTestCase(ModuleStoreTestCase):
         assert downstream.upstream_display_name == "Upstream Problem Title V2"
         assert downstream.display_name == "Upstream Problem Title V2"
         assert downstream.rerandomize == '"always"'
-        assert downstream.matlab_api_key == 'abc'
+        assert downstream.source_code == 'abc'
         assert not downstream.use_latex_compiler
 
         # These fields are "downstream only", so field defaults are preserved, and values are NOT copied from upstream
@@ -275,12 +351,12 @@ class UpstreamTestCase(ModuleStoreTestCase):
             ' force_save_button="false"'
             ' graceperiod=""'
             ' grading_method="final_attempt"'
-            ' matlab_api_key="def"'
             ' max_attempts="11"'
             ' rerandomize="&quot;per_student&quot;"'
             ' show_correctness="past_due"'
             ' show_reset_button="false"'
             ' showanswer="attempted"'
+            ' source_code="def"'
             ' submission_wait_seconds="11"'
             ' use_latex_compiler="true"'
             ' weight="2"'
@@ -304,7 +380,7 @@ class UpstreamTestCase(ModuleStoreTestCase):
 
         # Modifying synchronized fields are "unsafe" customizations
         downstream.rerandomize = '"onreset"'
-        downstream.matlab_api_key = 'hij'
+        downstream.source_code = 'hij'
         save_xblock_with_callback(downstream, self.user)
 
         # Follow-up sync.
@@ -313,7 +389,7 @@ class UpstreamTestCase(ModuleStoreTestCase):
         # "unsafe" customizations are overridden by upstream
         assert downstream.upstream_display_name == "Upstream Problem Title V3"
         assert downstream.rerandomize == '"per_student"'
-        assert downstream.matlab_api_key == 'def'
+        assert downstream.source_code == 'def'
         assert downstream.use_latex_compiler
 
         # but "safe" customizations survive

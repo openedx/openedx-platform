@@ -10,12 +10,13 @@ Breaking changes are likely.
 
 import hashlib
 import hmac
+import os
 
 #Helpers for loading plugins and their settings.
 from edx_django_utils.plugins import add_plugins
 
 from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
-from openedx.core.lib.derived import derive_settings
+from openedx.core.lib.derived import Derived, derive_settings
 
 # Use the common file as the starting point.
 # pylint: disable=wildcard-import
@@ -69,60 +70,58 @@ ALLOWED_HOSTS = ['studio.local.openedx.io']
 
 # Dealing with CORS
 CORS_ALLOW_CREDENTIALS = True
-# Each development MFE is served under apps.local.openedx.io on its own port. In practice the CMS
-# only needs to accept cross-origin requests from the authoring MFE (Studio's frontend); the other
-# MFEs talk to the LMS, not Studio. The rest are listed but commented out -- uncomment an origin if
-# that MFE turns out to need to call Studio APIs directly.
+# In practice the CMS only needs to accept cross-origin requests from the authoring MFE (Studio's
+# frontend); the apps in the frontend site talk to the LMS, not Studio. The site is listed but
+# commented out -- uncomment it if one of its apps turns out to need to call Studio APIs directly.
 CORS_ORIGIN_WHITELIST = (
     "http://apps.local.openedx.io:2001",  # authoring (Studio)
-    # "http://apps.local.openedx.io:1984",  # communications
-    # "http://apps.local.openedx.io:1993",  # ora-grading
-    # "http://apps.local.openedx.io:1994",  # gradebook
-    # "http://apps.local.openedx.io:1995",  # profile
-    # "http://apps.local.openedx.io:1996",  # learner-dashboard
-    # "http://apps.local.openedx.io:1997",  # account
-    # "http://apps.local.openedx.io:1998",  # catalog
-    # "http://apps.local.openedx.io:1999",  # authn
-    # "http://apps.local.openedx.io:2000",  # learning
-    # "http://apps.local.openedx.io:2002",  # discussions
-    # "http://apps.local.openedx.io:2025",  # admin-console
+    # Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
 )
 
 # Unsafe (POST/PUT/DELETE) requests from the authoring MFE undergo Django's CSRF origin check, so
 # the MFE origin must be trusted here or Studio rejects writes with a 403 ("Origin checking
 # failed"). Scoped to the authoring MFE for the same reason as CORS_ORIGIN_WHITELIST above;
-# uncomment another origin if that MFE needs to make write requests to Studio.
+# uncomment the site if one of its apps needs to make write requests to Studio.
 CSRF_TRUSTED_ORIGINS = [
     "http://apps.local.openedx.io:2001",  # authoring (Studio)
-    # "http://apps.local.openedx.io:1984",  # communications
-    # "http://apps.local.openedx.io:1993",  # ora-grading
-    # "http://apps.local.openedx.io:1994",  # gradebook
-    # "http://apps.local.openedx.io:1995",  # profile
-    # "http://apps.local.openedx.io:1996",  # learner-dashboard
-    # "http://apps.local.openedx.io:1997",  # account
-    # "http://apps.local.openedx.io:1998",  # catalog
-    # "http://apps.local.openedx.io:1999",  # authn
-    # "http://apps.local.openedx.io:2000",  # learning
-    # "http://apps.local.openedx.io:2002",  # discussions
-    # "http://apps.local.openedx.io:2025",  # admin-console
+    # Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
 ]
 
 # Cookie Related Settings
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
+# The LMS and Studio share SESSION_COOKIE_DOMAIN, so they need different session cookie names or
+# each one overwrites the other's session (logging in to Studio would log you out of the LMS).
+SESSION_COOKIE_NAME = 'studio_sessionid'
+
+################ Using LMS SSO for login to Studio ################
+# Studio logs users in through the LMS as an OAuth2 provider. The key and secret must match the
+# `studio-sso` application created in the LMS with `create_dot_application` (see
+# docs/how-tos/using_development_settings.rst). These are insecure, dev-only values.
+SOCIAL_AUTH_EDX_OAUTH2_KEY = 'studio-sso-key'
+SOCIAL_AUTH_EDX_OAUTH2_SECRET = 'studio-sso-secret'
+# The LMS is reached at the same URL server-to-server and from the browser on a bare-metal setup.
+SOCIAL_AUTH_EDX_OAUTH2_URL_ROOT = LMS_ROOT_URL
+SOCIAL_AUTH_EDX_OAUTH2_PUBLIC_URL_ROOT = LMS_ROOT_URL
+# runserver speaks plain HTTP, so the OAuth return URL must not be built with https.
+SOCIAL_AUTH_REDIRECT_IS_HTTPS = False
 
 # MFE Development URLs
+# Apps built on frontend-base are all served by one frontend site at apps.local.openedx.io:8080,
+# each under its own path; these match lms/envs/development.py. They are Derived from
+# FRONTEND_SITE_URL, so a settings file built on this one only has to change FRONTEND_SITE_URL.
+FRONTEND_SITE_URL = "http://apps.local.openedx.io:8080"
 # This one needs a trailing slash to load correctly right now.
-LEARNER_HOME_MICROFRONTEND_URL = 'http://apps.local.openedx.io:1996/learner-dashboard/'
+LEARNER_HOME_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learner-dashboard/")
 # This one explicitly needs to not have a trailing slash because of how it's used to make other
 # urls.
-LEARNING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2000/learning"
+LEARNING_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learning")
 
 # The course-authoring MFE (frontend-app-authoring) now serves Studio's course outline, pages &
 # resources, etc. The base default is None (openedx/envs/common.py), so Studio's course_index view
 # builds a redirect to None and 500s (`get_course_outline_url` -> `redirect(None)`). Point it at
 # the authoring MFE, which runs on port 2001 under /authoring.
 COURSE_AUTHORING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2001/authoring"
-CATALOG_MICROFRONTEND_URL = "http://apps.local.openedx.io:1998/catalog"
+CATALOG_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/catalog")
 
 #################### Studio Search (Meilisearch) ####################
 # Enable Studio/library content search (the content.search app behind /api/content_search),
@@ -166,6 +165,12 @@ MEILISEARCH_API_KEY = hmac.new(
 #######################################################################################################################
 #### DERIVE ANY DERIVED SETTINGS
 ####
+# derive_settings replaces every Derived value in this module with its result, and a value can only
+# be derived once. So derive (and add plugin settings, which may read derived values) only when
+# Django was pointed at this file directly. A settings file that builds on this one with
+# `from cms.envs.development import *` still gets the Derived values, can override what they are
+# derived from (e.g. FRONTEND_SITE_URL), and must end with these same two calls itself.
 
-derive_settings(__name__)
-add_plugins(__name__, ProjectType.CMS, SettingsType.DEVSTACK)
+if os.environ.get("DJANGO_SETTINGS_MODULE") == __name__:
+    derive_settings(__name__)
+    add_plugins(__name__, ProjectType.CMS, SettingsType.DEVSTACK)

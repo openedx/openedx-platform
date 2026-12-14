@@ -51,6 +51,19 @@ from edx_rest_framework_extensions.paginators import DefaultPagination
 from edx_when import api as edx_when_api
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
+from openedx_authz.authz import (
+    COURSES_ENROLL_LEARNERS,
+    COURSES_MANAGE_BULK_LEARNER_GRADING,
+    COURSES_MANAGE_COURSE_TEAM,
+    COURSES_MANAGE_LEARNER_EXTENSIONS,
+    COURSES_MANAGE_LEARNER_GRADING,
+    COURSES_UNENROLL_LEARNERS,
+    COURSES_VIEW_COURSE_TEAM,
+    COURSES_VIEW_ENROLLMENTS,
+    COURSES_VIEW_GRADING_SETTINGS,
+    COURSES_VIEW_LEARNER_COURSE_STATUS,
+    COURSES_VIEW_LEARNER_EXTENSIONS,
+)
 from pytz import UTC
 from rest_framework import status
 from rest_framework.exceptions import NotFound, PermissionDenied
@@ -86,7 +99,6 @@ from lms.djangoapps.certificates.models import (
 )
 from lms.djangoapps.course_home_api.toggles import course_home_mfe_progress_tab_is_active
 from lms.djangoapps.courseware.access import has_access
-from lms.djangoapps.courseware.courses import get_course_with_access
 from lms.djangoapps.courseware.masquerade import get_masquerade_role, setup_masquerade
 from lms.djangoapps.courseware.models import StudentModule
 from lms.djangoapps.courseware.tabs import get_course_tab_list
@@ -105,7 +117,7 @@ from lms.djangoapps.instructor.access import (
 )
 from lms.djangoapps.instructor.authz import constants as authz_constants
 from lms.djangoapps.instructor.authz import legacy as authz_legacy
-from lms.djangoapps.instructor.authz.api import user_has_any_instructor_permission
+from lms.djangoapps.instructor.authz.api import user_has_any_instructor_permission, user_has_instructor_permission
 from lms.djangoapps.instructor.authz.permissions import InstructorAuthzPermission
 from lms.djangoapps.instructor.constants import ReportType
 from lms.djangoapps.instructor.enrollment import (
@@ -273,6 +285,10 @@ class CourseMetadataView(DeveloperErrorViewMixin, APIView):
                 "grade_cutoffs": "A is 0.9, B is 0.8, C is 0.7, D is 0.6",
                 "course_errors": [],
                 "studio_url": "https://studio.example.com/course/course-v1:edX+DemoX+2024",
+                # May be null if the gradebook is not configured:
+                "gradebook_url": "http://apps.local.openedx.io:1994/gradebook/course-v1:edX+DemoX+2024",
+                # Whether the user can access the Gradebook API for the course:
+                "has_gradebook_access": true,
                 # May be null if user does not have access:
                 "admin_console_url": "http://apps.local.openedx.io:2025/admin-console/authz",
                 "permissions": {
@@ -484,12 +500,13 @@ class InstructorTaskListView(DeveloperErrorViewMixin, APIView):
 
 
 @method_decorator(cache_control(no_cache=True, no_store=True, must_revalidate=True), name='dispatch')
-class ChangeDueDateView(APIView):
+class ChangeDueDateView(DeveloperErrorViewMixin, APIView):
     """
     Grants a due date extension to a student for a particular unit.
     this version works with a new payload that is JSON and more up to date.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.GIVE_STUDENT_EXTENSION
     serializer_class = BlockDueDateSerializerV2
 
@@ -525,9 +542,10 @@ class ChangeDueDateView(APIView):
                        )})
 
 
-class GradedSubsectionsView(APIView):
+class GradedSubsectionsView(DeveloperErrorViewMixin, APIView):
     """View to retrieve graded subsections with due dates"""
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
 
     def get(self, request, course_id):
@@ -584,7 +602,7 @@ class UnitDueDateExtension:
         )
 
 
-class UnitExtensionsView(ListAPIView):
+class UnitExtensionsView(DeveloperErrorViewMixin, ListAPIView):
     """
     Retrieve a paginated list of due date extensions for units in a course.
 
@@ -628,7 +646,8 @@ class UnitExtensionsView(ListAPIView):
         * 403: Forbidden - User lacks instructor permissions
         * 404: Not Found - Course does not exist
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_LEARNER_EXTENSIONS.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
     serializer_class = UnitExtensionSerializer
     filter_backends = []
@@ -2521,9 +2540,10 @@ class CourseEnrollmentsView(DeveloperErrorViewMixin, ListAPIView):
 
         * 200: OK - Returns paginated list of active enrollments
         * 401: Unauthorized - User is not authenticated
-        * 403: Forbidden - User lacks instructor permissions
+        * 403: Forbidden - User lacks ``courses.view_enrollments``
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_ENROLLMENTS.identifier,)
     permission_name = permissions.VIEW_ENROLLMENTS
     serializer_class = CourseEnrollmentSerializerV2
     filter_backends = [DjangoFilterBackend]
@@ -2565,7 +2585,8 @@ class LearnerView(DeveloperErrorViewMixin, APIView):
     }
     ```
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_LEARNER_COURSE_STATUS.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
 
     @extend_schema(
@@ -2663,7 +2684,10 @@ class ProblemView(DeveloperErrorViewMixin, APIView):
     }
     ```
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_MANAGE_LEARNER_GRADING.identifier,),
+    }
     permission_name = permissions.VIEW_DASHBOARD
 
     @extend_schema(
@@ -2896,7 +2920,10 @@ class GradingConfigView(DeveloperErrorViewMixin, APIView):
     ``text/html`` so the MFE can render it directly inside a ``<pre>`` block
     without additional parsing.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_VIEW_GRADING_SETTINGS.identifier,),
+    }
     permission_name = permissions.VIEW_DASHBOARD
 
     @extend_schema(
@@ -2970,10 +2997,17 @@ class EnrollmentModifyView(DeveloperErrorViewMixin, APIView):
         * 200: OK - Per-identifier results returned (successes and failures)
         * 400: Bad Request - Invalid top-level parameters
         * 401: Unauthorized - User is not authenticated
-        * 403: Forbidden - User lacks staff permissions
+        * 403: Forbidden - User lacks ``courses.enroll_learners`` (enroll) or
+          ``courses.unenroll_learners`` (unenroll)
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    # Either permission opens the view; ``post`` then requires the one of the requested action.
+    authz_permissions = (COURSES_ENROLL_LEARNERS.identifier, COURSES_UNENROLL_LEARNERS.identifier)
     permission_name = permissions.CAN_ENROLL
+    action_permissions = {
+        'enroll': COURSES_ENROLL_LEARNERS.identifier,
+        'unenroll': COURSES_UNENROLL_LEARNERS.identifier,
+    }
 
     def _compute_enroll_state_transition(self, before, after):
         """Compute the state transition constant for an enroll action."""
@@ -3100,6 +3134,9 @@ class EnrollmentModifyView(DeveloperErrorViewMixin, APIView):
         email_students = serializer.validated_data['email_students']
         reason = serializer.validated_data.get('reason', '')
 
+        if not user_has_instructor_permission(request.user, self.action_permissions[action], course_key):
+            raise PermissionDenied(f'This user does not have permission to {action} learners.')
+
         course = get_course_by_id(course_key) if email_students else None
         is_secure = request.is_secure()
 
@@ -3153,9 +3190,11 @@ class BetaTesterModifyView(DeveloperErrorViewMixin, APIView):
         * 200: OK - Per-identifier results returned (successes and failures)
         * 400: Bad Request - Invalid top-level parameters
         * 401: Unauthorized - User is not authenticated
-        * 403: Forbidden - User lacks instructor permissions
+        * 403: Forbidden - User lacks ``courses.manage_course_team``
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_COURSE_TEAM.identifier,)
+    # Instructor access, narrower than the default legacy check of ``courses.manage_course_team``.
     permission_name = permissions.CAN_BETATEST
 
     def _modify_one(self, action, course, course_key, identifier, email_students, auto_enroll, is_secure):
@@ -3231,6 +3270,22 @@ class BetaTesterModifyView(DeveloperErrorViewMixin, APIView):
         return Response(response_serializer.data)
 
 
+def _can_manage_course_roles(user, course_key):
+    """
+    Return whether the user can grant or revoke course (non-forum) roles, such as ``staff`` or ``instructor``.
+
+    With ``authz.enable_course_authoring`` enabled for the course, ``courses.manage_course_team`` covers
+    every role, as in the openedx-authz role-assignment API. With it disabled, the course roles keep
+    requiring instructor access, while Discussion Admins can only change the forum roles.
+    """
+    return user_has_instructor_permission(
+        user,
+        COURSES_MANAGE_COURSE_TEAM.identifier,
+        course_key,
+        authz_legacy.has_instructor_access,
+    )
+
+
 class CourseTeamRolesView(DeveloperErrorViewMixin, APIView):
     """
     List the available course team roles for a specific course.
@@ -3269,7 +3324,10 @@ class CourseTeamRolesView(DeveloperErrorViewMixin, APIView):
         * 401: User is not authenticated
         * 403: User lacks course team management permissions (requires instructor or discussion Administrator role)
     """
-    permission_classes = (IsAuthenticated, permissions.CourseTeamPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COURSE_TEAM.identifier,),
+    }
 
     def get(self, request, course_id):
         """Return the list of available course team roles for this course."""
@@ -3284,7 +3342,7 @@ class CourseTeamRolesView(DeveloperErrorViewMixin, APIView):
         if not ccx_enabled:
             roles.discard('ccx_coach')
 
-        if editable and not has_access(request.user, 'instructor', course):
+        if editable and not _can_manage_course_roles(request.user, course_key):
             roles = set(FORUM_ROLES)
 
         role_order = {role: i for i, role in enumerate(INSTRUCTOR_DASHBOARD_ROLE_SORT_ORDER)}
@@ -3407,7 +3465,11 @@ class CourseTeamView(DeveloperErrorViewMixin, APIView):
         * 403: User lacks course team management permissions (requires instructor or discussion Administrator role)
         * 404: Course not found
     """
-    permission_classes = (IsAuthenticated, permissions.CourseTeamPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COURSE_TEAM.identifier,),
+        "POST": (COURSES_MANAGE_COURSE_TEAM.identifier,),
+    }
 
     def get(self, request, course_id):
         """
@@ -3492,7 +3554,7 @@ class CourseTeamView(DeveloperErrorViewMixin, APIView):
         rolename = serializer.validated_data['role']
         action = serializer.validated_data['action']
 
-        if not is_forum_role(rolename) and not has_access(request.user, 'instructor', course):
+        if not is_forum_role(rolename) and not _can_manage_course_roles(request.user, course_key):
             return Response(
                 {'error': _('You do not have permissions to change this role.')},
                 status=status.HTTP_403_FORBIDDEN,
@@ -3581,7 +3643,10 @@ class CourseTeamMemberView(DeveloperErrorViewMixin, APIView):
         * 404: Course or user not found
         * 409: Cannot remove own instructor access
     """
-    permission_classes = (IsAuthenticated, permissions.CourseTeamPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "DELETE": (COURSES_MANAGE_COURSE_TEAM.identifier,),
+    }
 
     def delete(self, request, course_id, email_or_username):
         """Revoke one or more course roles from a user."""
@@ -3594,7 +3659,7 @@ class CourseTeamMemberView(DeveloperErrorViewMixin, APIView):
 
         roles = revoke_serializer.validated_data['roles']
 
-        if not has_access(request.user, 'instructor', course):
+        if not _can_manage_course_roles(request.user, course_key):
             non_forum_roles = [r for r in roles if not is_forum_role(r)]
             if non_forum_roles:
                 return Response(
@@ -3727,6 +3792,25 @@ def _build_async_response(instructor_task, course_id, problem_location, learner_
     return Response(serializer.data, status=status.HTTP_202_ACCEPTED)
 
 
+def _require_grading_permission(user, course_key, all_learners, legacy_check=None):
+    """
+    Raise ``PermissionDenied`` unless the user can run a grading action on one learner or on all of them.
+
+    ``courses.manage_learner_grading`` covers a single learner and ``courses.manage_bulk_learner_grading``
+    covers all learners. With ``authz.enable_course_authoring`` disabled for the course, ``legacy_check``
+    decides if given; otherwise the default legacy check of the permission applies: ``OVERRIDE_GRADES``
+    for a single learner, and instructor access for all learners.
+    """
+    if all_learners:
+        permission = COURSES_MANAGE_BULK_LEARNER_GRADING.identifier
+        message = 'This user does not have permission to run grading operations on all learners.'
+    else:
+        permission = COURSES_MANAGE_LEARNER_GRADING.identifier
+        message = 'This user does not have permission to run grading operations on a learner.'
+    if not user_has_instructor_permission(user, permission, course_key, legacy_check):
+        raise PermissionDenied(message)
+
+
 @method_decorator(transaction.non_atomic_requests, name='dispatch')
 class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
     """
@@ -3735,7 +3819,10 @@ class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
     **POST** with `learner` query param: resets a single learner's attempts (synchronous).
     **POST** without `learner`: queues a background task to reset all learners (asynchronous).
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "POST": (COURSES_MANAGE_LEARNER_GRADING.identifier, COURSES_MANAGE_BULK_LEARNER_GRADING.identifier),
+    }
     permission_name = permissions.GIVE_STUDENT_EXTENSION
 
     @extend_schema(
@@ -3766,6 +3853,12 @@ class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
         course_key, usage_key = parsed
 
         learner_identifier = _get_learner_identifier(request)
+        _require_grading_permission(
+            request.user,
+            course_key,
+            all_learners=not learner_identifier,
+            legacy_check=authz_legacy.bridgekeeper_check(self.permission_name) if learner_identifier else None,
+        )
 
         if learner_identifier:
             student, error_response = _resolve_learner(learner_identifier)
@@ -3801,13 +3894,6 @@ class ResetAttemptsView(DeveloperErrorViewMixin, APIView):
             return Response(serializer.data, status=status.HTTP_200_OK)
 
         else:
-            course = get_course_with_access(request.user, 'staff', course_key, depth=None)
-            if not has_access(request.user, 'instructor', course):
-                return Response(
-                    {'error': 'Instructor access required for bulk operations'},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
             try:
                 instructor_task = task_api.submit_reset_problem_attempts_for_all_students(
                     request, usage_key
@@ -3834,7 +3920,10 @@ class DeleteStateView(DeveloperErrorViewMixin, APIView):
     The `learner` query parameter is required. This operation is destructive
     and cannot be undone.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "DELETE": (COURSES_MANAGE_LEARNER_GRADING.identifier,),
+    }
     permission_name = permissions.GIVE_STUDENT_EXTENSION
 
     @extend_schema(
@@ -3914,7 +4003,10 @@ class RescoreView(DeveloperErrorViewMixin, APIView):
     Optionally accepts `only_if_higher=true` (query param or request body) to only
     update if the new score is higher.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "POST": (COURSES_MANAGE_LEARNER_GRADING.identifier, COURSES_MANAGE_BULK_LEARNER_GRADING.identifier),
+    }
     permission_name = permissions.OVERRIDE_GRADES
 
     @extend_schema(
@@ -3953,6 +4045,7 @@ class RescoreView(DeveloperErrorViewMixin, APIView):
 
         only_if_higher = _get_only_if_higher(request)
         learner_identifier = _get_learner_identifier(request)
+        _require_grading_permission(request.user, course_key, all_learners=not learner_identifier)
 
         if learner_identifier:
             student, error_response = _resolve_learner(learner_identifier)
@@ -3984,13 +4077,6 @@ class RescoreView(DeveloperErrorViewMixin, APIView):
             )
 
         else:
-            course = get_course_with_access(request.user, 'staff', course_key)
-            if not has_access(request.user, 'instructor', course):
-                return Response(
-                    {'error': 'Instructor access required for bulk operations'},
-                    status=status.HTTP_403_FORBIDDEN,
-                )
-
             try:
                 instructor_task = task_api.submit_rescore_problem_for_all_students(
                     request, usage_key, only_if_higher,
@@ -4021,7 +4107,10 @@ class ScoreOverrideView(DeveloperErrorViewMixin, APIView):
 
     The `learner` query parameter is required. Accepts a JSON body with `score` field.
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = {
+        "PUT": (COURSES_MANAGE_LEARNER_GRADING.identifier,),
+    }
     permission_name = permissions.OVERRIDE_GRADES
 
     @extend_schema(
@@ -4070,17 +4159,11 @@ class ScoreOverrideView(DeveloperErrorViewMixin, APIView):
         score = body_serializer.validated_data['score']
 
         try:
-            block = modulestore().get_item(usage_key)
+            modulestore().get_item(usage_key)
         except ItemNotFoundError:
             return Response(
                 {'error': 'Problem not found'},
                 status=status.HTTP_404_NOT_FOUND,
-            )
-
-        if not has_access(request.user, 'staff', block):
-            return Response(
-                {'error': 'You do not have permission to override scores for this problem'},
-                status=status.HTTP_403_FORBIDDEN,
             )
 
         try:
