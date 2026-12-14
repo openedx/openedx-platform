@@ -64,8 +64,7 @@ class HelpersTestCase(CourseTestCase):
 
         # Verify library URL
         library = LibraryFactory.create()
-        expected_url = f'/library/{str(library.location.library_key)}'
-        self.assertEqual(xblock_studio_url(library), expected_url)  # noqa: PT009
+        self.assertIsNone(xblock_studio_url(library))  # noqa: PT009
 
     @patch('cms.djangoapps.contentstore.helpers.configuration_helpers.get_value')
     def test_xblock_lms_url(self, mock_get_value: Mock):

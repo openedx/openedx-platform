@@ -47,9 +47,6 @@ COURSELIKE_KEY_PATTERN = r'(?P<course_key_string>({}|{}))'.format(
     r'[^/]+/[^/]+/[^/]+', r'[^/:]+:[^/+]+\+[^/+]+(\+[^/]+)?'
 )
 
-# Pattern to match a library key only
-LIBRARY_KEY_PATTERN = r'(?P<library_key_string>library-v1:[^/+]+\+[^/+]+)'
-
 # oauth2_urlpatterns needs to be first to override any other login and
 # logout related views.
 urlpatterns = oauth2_urlpatterns + [
@@ -235,12 +232,6 @@ JS_INFO_DICT = {
 urlpatterns += [
     path('openassessment/fileupload/', include('openassessment.fileupload.urls')),
 ]
-
-if toggles.ENABLE_CONTENT_LIBRARIES:
-    urlpatterns += [
-        re_path(fr'^library/{LIBRARY_KEY_PATTERN}?$',
-                contentstore_views.library_handler, name='library_handler'),
-    ]
 
 if toggles.EXPORT_GIT.is_enabled():
     urlpatterns += [

@@ -7,16 +7,15 @@ from unittest.mock import Mock, patch
 
 import ddt
 from django.test.utils import override_settings
+from django.urls import reverse
 from opaque_keys.edx.keys import UsageKey
-from opaque_keys.edx.locator import CourseKey, LibraryLocator
+from opaque_keys.edx.locator import LibraryLocator
 
 from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient, parse_json
-from cms.djangoapps.contentstore.utils import duplicate_block, reverse_library_url, reverse_url, reverse_usage_url
+from cms.djangoapps.contentstore.utils import add_instructor, duplicate_block, reverse_url, reverse_usage_url
 from cms.djangoapps.contentstore.views.preview import _load_preview_block
-from cms.djangoapps.contentstore.views.tests.test_library import LIBRARY_REST_URL
-from cms.djangoapps.course_creators.views import add_user_with_status_granted
 from common.djangoapps.student import auth
-from common.djangoapps.student.auth import has_studio_read_access, has_studio_write_access
+from common.djangoapps.student.auth import has_studio_read_access
 from common.djangoapps.student.roles import (
     CourseInstructorRole,
     CourseStaffRole,
@@ -30,7 +29,7 @@ from common.djangoapps.xblock_django.user_service import DjangoXBlockUserService
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.tests.django_utils import TEST_DATA_MONGO_MODULESTORE, ModuleStoreTestCase
-from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory
 from xmodule.x_module import STUDIO_VIEW
 
 
@@ -58,19 +57,22 @@ class LibraryTestCase(ModuleStoreTestCase):
             self.client.logout()
         self.client.login(username=self.user.username, password=self.user_password)
 
-    def _create_library(self, org="org", library="lib", display_name="Test Library"):
+    def _create_library(self, org="org", library="lib", display_name="Test Library", user=None):
         """
-        Helper method used to create a library. Uses the REST API.
+        Helper method used to create a library, with `user` (default: self.user) as its admin.
         """
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': org,
-            'library': library,
-            'display_name': display_name,
-        })
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-        lib_info = parse_json(response)
-        lib_key = CourseKey.from_string(lib_info['library_key'])
+        user = user or self.user
+        new_lib = LibraryFactory.create(
+            org=org,
+            library=library,
+            display_name=display_name,
+            user_id=user.id,
+            modulestore=self.store,
+        )
+        lib_key = new_lib.location.library_key
         self.assertIsInstance(lib_key, LibraryLocator)  # noqa: PT009
+        # Give the user admin ("Instructor") role for this library:
+        add_instructor(lib_key, user, user)
         return lib_key
 
     def _add_library_content_block(self, course, library_key, publish_item=False, other_settings=None):
@@ -142,9 +144,9 @@ class LibraryTestCase(ModuleStoreTestCase):
         """
         Use the REST API to get a list of libraries visible to the current user.
         """
-        response = self.client.get_json(LIBRARY_REST_URL)
+        response = self.client.get_json(reverse('cms.djangoapps.contentstore:v1:libraries'))
         self.assertEqual(response.status_code, 200)  # noqa: PT009
-        return parse_json(response)
+        return parse_json(response)['libraries']
 
 
 @ddt.ddt
@@ -491,22 +493,6 @@ class TestLibraries(LibraryTestCase):
         html_block = modulestore().get_item(lc_block.children[0])
         self.assertEqual(html_block.display_name, name2)  # noqa: PT009
 
-    def test_library_filters(self):
-        """
-        Test the filters in the list libraries API
-        """
-        self._create_library(library="test-lib1", display_name="Foo", org='org')
-        self._create_library(library="test-lib2", display_name="Library-Title-2", org='org-test1')
-        self._create_library(library="l3", display_name="Library-Title-3", org='org-test1')
-        self._create_library(library="l4", display_name="Library-Title-4", org='org-test2')
-
-        self.assertEqual(len(self.client.get_json(LIBRARY_REST_URL).json()), 5)  # 1 more from self.setUp()  # noqa: PT009  # pylint: disable=line-too-long
-        self.assertEqual(len(self.client.get_json(f'{LIBRARY_REST_URL}?org=org-test1').json()), 2)  # noqa: PT009
-        self.assertEqual(len(self.client.get_json(f'{LIBRARY_REST_URL}?text_search=test-lib').json()), 2)  # noqa: PT009
-        self.assertEqual(len(self.client.get_json(f'{LIBRARY_REST_URL}?text_search=library-title').json()), 3)  # noqa: PT009  # pylint: disable=line-too-long
-        self.assertEqual(len(self.client.get_json(f'{LIBRARY_REST_URL}?text_search=library-').json()), 3)  # noqa: PT009
-        self.assertEqual(len(self.client.get_json(f'{LIBRARY_REST_URL}?text_search=org-test').json()), 3)  # noqa: PT009
-
 
 @ddt.ddt
 @patch('django.conf.settings.SEARCH_ENGINE', None)
@@ -527,20 +513,9 @@ class TestLibraryAccess(LibraryTestCase):
             self.client.logout()  # We start logged in as a staff user
         self.client.login(username=self.non_staff_user.username, password=self.non_staff_user_password)
 
-    def _assert_cannot_create_library(self, org="org", library="libfail", expected_code=403):
-        """ Ensure the current user is not able to create a library. """
-        self.assertGreaterEqual(expected_code, 300)  # noqa: PT009
-        response = self.client.ajax_post(
-            LIBRARY_REST_URL,
-            {'org': org, 'library': library, 'display_name': "Irrelevant"}
-        )
-        self.assertEqual(response.status_code, expected_code)  # noqa: PT009
-        key = LibraryLocator(org=org, library=library)
-        self.assertEqual(modulestore().get_library(key), None)  # noqa: PT009
-
     def _can_access_library(self, library):
         """
-        Use the normal studio library URL to check if we have access
+        Check if non_staff_user has Studio read access to the library
 
         `library` can be a LibraryLocator or the library's root XBlock
         """
@@ -548,9 +523,7 @@ class TestLibraryAccess(LibraryTestCase):
             lib_key = library
         else:
             lib_key = library.location.library_key
-        response = self.client.get(reverse_library_url('library_handler', str(lib_key)))
-        self.assertIn(response.status_code, (200, 302, 403))  # noqa: PT009
-        return response.status_code == 200
+        return has_studio_read_access(self.non_staff_user, lib_key)
 
     def tearDown(self):
         """
@@ -558,32 +531,6 @@ class TestLibraryAccess(LibraryTestCase):
         """
         self.client.logout()
         super().tearDown()
-
-    def test_creation(self):
-        """
-        The user that creates a library should have instructor (admin) and staff permissions
-        """
-        # self.library has been auto-created by the staff user.
-        self.assertTrue(has_studio_write_access(self.user, self.lib_key))  # noqa: PT009
-        self.assertTrue(has_studio_read_access(self.user, self.lib_key))  # noqa: PT009
-        # Make sure the user was actually assigned the instructor role and not just using is_staff superpowers:
-        self.assertTrue(CourseInstructorRole(self.lib_key).has_user(self.user))  # noqa: PT009
-
-        # Now log out and ensure we are forbidden from creating a library:
-        self.client.logout()
-        self._assert_cannot_create_library(expected_code=401)  # an AJAX request gets 401, not the login redirect
-
-        # Now check that logged-in users without CourseCreator role cannot create libraries
-        self._login_as_non_staff_user(logout_first=False)
-        with override_settings(ENABLE_CREATOR_GROUP=True):
-            self._assert_cannot_create_library(expected_code=403)  # 403 user is not CourseCreator
-
-        # Now check that logged-in users with CourseCreator role can create libraries
-        add_user_with_status_granted(self.user, self.non_staff_user)
-        with override_settings(ENABLE_CREATOR_GROUP=True):
-            lib_key2 = self._create_library(library="lib2", display_name="Test Library 2")
-            library2 = modulestore().get_library(lib_key2)
-            self.assertIsNotNone(library2)  # noqa: PT009
 
     @ddt.data(
         CourseInstructorRole,
@@ -819,8 +766,10 @@ class TestLibraryAccess(LibraryTestCase):
 
         self._login_as_non_staff_user()
 
-        self._create_library(org='staff_org_1', library='lib_staff_1', display_name='staff_lib_1')
-        self._create_library(org='staff_org_2', library='lib_staff_2', display_name='staff_lib_2')
+        self._create_library(org='staff_org_1', library='lib_staff_1', display_name='staff_lib_1',
+                             user=self.non_staff_user)
+        self._create_library(org='staff_org_2', library='lib_staff_2', display_name='staff_lib_2',
+                             user=self.non_staff_user)
 
         with modulestore().default_store(ModuleStoreEnum.Type.split):
             course = CourseFactory.create()
@@ -855,8 +804,7 @@ class TestLibraryAccess(LibraryTestCase):
         self.assertIn('admin_lib_2', staff_settings_html)  # noqa: PT009
 
         self._login_as_non_staff_user()
-        response = self.client.get_json(LIBRARY_REST_URL)
-        staff_libs = parse_json(response)
+        staff_libs = self._list_libraries()
         self.assertEqual(2, len(staff_libs))  # noqa: PT009
 
         non_staff_settings_html = _get_settings_html()
