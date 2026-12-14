@@ -1779,7 +1779,6 @@ def get_course_video_settings_context(course):
     itself and without the course's previous uploads.
     """
 
-    from edx_toggles.toggles import WaffleSwitch
     from edxval.api import (
         get_3rd_party_transcription_plans,
         get_transcript_credentials_state_for_org,
@@ -1792,17 +1791,17 @@ def get_course_video_settings_context(course):
         Transcript,  # pylint: disable=wrong-import-order
     )
 
-    from .video_storage_handlers import _get_default_video_image_url, get_all_transcript_languages
+    from .video_storage_handlers import (
+        VIDEO_IMAGE_UPLOAD_ENABLED,
+        _get_default_video_image_url,
+        get_all_transcript_languages,
+    )
 
     VIDEO_SUPPORTED_FILE_FORMATS = {
         '.mp4': 'video/mp4',
         '.mov': 'video/quicktime',
     }
     VIDEO_UPLOAD_MAX_FILE_SIZE_GB = 5
-    # Waffle switch for enabling/disabling video image upload feature
-    VIDEO_IMAGE_UPLOAD_ENABLED = WaffleSwitch(  # pylint: disable=toggle-missing-annotation
-        'videos.video_image_upload_enabled', __name__
-    )
 
     is_video_transcript_enabled = VideoTranscriptEnabledFlag.feature_enabled(course.id)
     is_ai_translations_enabled = use_xpert_translations_component(course.id)
