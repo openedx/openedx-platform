@@ -2,15 +2,12 @@
 Tests for wsgi_warmup.py
 """
 import gc
-import sys
 from unittest.mock import call, patch
 
-from django.conf import settings
 from django.test import SimpleTestCase
 from django.test.utils import override_settings
-from django.urls import get_resolver
 
-from openedx.core.lib.wsgi_warmup import GC_THRESHOLDS, _import_stores, _load_urls, warm_up_service_and_freeze_gc
+from openedx.core.lib.wsgi_warmup import GC_THRESHOLDS, warm_up_service_and_freeze_gc
 
 MODULESTORE = {
     "default": {
@@ -53,8 +50,8 @@ class RestoreGCMixin:
 
 
 @override_settings(MODULESTORE=MODULESTORE, CONTENTSTORE=CONTENTSTORE)
-@patch("openedx.core.lib.wsgi_warmup.import_module")
-@patch("django.urls.reverse")
+@patch("openedx.core.lib.warmup.import_module")
+@patch("openedx.core.lib.warmup.reverse")
 class TestWarmUpAndFreezeGC(RestoreGCMixin, SimpleTestCase):
     """
     Test warm_up_service_and_freeze_gc() with the warm-up steps' imports mocked out.
@@ -82,7 +79,7 @@ class TestWarmUpAndFreezeGC(RestoreGCMixin, SimpleTestCase):
         with self.assertLogs("openedx.core.lib.wsgi_warmup", level="ERROR") as logs:
             warm_up_service_and_freeze_gc()
 
-        assert "_load_urls failed" in logs.output[0]
+        assert "load_urls failed" in logs.output[0]
         assert mock_import_module.call_count == 3
         self.assert_gc_frozen_and_enabled()
 
@@ -92,7 +89,7 @@ class TestWarmUpAndFreezeGC(RestoreGCMixin, SimpleTestCase):
         with self.assertLogs("openedx.core.lib.wsgi_warmup", level="ERROR") as logs:
             warm_up_service_and_freeze_gc()
 
-        assert "_import_stores failed" in logs.output[0]
+        assert "import_stores failed" in logs.output[0]
         self.assert_gc_frozen_and_enabled()
 
     @override_settings(WSGI_WARM_UP_SERVICE_AND_FREEZE_GC=False)
@@ -110,36 +107,13 @@ class TestWarmUpAndFreezeGC(RestoreGCMixin, SimpleTestCase):
 
 class TestWarmUpForReal(RestoreGCMixin, SimpleTestCase):
     """
-    Run the warm-up with nothing mocked, against the URLconf and the stores of whichever
-    service's test settings are in use. CI runs this file under both the LMS and the
-    Studio settings.
+    Run the whole warm-up with nothing mocked, against the URLconf and the stores of
+    whichever service's test settings are in use. CI runs this file under both the LMS
+    and the Studio settings. test_warmup.py tests each step on its own.
 
-    These tests catch a warm-up that breaks, such as a renamed URL or a change in the
-    shape of the store settings. They can't show that the warm-up is what loads the code,
-    because most of it is already imported by the time a test runs.
-
-    SimpleTestCase refuses database queries, so these also check that the warm-up
+    SimpleTestCase refuses database queries, so this also checks that the warm-up
     makes none.
     """
-
-    def test_load_urls(self):
-        _load_urls()
-
-        assert settings.ROOT_URLCONF in sys.modules
-        assert get_resolver().reverse("heartbeat") == "heartbeat"
-
-    def test_import_stores(self):
-        modulestore_settings = settings.MODULESTORE["default"]
-        stores = modulestore_settings["OPTIONS"]["stores"]
-        assert stores, "The test settings should name at least one store for this test to mean anything."
-        engines = [modulestore_settings["ENGINE"], settings.CONTENTSTORE["ENGINE"]]
-        engines += [store["ENGINE"] for store in stores]
-
-        _import_stores()
-
-        for engine in engines:
-            module_name, class_name = engine.rsplit(".", 1)
-            assert hasattr(sys.modules[module_name], class_name)
 
     def test_whole_warm_up_logs_no_errors(self):
         # warm_up_service_and_freeze_gc() logs a failed step instead of raising, so a quiet log
