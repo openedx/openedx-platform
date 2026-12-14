@@ -48,11 +48,17 @@ Module layout
      - ``StaticContent`` / ``StaticContentStream`` (the in-memory representation of one asset,
        plus a large pile of static helpers for asset paths and URLs) and ``ContentStore``,
        the abstract backend interface.
+   * - `routing.py <./routing.py>`_
+     - ``RoutingContentStore``, a wrapper that can route asset requests to different
+       ContentStore implementations on a per-course basis.
    * - `mongo.py <./mongo.py>`_
      - ``MongoContentStore``, the only real implementation. MongoDB + GridFS.
    * - `django.py <./django.py>`_
      - ``contentstore(name="default")`` — the process-global, lazily constructed, cached
-       singleton factory driven by the ``CONTENTSTORE`` Django setting.
+       singleton factory driven by the ``CONTENTSTORE`` Django setting. The ``default``
+       store is always an instance of ``RoutingContentStore``, which in turn defaults
+       to routing requests to the default store defined by the ``CONTENTSTORE`` Django
+       setting, usually ``MongoContentStore``.
    * - `utils.py <./utils.py>`_
      - ``empty_asset_trashcan()`` / ``restore_asset_from_trashcan()``, used only by two Studio
        management commands.
@@ -357,8 +363,6 @@ must either keep them working or migrate every caller:
 
 Consumers include `static_replace <../../common/djangoapps/static_replace/__init__.py>`_,
 `contentserver <../../openedx/core/djangoapps/contentserver/views.py>`_,
-`html_block.py <../html_block.py>`_ (the ``base_asset_url`` passed to the TinyMCE editor),
-`video_block.py <../video_block/video_block.py>`_ (rewriting the ``handout`` field on import),
 `content_staging <../../openedx/core/djangoapps/content_staging/api.py>`_, and the
 `xblock_serializer <../../openedx/core/lib/xblock_serializer/utils.py>`_.
 

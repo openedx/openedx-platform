@@ -27,6 +27,7 @@ from edx_proctoring.api import (
 )
 from edx_proctoring.exceptions import ProctoredExamNotFoundException
 from help_tokens.core import HelpUrlExpert
+from opaque_keys.edx.keys import UsageKey
 from opaque_keys.edx.locator import LibraryUsageLocator, LibraryUsageLocatorV2
 from openedx_authz import api as authz_api
 from openedx_authz.authz import (
@@ -54,6 +55,8 @@ from common.djangoapps.util.date_utils import get_default_time_display
 from common.djangoapps.util.json_request import JsonResponse, expect_json
 from common.djangoapps.util.proctoring import show_review_rules
 from openedx.core import toggles as core_toggles
+from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
+from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.djangoapps.bookmarks import api as bookmarks_api
 from openedx.core.djangoapps.content_libraries.api import ContainerMetadata, LibraryXBlockMetadata
 from openedx.core.djangoapps.content_tagging.api import get_object_tag_counts
@@ -257,6 +260,32 @@ def _check_xblock_permission(request, usage_key, category=None):
     return permission
 
 
+def _check_duplicate_source_view_access(user: User, source_usage_key: UsageKey) -> None:
+    """
+    Check that the user can view the course (or v1 library) a block is duplicated from.
+
+    For courses, checks the authz ``courses.view_course`` permission when authz is enabled for the source course,
+    and legacy Studio read access otherwise. v1 libraries are not covered by authz, so they always use the legacy
+    check, even when the authz flag is enabled globally.
+
+    Args:
+        user (User): The user requesting the duplication.
+        source_usage_key (UsageKey): The usage key of the block being duplicated.
+
+    Raises:
+        PermissionDenied: If the user cannot view the source course or library.
+    """
+    source_course_key = source_usage_key.course_key
+    if isinstance(source_usage_key, LibraryUsageLocator):
+        allowed = has_studio_read_access(user, source_course_key)
+    else:
+        allowed = user_has_course_permission(
+            user, COURSES_VIEW_COURSE.identifier, source_course_key, LegacyAuthoringPermission.READ
+        )
+    if not allowed:
+        raise PermissionDenied()
+
+
 def handle_xblock(request, usage_key_string=None):
     """
     Service method with all business logic for handling xblock requests.
@@ -355,14 +384,10 @@ def _duplicate_xblock(request):
     duplicate_source_usage_key = usage_key_with_run(
         request.json["duplicate_source_locator"]
     )
-    source_course = duplicate_source_usage_key.course_key
 
-    # Check authz permission for destination
-    permission = _check_xblock_permission(request, parent_usage_key)
-    # Legacy path also requires read access on the source course
-    if permission is None:
-        if not has_studio_read_access(request.user, source_course):
-            raise PermissionDenied()
+    # Write access on the destination, and view access on the source.
+    _check_xblock_permission(request, parent_usage_key)
+    _check_duplicate_source_view_access(request.user, duplicate_source_usage_key)
 
     # Libraries have a maximum component limit enforced on them
     if isinstance(
