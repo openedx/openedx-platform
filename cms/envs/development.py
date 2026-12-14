@@ -105,6 +105,18 @@ SOCIAL_AUTH_EDX_OAUTH2_PUBLIC_URL_ROOT = LMS_ROOT_URL
 # runserver speaks plain HTTP, so the OAuth return URL must not be built with https.
 SOCIAL_AUTH_REDIRECT_IS_HTTPS = False
 
+# The LMS signs JWTs (including the JWT cookie the MFEs send to Studio) with the private key in
+# lms/envs/development.py, so Studio needs the matching public key set to verify them. These are
+# insecure, dev-only values; keep them in step with the LMS's JWT_PUBLIC_SIGNING_JWK_SET.
+JWT_AUTH.update({  # noqa: F405
+    'JWT_PUBLIC_SIGNING_JWK_SET': (
+        '{"keys": [{"kid": "devstack_key", "e": "AQAB", "kty": "RSA", "n": "smKFSYowG6nNUAdeqH1jQQnH1PmIHphzBmwJ5vRf1vu'
+        '48BUI5VcVtUWIPqzRK_LDSlZYh9D0YFL0ZTxIrlb6Tn3Xz7pYvpIAeYuQv3_H5p8tbz7Fb8r63c1828wXPITVTv8f7oxx5W3lFFgpFAyYMmROC'
+        '4Ee9qG5T38LFe8_oAuFCEntimWxN9F3P-FJQy43TL7wG54WodgiM0EgzkeLr5K6cDnyckWjTuZbWI-4ffcTgTZsL_Kq1owa_J2ngEfxMCObnzG'
+        'y5ZLcTUomo4rZLjghVpq6KZxfS6I1Vz79ZsMVUWEdXOYePCKKsrQG20ogQEkmTf9FT_SouC6jPcHLXw"}]}'
+    ),
+})
+
 # MFE Development URLs
 # Apps built on frontend-base are all served by one frontend site at apps.local.openedx.io:8080,
 # each under its own path, as in lms/envs/development.py. Their URLs default to their path on
