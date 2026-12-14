@@ -8,7 +8,13 @@ from django.test import RequestFactory
 from django.urls import reverse
 from lti_consumer.models import CourseAllowPIISharingInLTIFlag, LtiConfiguration
 from markupsafe import Markup
-from openedx_authz.authz import COURSE_AUDITOR, COURSE_EDITOR, COURSE_LIMITED_STAFF
+from openedx_authz.authz import (
+    COURSE_AUDITOR,
+    COURSE_BETA_TESTER,
+    COURSE_DATA_RESEARCHER,
+    COURSE_EDITOR,
+    COURSE_LIMITED_STAFF,
+)
 from rest_framework.test import APITestCase
 
 from common.djangoapps.student.roles import CourseStaffRole
@@ -500,14 +506,12 @@ class TestCourseLiveAuthz(CourseAuthoringAuthzTestMixin, ModuleStoreTestCase):
         (COURSE_EDITOR.external_key, 'live_providers', 200),
         (COURSE_AUDITOR.external_key, 'course_live', 200),
         (COURSE_AUDITOR.external_key, 'live_providers', 200),
-        (COURSE_LIMITED_STAFF.external_key, 'course_live', 403),
-        (COURSE_LIMITED_STAFF.external_key, 'live_providers', 403),
     )
     @ddt.unpack
     def test_read_requires_view_permission(self, role, url_name, expected_status):
         """
         Reading Live settings requires ``courses.view_pages_and_resources``: Editor and
-        Auditor have it, Limited Staff doesn't.
+        Auditor have it.
         """
         self.add_user_to_role_in_course(self.authorized_user, role, self.course.id)
 
@@ -532,6 +536,40 @@ class TestCourseLiveAuthz(CourseAuthoringAuthzTestMixin, ModuleStoreTestCase):
         self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, self.course.id)
 
         response = self._post()
+
+        assert response.status_code == 403
+
+    @ddt.data('course_live', 'live_providers')
+    def test_limited_staff_keeps_legacy_read_access(self, url_name):
+        """
+        Course Limited Staff has no Pages & Resources permission in AuthZ, but holds the
+        legacy compatibility permission, so the legacy check applies and it can read.
+        """
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_LIMITED_STAFF.external_key, self.course.id)
+
+        response = self._get(url_name)
+
+        assert response.status_code == 200
+
+    def test_limited_staff_keeps_legacy_write_access(self):
+        """
+        Through the legacy check, Course Limited Staff can also change Live settings, as before AuthZ.
+        """
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_LIMITED_STAFF.external_key, self.course.id)
+
+        response = self._post()
+
+        assert response.status_code != 403
+
+    @ddt.data(COURSE_BETA_TESTER.external_key, COURSE_DATA_RESEARCHER.external_key)
+    def test_other_legacy_compat_roles_follow_legacy_check(self, role):
+        """
+        Beta Tester and Data Researcher also fall back to the legacy check, which never
+        gave them access to Live, so they are still denied.
+        """
+        self.add_user_to_role_in_course(self.authorized_user, role, self.course.id)
+
+        response = self._get('course_live')
 
         assert response.status_code == 403
 
