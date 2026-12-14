@@ -1,5 +1,5 @@
 """
-Unit tests for contentstore.views.library
+Unit tests for legacy library helpers in contentstore.utils
 
 More important high-level tests are in contentstore/tests/test_libraries.py
 """
@@ -9,12 +9,8 @@ from unittest import mock
 from unittest.mock import patch
 
 import ddt
-from django.conf import settings
 from django.test.utils import override_settings
 from django.urls import reverse
-from opaque_keys.edx.locator import CourseKey, LibraryLocator
-from organizations.api import get_organization_by_short_name
-from organizations.exceptions import InvalidOrganizationException
 
 from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient, CourseTestCase, parse_json
 from cms.djangoapps.course_creators.models import CourseCreator
@@ -23,18 +19,8 @@ from common.djangoapps.student import auth
 from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole
 from xmodule.modulestore.tests.factories import LibraryFactory  # pylint: disable=wrong-import-order
 
-from ..component import get_component_templates
+from ...utils import _user_can_create_library_for_org as user_can_create_library
 from ..course import get_allowed_organizations_for_libraries
-from ..library import user_can_create_library
-
-LIBRARY_REST_URL = '/library/'  # URL for GET/POST requests involving libraries
-
-
-def make_url_for_lib(key):
-    """ Get the RESTful/studio URL for testing the given library """
-    if isinstance(key, LibraryLocator):
-        key = str(key)
-    return LIBRARY_REST_URL + key
 
 
 @ddt.ddt
@@ -50,11 +36,8 @@ class UnitTestLibraries(CourseTestCase):
         self.client = AjaxEnabledTestClient()
         self.client.login(username=self.user.username, password=self.user_password)
 
-    ######################################################
-    # Tests for /library/ - list and create libraries:
-
     # When libraries are disabled, nobody can create libraries
-    @mock.patch("cms.djangoapps.contentstore.toggles.libraries_v1_enabled", False)
+    @mock.patch("cms.djangoapps.contentstore.utils.libraries_v1_enabled", mock.Mock(return_value=False))
     def test_library_creator_status_libraries_not_enabled(self):
         _, nostaff_user = self.create_non_staff_authed_user_client()
         self.assertEqual(user_can_create_library(nostaff_user, None), False)  # noqa: PT009
@@ -77,12 +60,6 @@ class UnitTestLibraries(CourseTestCase):
     def test_library_creator_status_with_is_staff_user(self):
         print(self.user.is_staff)
         self.assertEqual(user_can_create_library(self.user, 'aNyOrg'), True)  # noqa: PT009
-
-    # Global staff can create libraries for any org, but an org has to be supplied.
-    @mock.patch("cms.djangoapps.contentstore.toggles.libraries_v1_enabled", True)
-    def test_library_creator_status_with_is_staff_user_no_org(self):
-        print(self.user.is_staff)
-        self.assertEqual(user_can_create_library(self.user, None), False)  # noqa: PT009
 
     # When creator groups are enabled, global staff can create libraries in any org
     @mock.patch("cms.djangoapps.contentstore.toggles.libraries_v1_enabled", True)
@@ -145,283 +122,8 @@ class UnitTestLibraries(CourseTestCase):
         """
         Ensure that `DISABLE_COURSE_CREATION` feature works with libraries as well.
         """
-        nostaff_client, nostaff_user = self.create_non_staff_authed_user_client()
+        _, nostaff_user = self.create_non_staff_authed_user_client()
         self.assertFalse(user_can_create_library(nostaff_user, 'SomEOrg'))  # noqa: PT009
-
-        # To be explicit, this user can GET, but not POST
-        get_response = nostaff_client.get_json(LIBRARY_REST_URL)
-        post_response = nostaff_client.ajax_post(LIBRARY_REST_URL, {
-            'org': 'org', 'library': 'lib', 'display_name': "New Library",
-        })
-        self.assertEqual(get_response.status_code, 200)  # noqa: PT009
-        self.assertEqual(post_response.status_code, 403)  # noqa: PT009
-
-    @override_settings(ENABLE_CONTENT_LIBRARIES=False)
-    def test_with_libraries_disabled(self):
-        """
-        The library URLs should return 404 if libraries are disabled.
-        """
-        response = self.client.get_json(LIBRARY_REST_URL)
-        self.assertEqual(response.status_code, 404)  # noqa: PT009
-
-    def test_list_libraries(self):
-        """
-        Test that we can GET /library/ to list all libraries visible to the current user.
-        """
-        # Create some more libraries
-        libraries = [LibraryFactory.create() for _ in range(3)]
-        lib_dict = {lib.location.library_key: lib for lib in libraries}
-
-        response = self.client.get_json(LIBRARY_REST_URL)
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-        lib_list = parse_json(response)
-        self.assertEqual(len(lib_list), len(libraries))  # noqa: PT009
-        for entry in lib_list:
-            self.assertIn("library_key", entry)  # noqa: PT009
-            self.assertIn("display_name", entry)  # noqa: PT009
-            key = CourseKey.from_string(entry["library_key"])
-            self.assertIn(key, lib_dict)  # noqa: PT009
-            self.assertEqual(entry["display_name"], lib_dict[key].display_name)  # noqa: PT009
-            del lib_dict[key]  # To ensure no duplicates are matched
-
-    @ddt.data("delete", "put")
-    def test_bad_http_verb(self, verb):
-        """
-        We should get an error if we do weird requests to /library/
-        """
-        response = getattr(self.client, verb)(LIBRARY_REST_URL)
-        self.assertEqual(response.status_code, 405)  # noqa: PT009
-
-    def test_create_library(self):
-        """ Create a library. """
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': 'org',
-            'library': 'lib',
-            'display_name': "New Library",
-        })
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-        # That's all we check. More detailed tests are in contentstore.tests.test_libraries...
-
-    @override_settings(ENABLE_CREATOR_GROUP=True)
-    def test_lib_create_permission(self):
-        """
-        Users who are given course creator roles should be able to create libraries.
-        """
-        self.client.logout()
-        ns_user, password = self.create_non_staff_user()
-        self.client.login(username=ns_user.username, password=password)
-        grant_course_creator_status(self.user, ns_user)
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': 'org', 'library': 'lib', 'display_name': "New Library",
-        })
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-
-    @override_settings(ENABLE_CREATOR_GROUP=False)
-    def test_lib_create_permission_no_course_creator_role_and_no_course_creator_group(self):
-        """
-        Users who are not given course creator roles should still be able to create libraries
-        if ENABLE_CREATOR_GROUP is not enabled.
-        """
-        self.client.logout()
-        ns_user, password = self.create_non_staff_user()
-        self.client.login(username=ns_user.username, password=password)
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': 'org', 'library': 'lib', 'display_name': "New Library",
-        })
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-
-    @override_settings(ENABLE_CREATOR_GROUP=True)
-    def test_lib_create_permission_no_course_creator_role_and_no_course_creator_group_and_no_course_staff_role(self):
-        """
-        Users who are not given course creator roles or course staff role should not be able to create libraries
-        if ENABLE_CREATOR_GROUP is enabled.
-        """
-        self.client.logout()
-        ns_user, password = self.create_non_staff_user()
-        self.client.login(username=ns_user.username, password=password)
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': 'org', 'library': 'lib', 'display_name': "New Library",
-        })
-        self.assertEqual(response.status_code, 403)  # noqa: PT009
-
-    @override_settings(ENABLE_CREATOR_GROUP=True)
-    def test_lib_create_permission_course_staff_role(self):
-        """
-        Users who are staff on any existing course should able to create libraries
-        if ENABLE_CREATOR_GROUP is enabled.
-        """
-        self.client.logout()
-        ns_user, password = self.create_non_staff_user()
-        self.client.login(username=ns_user.username, password=password)
-
-        auth.add_users(self.user, CourseStaffRole(self.course.id), ns_user)
-        self.assertTrue(auth.user_has_role(ns_user, CourseStaffRole(self.course.id)))  # noqa: PT009
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': self.course.org, 'library': 'lib', 'display_name': "New Library",
-        })
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-
-    @ddt.data(
-        {},
-        {'org': 'org'},
-        {'library': 'lib'},
-        {'org': 'C++', 'library': 'lib', 'display_name': 'Lib with invalid characters in key'},
-        {'org': 'Org', 'library': 'Wh@t?', 'display_name': 'Lib with invalid characters in key'},
-    )
-    def test_create_library_invalid(self, data):
-        """
-        Make sure we are prevented from creating libraries with invalid keys/data
-        """
-        response = self.client.ajax_post(LIBRARY_REST_URL, data)
-        self.assertEqual(response.status_code, 400)  # noqa: PT009
-
-    def test_no_duplicate_libraries(self):
-        """
-        We should not be able to create multiple libraries with the same key
-        """
-        lib = LibraryFactory.create()
-        lib_key = lib.location.library_key
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': lib_key.org,
-            'library': lib_key.library,
-            'display_name': "A Duplicate key, same as 'lib'",
-        })
-        self.assertIn('already a library defined', parse_json(response)['ErrMsg'])  # noqa: PT009
-        self.assertEqual(response.status_code, 400)  # noqa: PT009
-
-    @override_settings(ORGANIZATIONS_AUTOCREATE=True)
-    def test_library_with_unknown_organization_autocreation(self):
-        """
-        Test that when automatic organization creation is enabled,
-        creating a content library with an unknown organization auto-creates
-        said organization.
-        """
-        with self.assertRaises(InvalidOrganizationException):  # noqa: PT027
-            get_organization_by_short_name("org_xyz")
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': "org_xyz",
-            'library': "org_test_lib",
-            'display_name': "This library's organization doesn't exist... yet.",
-        })
-        assert response.status_code == 200
-        assert get_organization_by_short_name("org_xyz")
-
-    @override_settings(ORGANIZATIONS_AUTOCREATE=False)
-    def test_library_with_unknown_organization_validation_error(self):
-        """
-        Test that when automatic organization creation is disabled,
-        creating a content library with an unknown organization raises an error.
-        """
-        with self.assertRaises(InvalidOrganizationException):  # noqa: PT027
-            get_organization_by_short_name("org_xyz")
-        response = self.client.ajax_post(LIBRARY_REST_URL, {
-            'org': "org_xyz",
-            'library': "org_test_lib",
-            'display_name': "This library's organization doesn't exist!",
-        })
-        assert response.status_code == 400
-        assert "'org_xyz' is not a valid organization identifier" in parse_json(response)['ErrMsg']
-        with self.assertRaises(InvalidOrganizationException):  # noqa: PT027
-            get_organization_by_short_name("org_xyz")
-
-    ######################################################
-    # Tests for /library/:lib_key/ - get a specific library as JSON or HTML editing view
-
-    def test_get_lib_info(self):
-        """
-        Test that we can get data about a library (in JSON format) using /library/:key/
-        """
-        # Create a library
-        lib_key = LibraryFactory.create().location.library_key
-        # Re-load the library from the modulestore, explicitly including version information:
-        lib = self.store.get_library(lib_key, remove_version=False, remove_branch=False)
-        version = lib.location.library_key.version_guid
-        self.assertNotEqual(version, None)  # noqa: PT009
-
-        response = self.client.get_json(make_url_for_lib(lib_key))
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-        info = parse_json(response)
-        self.assertEqual(info['display_name'], lib.display_name)  # noqa: PT009
-        self.assertEqual(info['library_id'], str(lib_key))  # noqa: PT009
-        self.assertEqual(info['previous_version'], None)  # noqa: PT009
-        self.assertNotEqual(info['version'], None)  # noqa: PT009
-        self.assertNotEqual(info['version'], '')  # noqa: PT009
-        self.assertEqual(info['version'], str(version))  # noqa: PT009
-
-    def test_get_lib_edit_html(self):
-        """
-        Test that we can get the studio view for editing a library using /library/:key/
-        """
-        lib = LibraryFactory.create()
-
-        response = self.client.get(make_url_for_lib(lib.location.library_key))
-        self.assertEqual(response.status_code, 200)  # noqa: PT009
-        self.assertContains(response, "<html")
-        self.assertContains(response, lib.display_name)
-
-    @ddt.data('library-v1:Nonexistent+library', 'course-v1:Org+Course', 'course-v1:Org+Course+Run', 'invalid')
-    def test_invalid_keys(self, key_str):
-        """
-        Check that various Nonexistent/invalid keys give 404 errors
-        """
-        response = self.client.get_json(make_url_for_lib(key_str))
-        self.assertEqual(response.status_code, 404)  # noqa: PT009
-
-    def test_bad_http_verb_with_lib_key(self):
-        """
-        We should get an error if we do weird requests to /library/
-        """
-        lib = LibraryFactory.create()
-        for verb in ("post", "delete", "put"):
-            response = getattr(self.client, verb)(make_url_for_lib(lib.location.library_key))
-            self.assertEqual(response.status_code, 405)  # noqa: PT009
-
-    def test_no_access(self):
-        user, password = self.create_non_staff_user()
-        self.client.login(username=user, password=password)
-
-        lib = LibraryFactory.create()
-        response = self.client.get(make_url_for_lib(lib.location.library_key))
-        self.assertEqual(response.status_code, 403)  # noqa: PT009
-
-    def test_get_component_templates(self):
-        """
-        Verify that templates for adding discussion and advanced components to
-        content libraries are not provided.
-        """
-        lib = LibraryFactory.create()
-        lib.advanced_modules = ['lti']
-        lib.save()
-        templates = [template['type'] for template in get_component_templates(lib, library=True)]
-        self.assertIn('problem', templates)  # noqa: PT009
-        self.assertNotIn('discussion', templates)  # noqa: PT009
-        self.assertNotIn('advanced', templates)  # noqa: PT009
-        self.assertNotIn('openassessment', templates)  # noqa: PT009
-        self.assertNotIn('library', templates)  # noqa: PT009
-        self.assertNotIn('library_v2', templates)  # noqa: PT009
-        self.assertNotIn('itembank', templates)  # noqa: PT009
-
-    def test_advanced_problem_types(self):
-        """
-        Verify that advanced problem types are not provided in problem component for libraries.
-        """
-        lib = LibraryFactory.create()
-        lib.save()
-
-        problem_type_templates = next(
-            (
-                component['templates']
-                for component in get_component_templates(lib, library=True)
-                if component['type'] == 'problem'
-            ),
-            []
-        )
-        # Each problem template has a category which shows whether problem is a 'problem'
-        # or which of the advanced problem type (e.g drag-and-drop-v2).
-        problem_type_categories = [problem_template['category'] for problem_template in problem_type_templates]
-
-        for advance_problem_type in settings.ADVANCED_PROBLEM_TYPES:
-            self.assertNotIn(advance_problem_type['component'], problem_type_categories)  # noqa: PT009
 
     def test_component_limits(self):
         """

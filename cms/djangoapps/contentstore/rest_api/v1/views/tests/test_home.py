@@ -163,7 +163,6 @@ class HomePageLibrariesViewTest(LibraryTestCase):
                 {
                     'display_name': 'Test Library',
                     'library_key': 'library-v1:org+lib',
-                    'url': '/library/library-v1:org+lib',
                     'org': 'org',
                     'number': 'lib',
                     'can_edit': True,
@@ -174,7 +173,6 @@ class HomePageLibrariesViewTest(LibraryTestCase):
                 {
                     'display_name': 'Test Library',
                     'library_key': 'library-v1:org+lib1',
-                    'url': '/library/library-v1:org+lib1',
                     'org': 'org',
                     'number': 'lib1',
                     'can_edit': True,
@@ -189,7 +187,6 @@ class HomePageLibrariesViewTest(LibraryTestCase):
                 {
                     'display_name': 'Test Library',
                     'library_key': 'library-v1:org+lib2',
-                    'url': '/library/library-v1:org+lib2',
                     'org': 'org',
                     'number': 'lib2',
                     'can_edit': True,
@@ -209,7 +206,6 @@ class HomePageLibrariesViewTest(LibraryTestCase):
                 {
                     'display_name': 'Test Library',
                     'library_key': 'library-v1:org+lib1',
-                    'url': '/library/library-v1:org+lib1',
                     'org': 'org',
                     'number': 'lib1',
                     'can_edit': True,
@@ -233,7 +229,6 @@ class HomePageLibrariesViewTest(LibraryTestCase):
                 {
                     'display_name': 'Test Library',
                     'library_key': 'library-v1:org+lib',
-                    'url': '/library/library-v1:org+lib',
                     'org': 'org',
                     'number': 'lib',
                     'can_edit': True,
@@ -242,7 +237,6 @@ class HomePageLibrariesViewTest(LibraryTestCase):
                 {
                     'display_name': 'Test Library',
                     'library_key': 'library-v1:org+lib2',
-                    'url': '/library/library-v1:org+lib2',
                     'org': 'org',
                     'number': 'lib2',
                     'can_edit': True,

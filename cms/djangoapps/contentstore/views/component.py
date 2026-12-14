@@ -196,9 +196,9 @@ def container_embed_handler(request, usage_key_string):  # pylint: disable=too-m
         return render_to_response('container_chromeless.html', container_handler_context)
 
 
-def get_component_templates(courselike, library=False):  # pylint: disable=too-many-statements
+def get_component_templates(courselike):  # pylint: disable=too-many-statements
     """
-    Returns the applicable component templates that can be used by the specified course or library.
+    Returns the applicable component templates that can be used by the specified course.
     """
 
     from ..helpers import xblock_type_display_name
@@ -281,18 +281,6 @@ def get_component_templates(courselike, library=False):  # pylint: disable=too-m
     # by the components in the order listed in COMPONENT_TYPES.
     component_types = COMPONENT_TYPES[:]
 
-    # Libraries do not support discussions, drag-and-drop, openassessment, and library_v2/itembank
-    component_not_supported_by_library = [
-        'discussion',
-        'openassessment',
-        'drag-and-drop-v2',
-        'library_v2',
-        'itembank',
-    ]
-    if library:
-        component_types = [component for component in component_types
-                           if component not in set(component_not_supported_by_library)]
-
     component_types = _filter_disabled_blocks(component_types)
 
     # Filter out discussion component from component_types if non-legacy discussion provider is configured for course
@@ -360,7 +348,7 @@ def get_component_templates(courselike, library=False):  # pylint: disable=too-m
 
         # Add any advanced problem types. Note that these are different xblocks being stored as Advanced Problems,
         # currently not supported in libraries .
-        if category == 'problem' and not library:
+        if category == 'problem':
             disabled_block_names = [block.name for block in disabled_xblocks()]
             advanced_problem_types = [advanced_problem_type for advanced_problem_type in ADVANCED_PROBLEM_TYPES
                                       if advanced_problem_type['component'] not in disabled_block_names]
@@ -398,10 +386,6 @@ def get_component_templates(courselike, library=False):  # pylint: disable=too-m
             "support_legend": create_support_legend_dict(),
             "beta": category in BETA_COMPONENT_TYPES,
         })
-
-    # Libraries do not support advanced components at this time.
-    if library:
-        return component_templates
 
     # Check if there are any advanced modules specified in the course policy.
     # These modules should be specified as a list of strings, where the strings
