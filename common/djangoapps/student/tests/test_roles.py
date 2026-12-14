@@ -684,6 +684,24 @@ class BulkRoleCachePrefetchTestCase(TestCase):
         assert {r.role for r in legacy_roles} == {'staff'}
         assert authz_roles == {authz_role}
 
+    def test_role_cache_falls_back_for_user_outside_prefetch(self):
+        """
+        A user who was not in the last prefetch must have their roles loaded from the
+        database, not get an empty mapping from the cached defaultdict.
+        """
+        prefetched_user = UserFactory()
+        other_user = UserFactory()
+        CourseAccessRole.objects.create(
+            user=other_user, org=self.course_key.org, course_id=self.course_key, role='staff',
+        )
+
+        with patch(
+            'common.djangoapps.student.roles.get_authz_compat_course_access_roles_for_user',
+            return_value=set(),
+        ):
+            BulkRoleCache.prefetch([prefetched_user])
+            assert RoleCache(other_user).has_role('staff', self.course_key, self.course_key.org)
+
 
 class CourseAccessRoleHistoryTest(TestCase):
     """
