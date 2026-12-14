@@ -293,6 +293,7 @@ class _Pickler:
         self._pickler.dispatch_table = _DISPATCH
 
     def dumps(self, obj):
+        """Pickle one object on its own: no memo is shared with the previous call."""
         self._buffer.seek(0)
         self._buffer.truncate()
         self._pickler.clear_memo()
@@ -305,6 +306,7 @@ _local = threading.local()
 
 
 def _compress(raw, codec):
+    """Compress ``raw`` with ``codec`` and prefix the codec's tag byte."""
     if codec == "zstd":
         if zstandard is None:
             raise ValueError("the zstd codec needs the zstandard package")
@@ -318,6 +320,7 @@ def _compress(raw, codec):
 
 
 def _decompress(data):
+    """Undo _compress(), picking the codec from the value's first byte."""
     tag, body = data[0], memoryview(data)[1:]
     if tag == _TAG_ZSTD:
         if zstandard is None:
@@ -345,6 +348,8 @@ def _key_bytes(key):
 
 def _encoded_key(key):
     """A key's bytes in ``keys``, or None if it isn't a BlockKey of two strings that the format can hold."""
+    # Exact types, not isinstance(): only these classes round-trip through the format.
+    # pylint: disable-next=unidiomatic-typecheck
     if type(key) is not BlockKey or type(key.type) is not str or type(key.id) is not str or "\0" in key.type:
         return None
     try:
@@ -353,7 +358,7 @@ def _encoded_key(key):
         return None
 
 
-def dumps(structure, codec=None):
+def dumps(structure, codec=None):  # pylint: disable=too-many-statements
     """
     Encode a split structure (``{"blocks": {BlockKey: BlockData}, ...}``) as a cache value.
 
@@ -388,6 +393,7 @@ def dumps(structure, codec=None):
 
     def row_of(child):
         """The row of a child: its block's, or a row of its own if the structure has no such block."""
+        # pylint: disable-next=unidiomatic-typecheck
         if type(child) is not BlockKey or type(child.type) is not str or type(child.id) is not str:
             return None
         row = position.get(child)
@@ -403,12 +409,14 @@ def dumps(structure, codec=None):
 
     for i, key in enumerate(keys):
         block = blocks[key]
+        # pylint: disable-next=unidiomatic-typecheck
         if type(block) is not BlockData:
             raise FlatStructureUnsupported(f"block {key!r} isn't a BlockData")
         if block.block_type != key.type:
             types_in_keys = False
         children = block.fields.get("children")
         kids = None
+        # pylint: disable-next=unidiomatic-typecheck
         if type(children) is list and children:
             kids = [row_of(child) for child in children]
             if None in kids:
@@ -524,6 +532,7 @@ class _Reader:
         The position of the block with a (block_type, block_id) key, or -1. With ``or_missing``,
         the key of a missing child gives its row too.
         """
+        # pylint: disable-next=unidiomatic-typecheck
         if not isinstance(key, tuple) or len(key) != 2 or type(key[0]) is not str or type(key[1]) is not str:
             return -1
         try:
@@ -639,6 +648,7 @@ class FlatBlocks(MutableMapping):
         return key
 
     def _block(self, i):
+        """The BlockData in row ``i``, built on first use and kept."""
         key = self._key(i)
         block = self._built.get(key)
         if block is None:
@@ -647,6 +657,7 @@ class FlatBlocks(MutableMapping):
         return block
 
     def _iter_items(self):
+        """(BlockKey, BlockData) pairs in the structure's order, building each block as it goes."""
         if self._dict is not None:
             yield from self._dict.items()
             return

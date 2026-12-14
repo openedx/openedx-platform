@@ -156,10 +156,11 @@ class TestFlatStructureFormat(TestCase):
         assert "vertical" not in blocks
         assert blocks.get(BlockKey("vertical", "missing")) is None
         with pytest.raises(KeyError):
-            blocks[BlockKey("vertical", "missing")]  # pylint: disable=pointless-statement
+            blocks[BlockKey("vertical", "missing")]  # pylint: disable=expression-not-assigned
         with pytest.raises(TypeError):
             assert [] not in blocks  # unhashable, as with a dict
         assert set(blocks.keys()) == set(self.blocks.keys())
+        # pylint: disable-next=unidiomatic-typecheck
         assert all(type(key) is BlockKey for key in blocks)
 
     def test_a_block_is_built_once_and_keeps_changes(self):
@@ -195,6 +196,7 @@ class TestFlatStructureFormat(TestCase):
         read = loaded["blocks"][read_key]
         read.fields["display_name"] = "changed before the copy"
         copied = copy.deepcopy(loaded)
+        # pylint: disable-next=unidiomatic-typecheck
         assert type(copied["blocks"]) is dict
         assert list(copied["blocks"]) == list(self.blocks)
         assert copied["blocks"][read_key] is not read
@@ -209,6 +211,7 @@ class TestFlatStructureFormat(TestCase):
     def test_pickle_and_copy_give_plain_dicts(self):
         blocks = round_trip(self.structure)["blocks"]
         for result in (pickle.loads(pickle.dumps(blocks, 4)), copy.copy(blocks), blocks.copy()):
+            # pylint: disable-next=unidiomatic-typecheck
             assert type(result) is dict
             assert result == self.blocks
 
@@ -440,6 +443,7 @@ class TestFlatStructureCache(CacheIsolationMixin, split_tests.SplitModuleTest):
         with check_mongo_calls(0):
             cached = self.get_structure()
         assert isinstance(cached["blocks"], FlatBlocks)
+        # pylint: disable-next=unidiomatic-typecheck
         assert type(from_mongo["blocks"]) is dict
         assert cached == from_mongo
         assert flat_structure.is_flat_value(self.cache.get(f"{flat_structure.CACHE_KEY_PREFIX}{self.version}"))
@@ -456,6 +460,7 @@ class TestFlatStructureCache(CacheIsolationMixin, split_tests.SplitModuleTest):
             from_mongo = self.get_structure()
         with check_mongo_calls(0):
             cached = self.get_structure()
+        # pylint: disable-next=unidiomatic-typecheck
         assert type(cached["blocks"]) is dict
         assert cached == from_mongo
 
@@ -471,6 +476,7 @@ class TestFlatStructureCache(CacheIsolationMixin, split_tests.SplitModuleTest):
         with check_mongo_calls(0):
             assert isinstance(self.get_structure()["blocks"], FlatBlocks)
         with flag_off, check_mongo_calls(0):
+            # pylint: disable-next=unidiomatic-typecheck
             assert type(self.get_structure()["blocks"]) is dict
 
     def test_set_without_a_structure(self):
@@ -622,17 +628,21 @@ class FlatStructureCacheMixin(CacheIsolationMixin):
         self.addCleanup(flag.disable)
 
 
+# pylint: disable-next=test-inherits-tests
 class FlatCacheSplitModuleCourseTests(FlatStructureCacheMixin, split_tests.SplitModuleCourseTests):
     """The split course tests, reading structures from the flat cache."""
 
 
+# pylint: disable-next=test-inherits-tests
 class FlatCacheSplitModuleItemTests(FlatStructureCacheMixin, split_tests.SplitModuleItemTests):
     """The split item read tests, reading structures from the flat cache."""
 
 
+# pylint: disable-next=test-inherits-tests
 class FlatCacheTestItemCrud(FlatStructureCacheMixin, split_tests.TestItemCrud):
     """The split item create, update and delete tests, reading structures from the flat cache."""
 
 
+# pylint: disable-next=test-inherits-tests
 class FlatCacheTestPublish(FlatStructureCacheMixin, split_tests.TestPublish):
     """The split publish tests, reading structures from the flat cache."""
