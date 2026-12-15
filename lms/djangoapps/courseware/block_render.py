@@ -1180,11 +1180,13 @@ def enclosing_sequence_for_gating_checks(block):
     return None
 
 
-def _check_sequence_exam_access(request, location):
+def _check_sequence_exam_access(request, location, leeway=0):
     """
     Checks the client request for an exam access token for a sequence.
     Exam access is always granted at the sequence block. This method of gating is
     only used by the edx-exams system and NOT edx-proctoring.
+
+    A token that expired at most `leeway` seconds ago is still accepted.
     """
     if request.user.is_staff or is_masquerading_as_specific_student(request.user, location.course_key):
         return True
@@ -1192,9 +1194,9 @@ def _check_sequence_exam_access(request, location):
     exam_access_token = request.GET.get('exam_access')
     if exam_access_token:
         try:
-            # unpack will validate both expiration and the requesting user matches the
-            # token user
-            exam_access_unpacked = unpack_jwt(exam_access_token, request.user.id)
+            # unpack will validate both expiration (with the leeway) and the requesting user
+            # matches the token user
+            exam_access_unpacked = unpack_jwt(exam_access_token, request.user.id, leeway=leeway)
         except:  # pylint: disable=bare-except
             log.exception(f"Failed to validate exam access token. user_id={request.user.id} location={location}")
             return False
@@ -1204,13 +1206,16 @@ def _check_sequence_exam_access(request, location):
     return False
 
 
-def get_sequence_gating_response(request, block, course):
+def get_sequence_gating_response(request, block, course, exam_access_leeway=0):
     """
     Return the response to send instead of `block` when its sequence is gated for this
     learner, or None when the block may be rendered.
 
     render_xblock sends this response. render_xblock_children refuses the whole batch
     instead, so the incremental assessment load can't be used to read gated content.
+
+    `exam_access_leeway` is how many seconds after it expires an edx-exams access token is
+    still accepted.
     """
     # Some content gating happens only at the Sequence level (e.g. "has this
     # timed exam started?").
@@ -1236,7 +1241,7 @@ def get_sequence_gating_response(request, block, course):
     if course.proctoring_provider == 'lti_external':
         seq_block = ancestor_sequence_block if ancestor_sequence_block else block
         if getattr(seq_block, 'is_time_limited', None):
-            if not _check_sequence_exam_access(request, seq_block.location):
+            if not _check_sequence_exam_access(request, seq_block.location, leeway=exam_access_leeway):
                 return HttpResponseForbidden("Access to exam content is restricted")
 
     return None
@@ -1376,6 +1381,11 @@ def _load_unbound_child_descriptors(child_usage_keys, parent=None):
     return descriptors, missing
 
 
+# edx-exams access tokens last a minute and the page forwards the one it was rendered with, so
+# the batches accept it for a few minutes after it expires, so they can finish.
+XBLOCK_CHILDREN_EXAM_ACCESS_LEEWAY = 5 * 60
+
+
 def render_xblock_children(request, parent_usage_key, child_usage_keys, course=None):
     """
     Render a bounded batch of a unit's children and return their HTML and resources.
@@ -1440,7 +1450,7 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
         )
         if not isinstance(parent, VerticalBlock):
             raise ValueError('The parent must be a unit (vertical).')
-        if get_sequence_gating_response(request, parent, course) is not None:
+        if get_sequence_gating_response(request, parent, course, XBLOCK_CHILDREN_EXAM_ACCESS_LEEWAY) is not None:
             raise PermissionDenied('The sequence this unit belongs to is gated for this learner.')
 
         requested = []

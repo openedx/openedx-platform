@@ -159,7 +159,7 @@ class VerticalBlock(
             if 'bookmarked' not in child_context:
                 bookmarks_service = self.runtime.service(self, 'bookmarks')
                 child_context['bookmarked'] = bookmarks_service.is_bookmarked(
-                    usage_key=self.location),  # pylint: disable=no-member, trailing-comma-tuple
+                    usage_key=self.location)  # pylint: disable=no-member
             if 'username' not in child_context:
                 user_service = self.runtime.service(self, 'user')
                 child_context['username'] = user_service.get_current_user().opt_attrs.get(

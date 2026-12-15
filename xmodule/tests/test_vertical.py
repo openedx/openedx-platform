@@ -316,7 +316,7 @@ class VerticalBlockTestCase(BaseVerticalBlockTest):
         Tests the children get the unit's bookmark state and the username, and know they
         are rendered inside a unit.
         """
-        self.course.runtime._services['bookmarks'] = Mock()
+        self.course.runtime._services['bookmarks'] = Mock(return_value=Mock(is_bookmarked=Mock(return_value=False)))
         self.course.runtime._services['user'] = StubUserService(user=Mock(username=self.username))
 
         child_context = self.vertical.get_child_context({'show_title': False}, STUDENT_VIEW)
@@ -324,7 +324,8 @@ class VerticalBlockTestCase(BaseVerticalBlockTest):
         assert child_context['show_title'] is False
         assert child_context['child_of_vertical'] is True
         assert child_context['username'] == self.username
-        assert 'bookmarked' in child_context
+        # The bookmark state itself, not a one-item tuple such as (False,), which is always truthy.
+        assert child_context['bookmarked'] is False
 
     @ddt.data(True, False)
     def test_block_has_access_error(self, has_access_error):

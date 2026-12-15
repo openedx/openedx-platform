@@ -43,6 +43,7 @@ from lms.djangoapps.verify_student.services import IDVerificationService
 from openedx.core.djangoapps.agreements.api import create_integrity_signature
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangolib.testing.utils import skip_unless_lms
+from openedx.core.lib.jwt import create_jwt
 from openedx.core.lib.url_utils import quote_slashes
 from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBAR_HTML
 from xmodule.data import CertificatesDisplayBehaviors
@@ -862,16 +863,18 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
         assert response.status_code == 403
 
     @ddt.data(
-        ('valid-token-for-this-exam', 200),
-        ('valid-token-for-another-sequence', 403),
-        ('invalid-token', 403),
-        (None, 403),
+        ('valid', 200),
+        ('expired a minute ago', 200),
+        ('expired ten minutes ago', 403),
+        ('for another sequence', 403),
+        ('missing', 403),
     )
     @ddt.unpack
     @override_settings(PROCTORING_BACKENDS={'DEFAULT': 'null', 'null': {}, 'lti_external': {}})
     @override_settings(ENABLE_PROCTORED_EXAMS=True)
-    @mock.patch('lms.djangoapps.courseware.block_render.unpack_jwt')
-    def test_lti_exam_children_need_the_exam_access_token(self, token, expected_status, mock_unpack_jwt):
+    def test_lti_exam_children_need_a_recent_exam_access_token(self, case, expected_status):
+        # edx-exams' token lasts a minute, and the page forwards the one it was rendered with,
+        # so the batches accept it for a few minutes after it expires, and no longer.
         with self.store.default_store(ModuleStoreEnum.Type.split):
             course = CourseFactory.create(proctoring_provider='lti_external')
             chapter = BlockFactory.create(parent=course, category='chapter')
@@ -881,20 +884,20 @@ class XBlockChildrenApiTestViews(BaseCoursewareTests):
             child = BlockFactory.create(parent=unit, category='html', data='<p>exam question</p>')
         CourseOverview.load_from_module_store(course.id)
         CourseEnrollment.enroll(self.user, course.id)
-
-        def unpack_jwt(token, user_id):  # pylint: disable=unused-argument
-            if token == 'valid-token-for-this-exam':
-                return {'content_id': str(exam.location)}
-            if token == 'valid-token-for-another-sequence':
-                return {'content_id': str(other_sequence.location)}
-            raise Exception('invalid JWT')  # pylint: disable=broad-exception-raised
-
-        mock_unpack_jwt.side_effect = unpack_jwt
+        now = int(datetime.now().timestamp())
+        claims = {'content_id': str(exam.location)}
+        tokens = {
+            'valid': create_jwt(self.user.id, 60, claims),
+            'expired a minute ago': create_jwt(self.user.id, 60, claims, now=now - 120),
+            'expired ten minutes ago': create_jwt(self.user.id, 60, claims, now=now - 660),
+            'for another sequence': create_jwt(self.user.id, 60, {'content_id': str(other_sequence.location)}),
+        }
         params = {'child_usage_keys': str(child.location)}
-        if token:
-            params['exam_access'] = token
+        if case in tokens:
+            params['exam_access'] = tokens[case]
 
         response = self.client.get(f'/api/courseware/xblock_children/{unit.location}', params)
+
         assert response.status_code == expected_status
 
 
