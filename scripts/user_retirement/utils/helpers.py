@@ -1,11 +1,6 @@
 """
 Common helper methods to use in user retirement scripts.
 """
-# NOTE: Make sure that all non-ascii text written to standard output (including
-# print statements and logging) is manually encoded to bytes using a utf-8 or
-# other encoding.  We currently make use of this library within a context that
-# does NOT tolerate unicode text on sys.stdout, namely python 2 on Build
-# Jenkins.  PLAT-2287 tracks this Tech Debt.
 
 
 import io
@@ -41,7 +36,7 @@ def _log(kind, message):
     """
     Convenience method to log text. Prepended "kind" text makes finding log entries easier.
     """
-    print(u'{}: {}'.format(kind, message).encode('utf-8'))  # See note at the top of this file.  # noqa: UP025, UP032
+    print(u'{}: {}'.format(kind, message))  # noqa: UP025, UP032
 
 
 def _fail(kind, code, message):

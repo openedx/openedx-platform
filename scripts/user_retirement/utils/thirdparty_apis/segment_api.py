@@ -166,7 +166,7 @@ class SegmentApi:
             err = u'Error was encountered for params: {} \n\n Response: {}'.format(  # noqa: UP025, UP032
                 params,
                 str(resp_json)
-            ).encode('utf-8')
+            )
             LOG.error(err)
 
             raise Exception(err)  # noqa: B904
