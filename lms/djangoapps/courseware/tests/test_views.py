@@ -2536,7 +2536,7 @@ class TestRenderXBlock(RenderXBlockTestMixin, ModuleStoreTestCase, CompletionWaf
         banner_text = get_expiration_banner_text(self.user, self.course)
         self.assertContains(response, banner_text, html=True)
 
-    @patch('lms.djangoapps.courseware.views.views.is_request_from_mobile_app')
+    @patch('lms.djangoapps.courseware.block_render.is_request_from_mobile_app')
     def test_render_xblock_with_course_duration_limits_in_mobile_browser(self, mock_is_request_from_mobile_app):
         """
         Verify that expired banner message doesn't appear on xblock page in a mobile browser, if learner is enrolled
@@ -2571,7 +2571,7 @@ class TestRenderXBlock(RenderXBlockTestMixin, ModuleStoreTestCase, CompletionWaf
     )
     @ddt.unpack
     @override_settings(ENABLE_PROCTORED_EXAMS=True)
-    @patch('lms.djangoapps.courseware.views.views.unpack_jwt')
+    @patch('lms.djangoapps.courseware.block_render.unpack_jwt')
     def test_render_descendant_of_exam_gated_by_access_token(self, exam_access_token,
                                                              expected_response, _mock_unpack_jwt):  # noqa: PT019
         """

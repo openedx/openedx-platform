@@ -18,9 +18,11 @@ from django.core.cache import cache
 from django.db import transaction
 from django.http import Http404, HttpResponse, HttpResponseForbidden
 from django.middleware.csrf import CsrfViewMiddleware
+from django.shortcuts import redirect
 from django.template.context_processors import csrf
 from django.urls import reverse
 from django.utils.text import slugify
+from django.utils.translation import gettext
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
 from edx_django_utils.cache import DEFAULT_REQUEST_CACHE, RequestCache
@@ -33,9 +35,8 @@ from edx_when.field_data import DateLookupFieldData
 from eventtracking import tracker
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from openedx_filters.learning.filters import VerticalBlockChildRenderStarted
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 from web_fragments.fragment import Fragment
 from xblock.django.request import django_to_webob_request, webob_to_django_response
 from xblock.exceptions import NoSuchHandlerError, NoSuchViewError, NotFoundError, ProcessingError
@@ -80,6 +81,7 @@ from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiv
 from openedx.core.lib.api.view_utils import view_auth_classes
 from openedx.core.lib.cache_utils import CacheService
 from openedx.core.lib.gating.services import GatingService
+from openedx.core.lib.jwt import unpack_jwt
 from openedx.core.lib.license import wrap_with_license
 from openedx.core.lib.mobile_utils import is_request_from_mobile_app
 from openedx.core.lib.url_utils import quote_slashes, unquote_slashes
@@ -94,7 +96,6 @@ from openedx.core.lib.xblock_utils import (
 from openedx.core.lib.xblock_utils import request_token as xblock_request_token
 from openedx.features.content_type_gating.services import ContentTypeGatingService
 from openedx.features.course_duration_limits.access import course_expiration_wrapper
-from openedx.features.course_experience.url_helpers import is_request_from_learning_mfe
 from openedx.features.discounts.utils import offer_banner_wrapper
 from xmodule.contentstore.django import contentstore
 from xmodule.exceptions import NotFoundError as XModuleNotFoundError
@@ -110,6 +111,7 @@ from xmodule.services import (
     XQueueService,
 )
 from xmodule.util.sandboxing import SandboxService
+from xmodule.vertical_block import VerticalBlock
 from xmodule.x_module import STUDENT_VIEW
 
 if TYPE_CHECKING:
@@ -1103,6 +1105,135 @@ def append_data_to_webob_response(response, data):
     return response
 
 
+def get_student_view_context(request, is_learning_mfe):
+    """
+    Return the context render_xblock renders a block with, built from `request`.
+
+    The page that shows the block passes its display settings as query parameters, and
+    they all go into the context. render_xblock_children uses this too, so the children it
+    renders get the same context as those the unit page rendered itself.
+
+    Arguments:
+        is_learning_mfe (bool): whether the block is shown in the Learning MFE. Callers
+            pass it in because only the request for the unit page itself can tell, from
+            its Referer (see is_request_from_learning_mfe).
+    """
+    student_view_context = request.GET.dict()
+    student_view_context['show_bookmark_button'] = request.GET.get('show_bookmark_button', '0') == '1'
+    student_view_context['show_title'] = request.GET.get('show_title', '1') == '1'
+    student_view_context['is_learning_mfe'] = is_learning_mfe
+    # Right now, we only care about this in regards to the Learning MFE because it results
+    # in a bad UX if we display blocks with access errors (repeated upgrade messaging).
+    # If other use cases appear, consider removing the is_learning_mfe check or switching this
+    # to be its own query parameter that can toggle the behavior.
+    student_view_context['hide_access_error_blocks'] = is_learning_mfe and request.GET.get('recheck_access') == '1'
+    student_view_context['is_mobile_app'] = is_request_from_mobile_app(request)
+    return student_view_context
+
+
+def enclosing_sequence_for_gating_checks(block):
+    """
+    Return the first ancestor of this block that is a SequenceDescriptor.
+
+    Returns None if there is no such ancestor. Returns None if you call it on a
+    SequenceDescriptor directly.
+
+    We explicitly test against the three known tag types that map to sequences
+    (even though two of them have been long since deprecated and are never
+    used). We _don't_ test against SequentialDescriptor directly because:
+
+    1. A direct comparison on the type fails because we magically mix it into a
+       SequenceDescriptorWithMixins object.
+    2. An isinstance check doesn't give us the right behavior because Courses
+       and Sections both subclass SequenceDescriptor. >_<
+
+    Also important to note that some content isn't contained in Sequences at
+    all. LabXchange uses learning pathways, but even content inside courses like
+    `static_tab`, `book`, and `about` live outside the sequence hierarchy.
+    """
+    seq_tags = ['sequential']
+
+    # If it's being called on a Sequence itself, then don't bother crawling the
+    # ancestor tree, because all the sequence metadata we need for gating checks
+    # will happen automatically when rendering the render_xblock view anyway,
+    # and we don't want weird, weird edge cases where you have nested Sequences
+    # (which would probably "work" in terms of OLX import).
+    if block.location.block_type in seq_tags:
+        return None
+
+    ancestor = block
+    while ancestor and ancestor.location.block_type not in seq_tags:
+        ancestor = ancestor.get_parent()  # Note: CourseBlock's parent is None
+
+    if ancestor:
+        # get_parent() returns a parent block instance cached on the block which does not
+        # have user data bound to it so we need to get it again with get_block() which will set up everything.
+        return block.runtime.get_block(ancestor.location)
+    return None
+
+
+def _check_sequence_exam_access(request, location):
+    """
+    Checks the client request for an exam access token for a sequence.
+    Exam access is always granted at the sequence block. This method of gating is
+    only used by the edx-exams system and NOT edx-proctoring.
+    """
+    if request.user.is_staff or is_masquerading_as_specific_student(request.user, location.course_key):
+        return True
+
+    exam_access_token = request.GET.get('exam_access')
+    if exam_access_token:
+        try:
+            # unpack will validate both expiration and the requesting user matches the
+            # token user
+            exam_access_unpacked = unpack_jwt(exam_access_token, request.user.id)
+        except:  # pylint: disable=bare-except
+            log.exception(f"Failed to validate exam access token. user_id={request.user.id} location={location}")
+            return False
+
+        return str(location) == exam_access_unpacked.get('content_id')
+
+    return False
+
+
+def get_sequence_gating_response(request, block, course):
+    """
+    Return the response to send instead of `block` when its sequence is gated for this
+    learner, or None when the block may be rendered.
+
+    render_xblock sends this response. render_xblock_children refuses the whole batch
+    instead, so the incremental assessment load can't be used to read gated content.
+    """
+    # Some content gating happens only at the Sequence level (e.g. "has this
+    # timed exam started?").
+    ancestor_sequence_block = enclosing_sequence_for_gating_checks(block)
+    if ancestor_sequence_block:
+        context = {'specific_masquerade': is_masquerading_as_specific_student(request.user, course.id)}
+        # If the SequenceModule feels that gating is necessary, redirect
+        # there so we can have some kind of error message at any rate.
+        if ancestor_sequence_block.descendants_are_gated(context):
+            return redirect(
+                reverse(
+                    'render_xblock',
+                    kwargs={'usage_key_string': str(ancestor_sequence_block.location)}
+                )
+            )
+
+    # For courses using an LTI provider managed by edx-exams:
+    # Access to exam content is determined by edx-exams and passed to the LMS using a
+    # JWT url param. There is no longer a need for exam gating or logic inside the
+    # sequence block or its render call. descendants_are_gated shoule not return true
+    # for these timed exams. Instead, sequences are assumed gated by default and we look for
+    # an access token on the request to allow rendering to continue.
+    if course.proctoring_provider == 'lti_external':
+        seq_block = ancestor_sequence_block if ancestor_sequence_block else block
+        if getattr(seq_block, 'is_time_limited', None):
+            if not _check_sequence_exam_access(request, seq_block.location):
+                return HttpResponseForbidden("Access to exam content is restricted")
+
+    return None
+
+
 # Leaf block types counted by count_renderable_descendants. Only types whose render cost
 # is significant are counted -- a unit with fifty short HTML blocks renders quickly and
 # gains nothing from being split up.
@@ -1233,28 +1364,9 @@ def _load_unbound_child_descriptors(child_usage_keys, parent=None):
     return descriptors, missing
 
 
-def _lazy_child_student_view_context(request):
-    """
-    Build the child render context used by the incremental load endpoint.
-
-    Keep this aligned with render_xblock's student_view_context and
-    VerticalBlock._student_or_public_view's child context so lazily-rendered
-    children behave like children rendered inline by the unit.
-    """
-    context = request.GET.dict()
-    context['show_bookmark_button'] = request.GET.get('show_bookmark_button', '0') == '1'
-    context['show_title'] = request.GET.get('show_title', '1') == '1'
-    context['hide_access_error_blocks'] = (
-        is_request_from_learning_mfe(request) and request.GET.get('recheck_access') == '1'
-    )
-    context['is_mobile_app'] = is_request_from_mobile_app(request)
-    context['child_of_vertical'] = True
-    return context
-
-
 def render_xblock_children(request, parent_usage_key, child_usage_keys, course=None):
     """
-    Render a bounded batch of `parent`'s children and return their HTML.
+    Render a bounded batch of a unit's children and return their HTML and resources.
 
     Backs the XBlockChildren API that the incremental assessment load bootstrap calls
     repeatedly to fill in the placeholders VerticalBlock leaves for children past its
@@ -1263,16 +1375,28 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
     separate cache, or re-resolving masquerade, per child would multiply exactly the
     per-child render cost this feature exists to bound.
 
-    A child that fails to render is reported in `errors` rather than failing the whole
-    batch, so one bad problem doesn't cost the learner the rest of the batch.
+    The bootstrap forwards the unit page's query parameters (such as `recheck_access` and
+    `exam_access`) and whether the page is in the Learning MFE (`is_learning_mfe`). With
+    them, the batch gets the sequence gating render_xblock applies, and each child is
+    rendered by the unit itself (VerticalBlock.render_child_blocks), with the context the
+    unit page gave its own children.
+
+    A child the unit would leave out (missing, not accessible to the learner, or skipped
+    by a filter) comes back with empty HTML. A child that fails to render is reported in
+    `errors` rather than failing the whole batch, so one bad problem doesn't cost the
+    learner the rest of the batch.
 
     Returns:
-        dict with `parent_usage_key`, `results` (list of `{usage_key, html}`) and
-        `errors` (list of `{usage_key, error, message}`).
+        dict with `parent_usage_key`, `results` (list of `{usage_key, html}`), `errors`
+        (list of `{usage_key, error, message}`) and `resources` (list of
+        `[hash, {kind, data, mimetype, placement}]` for the JS and CSS the rendered
+        children need).
 
     Raises:
-        ValueError: the request is malformed or the batch is too large. Callers should
-            map this to a 400.
+        ValueError: the request is malformed, the batch is too large, or the parent is not
+            a unit. Callers should map this to a 400.
+        PermissionDenied: the unit's sequence is gated for this learner, for example a timed
+            exam they haven't started.
     """
     if not child_usage_keys:
         raise ValueError('child_usage_keys is required')
@@ -1284,6 +1408,7 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
     course_key = parent_usage_key.course_key
     staff_access = bool(has_access(request.user, 'staff', course_key))
     _, user = setup_masquerade(request, course_key, staff_access)
+    recheck_access = request.GET.get('recheck_access') == '1'
 
     # One cache for the parent and the whole batch. Binding the parent prepares the shared
     # runtime around this cache, and blocks a child loads itself through that runtime --
@@ -1298,9 +1423,13 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
             str(parent_usage_key),
             course=course,
             field_data_cache_depth=0,
-            will_recheck_access=True,
+            will_recheck_access=recheck_access,
             field_data_cache=field_data_cache,
         )
+        if not isinstance(parent, VerticalBlock):
+            raise ValueError('The parent must be a unit (vertical).')
+        if get_sequence_gating_response(request, parent, course) is not None:
+            raise PermissionDenied('The sequence this unit belongs to is gated for this learner.')
 
         requested = []
         errors = []
@@ -1317,19 +1446,13 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
 
         results = []
         if not requested:
-            return {'parent_usage_key': str(parent_usage_key), 'results': results, 'errors': errors}
+            return {'parent_usage_key': str(parent_usage_key), 'results': results, 'errors': errors, 'resources': []}
 
         # Resolve from the modulestore rather than reusing parent.get_children() instances.
         # The latter may already be bound to the parent's depth-0 cache for this same user.
         # Those instances would then skip rebinding when get_block_for_descriptor() is
         # called with the batch cache, causing a valid StudentModule row to look absent.
-        children_by_key, missing_keys = _load_unbound_child_descriptors(requested, parent=parent)
-        for child_key in missing_keys:
-            errors.append({
-                'usage_key': str(child_key),
-                'error': 'not_found',
-                'message': 'Block could not be loaded.',
-            })
+        children_by_key, _ = _load_unbound_child_descriptors(requested, parent=parent)
 
         renderable_children = [
             children_by_key[child_key] for child_key in requested if child_key in children_by_key
@@ -1339,106 +1462,55 @@ def render_xblock_children(request, parent_usage_key, child_usage_keys, course=N
         # problems inside each library_content/item_bank child, without recursing further.
         field_data_cache.add_block_descendents_batch(renderable_children, depth=1)
 
-        # Bind each fresh descriptor exactly once, after the cache containing the learner's
-        # state has been populated. Besides fixing state hydration, doing this before the
-        # completion/access pass keeps those checks aligned with the eventual render.
-        instances_by_key = {}
+        # The context the unit page gave its own children: the same query parameters, which
+        # the bootstrap forwards, minus this API's own.
+        context = get_student_view_context(request, request.GET.get('is_learning_mfe') == '1')
+        context.pop('child_usage_keys', None)
+        child_context = parent.get_child_context(context, STUDENT_VIEW)
+        fragment = Fragment()
+
         for child_key in requested:
-            child = children_by_key.get(child_key)
-            if child is None:
+            descriptor = children_by_key.get(child_key)
+            if descriptor is None:
+                # A child that can't be loaded: the unit's own render leaves it out too.
+                results.append({'usage_key': str(child_key), 'html': ''})
                 continue
             try:
-                instance = get_block_for_descriptor(
+                # Bind each fresh descriptor exactly once, after the cache containing the
+                # learner's state has been populated.
+                child = get_block_for_descriptor(
                     user,
                     request,
-                    child,
+                    descriptor,
                     field_data_cache,
                     course_key,
                     course=course,
-                    will_recheck_access=True,
+                    will_recheck_access=recheck_access,
                 )
-            except Exception as exc:  # pylint: disable=broad-except
-                log.exception('Incremental load: child %s under %s failed to bind', child_key, parent_usage_key)
-                errors.append({
-                    'usage_key': str(child_key),
-                    'error': 'render_failed',
-                    'message': str(exc),
-                })
-                continue
-            if instance is None:
-                errors.append({
-                    'usage_key': str(child_key),
-                    'error': 'forbidden',
-                    'message': 'Learner does not have access to this block.',
-                })
-                continue
-            log.debug(
-                'Incremental load: bound child %s for parent %s with the batch state cache; '
-                'user_id before=%s after=%s',
-                child_key,
-                parent_usage_key,
-                getattr(child.scope_ids, 'user_id', None),
-                getattr(instance.scope_ids, 'user_id', None),
-            )
-            instances_by_key[child_key] = instance
-
-        # Both computed once for the whole batch, not per child, matching how
-        # VerticalBlock computes them once for its own eager-rendered children.
-        block_has_access_error = getattr(parent, 'block_has_access_error', None)
-        completion_service = parent.runtime.service(parent, 'completion')
-        child_blocks_to_complete_on_view = set()
-        complete_on_view_delay = None
-        if completion_service and completion_service.completion_tracking_enabled():
-            requested_children = [
-                instances_by_key[child_key] for child_key in requested if child_key in instances_by_key
-            ]
-            child_blocks_to_complete_on_view = completion_service.blocks_to_mark_complete_on_view(
-                requested_children
-            )
-            complete_on_view_delay = completion_service.get_complete_on_view_delay_ms()
-
-        for child_key in requested:
-            instance = instances_by_key.get(child_key)
-            if instance is None:
-                continue
-
-            child_context = _lazy_child_student_view_context(request)
-            if (
-                child_context.get('hide_access_error_blocks')
-                and callable(block_has_access_error)
-                and block_has_access_error(instance)
-            ):
-                # Matches VerticalBlock's own eager-render skip (block_has_access_error):
-                # a block gated for this learner must stay hidden whether it renders
-                # inline or gets lazy-loaded later.
-                results.append({'usage_key': str(child_key), 'html': ''})
-                continue
-            if instance in child_blocks_to_complete_on_view:
-                child_context['wrap_xblock_data'] = {
-                    'mark-completed-on-view-after-delay': complete_on_view_delay
-                }
-
-            try:
-                instance, child_context = VerticalBlockChildRenderStarted.run_filter(
-                    block=instance,
-                    context=child_context
+                # One child at a time, so one that fails doesn't cost the learner the rest of
+                # the batch. None is a child the learner can't access, which the unit leaves
+                # out too.
+                contents = [] if child is None else parent.render_child_blocks(
+                    [child], child_context, STUDENT_VIEW, fragment
                 )
-                fragment = instance.render(STUDENT_VIEW, context=child_context)
-                results.append({'usage_key': str(child_key), 'html': fragment.content})
-            except VerticalBlockChildRenderStarted.PreventChildBlockRender as exc:
-                log.info('Incremental load: skipping child %s. Reason: %s', child_key, exc.message)
-                errors.append({
-                    'usage_key': str(child_key),
-                    'error': 'forbidden',
-                    'message': exc.message,
-                })
-            except Exception as exc:  # pylint: disable=broad-except
-                # One problem failing to render must not cost the learner the rest of the batch.
+            except Exception:  # pylint: disable=broad-except
                 log.exception('Incremental load: child %s under %s failed to render', child_key, parent_usage_key)
                 errors.append({
                     'usage_key': str(child_key),
                     'error': 'render_failed',
-                    'message': str(exc),
+                    'message': gettext('This question could not be loaded.'),
                 })
+                continue
+            # No content is a child the unit's own render skips (see render_child_blocks).
+            results.append({'usage_key': str(child_key), 'html': contents[0]['content'] if contents else ''})
 
-    return {'parent_usage_key': str(parent_usage_key), 'results': results, 'errors': errors}
+    hashed_resources = OrderedDict()
+    for resource in fragment.resources:
+        hashed_resources[hash_resource(resource)] = resource._asdict()
+
+    return {
+        'parent_usage_key': str(parent_usage_key),
+        'results': results,
+        'errors': errors,
+        'resources': list(hashed_resources.items()),
+    }

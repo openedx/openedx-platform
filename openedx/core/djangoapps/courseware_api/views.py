@@ -835,18 +835,30 @@ class XBlockChildren(DeveloperErrorViewMixin, APIView):
 
         GET /api/courseware/xblock_children/{usage_key}?child_usage_keys=key1,key2
 
+    **Query Parameters**
+
+        * child_usage_keys: comma-separated usage keys of the unit's children to render.
+        * is_learning_mfe: "1" when the unit page is shown in the Learning MFE.
+        * The unit page's own query parameters (such as recheck_access, exam_access and
+          show_title), which the page forwards so its children are checked and rendered
+          the same way as the ones it rendered itself.
+
     **Response Values**
 
         Body consists of the following fields:
             * parent_usage_key: the usage key passed in
-            * results: list of {usage_key, html} for children that rendered
+            * results: list of {usage_key, html} for children that rendered; the html is
+              empty for a child the unit leaves out
             * errors: list of {usage_key, error, message} for children that didn't
+            * resources: list of [hash, resource] for the JS and CSS the children need
 
     **Returns**
 
         * 200 on success, including partial success (see `errors`).
         * 400 if child_usage_keys is missing, malformed, or larger than
-          settings.XBLOCK_CHILDREN_BATCH_MAX.
+          settings.XBLOCK_CHILDREN_BATCH_MAX, or if the parent is not a unit.
+        * 403 if the unit's sequence is gated for this learner, for example a timed exam
+          they haven't started.
         * 404 if the parent is not available or not visible to this learner.
     """
 

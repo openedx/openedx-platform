@@ -79,24 +79,7 @@ class VerticalBlock(
         Renders the requested view type of the block in the LMS.
         """
         fragment = Fragment()
-        contents = []
-
-        if context:
-            child_context = copy(context)
-        else:
-            child_context = {}
-
-        if view == STUDENT_VIEW:
-            if 'bookmarked' not in child_context:
-                bookmarks_service = self.runtime.service(self, 'bookmarks')
-                child_context['bookmarked'] = bookmarks_service.is_bookmarked(
-                    usage_key=self.location),  # pylint: disable=no-member, trailing-comma-tuple
-            if 'username' not in child_context:
-                user_service = self.runtime.service(self, 'user')
-                child_context['username'] = user_service.get_current_user().opt_attrs.get(
-                    'edx-platform.username'
-                )
-
+        child_context = self.get_child_context(context, view)
         child_blocks = self.get_children()  # pylint: disable=no-member
 
         # Large assessment units render only the first `incremental_load_eager_count`
@@ -111,43 +94,10 @@ class VerticalBlock(
             eager_blocks = child_blocks
             lazy_blocks = []
 
-        child_blocks_to_complete_on_view = set()
-        completion_service = self.runtime.service(self, 'completion')
-        if completion_service and completion_service.completion_tracking_enabled():
-            child_blocks_to_complete_on_view = completion_service.blocks_to_mark_complete_on_view(eager_blocks)
-            complete_on_view_delay = completion_service.get_complete_on_view_delay_ms()
+        contents = self.render_child_blocks(eager_blocks, child_context, view, fragment)
 
-        child_context['child_of_vertical'] = True
         is_child_of_vertical = context.get('child_of_vertical', False)
-
-        # pylint: disable=no-member
-        for child in eager_blocks:
-            child_has_access_error = self.block_has_access_error(child)
-            if context.get('hide_access_error_blocks') and child_has_access_error:
-                continue
-            child_block_context = copy(child_context)
-            if child in list(child_blocks_to_complete_on_view):
-                child_block_context['wrap_xblock_data'] = {
-                    'mark-completed-on-view-after-delay': complete_on_view_delay
-                }
-            try:
-                # .. filter_implemented_name: VerticalBlockChildRenderStarted
-                # .. filter_type: org.openedx.learning.vertical_block_child.render.started.v1
-                child, child_block_context = VerticalBlockChildRenderStarted.run_filter(
-                    block=child, context=child_block_context
-                )
-            except VerticalBlockChildRenderStarted.PreventChildBlockRender as exc:
-                log.info("Skipping %s from vertical block. Reason: %s", child, exc.message)
-                continue
-
-            rendered_child = child.render(view, child_block_context)
-            fragment.add_fragment_resources(rendered_child)
-
-            contents.append({
-                'id': str(child.location),
-                'content': rendered_child.content
-            })
-
+        completion_service = self.runtime.service(self, 'completion')
         completed = self.is_block_complete_for_assignments(completion_service)
         past_due = completed is False and self.due and self.due < datetime.now(ZoneInfo("UTC"))
         cta_service = self.runtime.service(self, 'call_to_action')
@@ -195,6 +145,81 @@ class VerticalBlock(
             fragment.content = exc.message
 
         return fragment
+
+    def get_child_context(self, context, view):
+        """
+        Return the context this unit renders its children with, for render_child_blocks.
+        """
+        if context:
+            child_context = copy(context)
+        else:
+            child_context = {}
+
+        if view == STUDENT_VIEW:
+            if 'bookmarked' not in child_context:
+                bookmarks_service = self.runtime.service(self, 'bookmarks')
+                child_context['bookmarked'] = bookmarks_service.is_bookmarked(
+                    usage_key=self.location),  # pylint: disable=no-member, trailing-comma-tuple
+            if 'username' not in child_context:
+                user_service = self.runtime.service(self, 'user')
+                child_context['username'] = user_service.get_current_user().opt_attrs.get(
+                    'edx-platform.username'
+                )
+
+        child_context['child_of_vertical'] = True
+        return child_context
+
+    def render_child_blocks(self, child_blocks, child_context, view, fragment):
+        """
+        Render `child_blocks` for `view` the way this unit renders its children.
+
+        Adds the JS and CSS of each rendered child to `fragment`. A child is skipped when
+        the context hides blocks with access errors and it has one, or when a
+        VerticalBlockChildRenderStarted filter stops it. `child_context` comes from
+        get_child_context.
+
+        Besides this unit's own render, the incremental assessment load uses this for the
+        children it loads after the page (see render_xblock_children in the LMS), so a
+        child renders the same way either way.
+
+        Returns:
+            list of {'id': <usage key>, 'content': <html>} for the rendered children, in order.
+        """
+        child_blocks_to_complete_on_view = set()
+        completion_service = self.runtime.service(self, 'completion')
+        if completion_service and completion_service.completion_tracking_enabled():
+            child_blocks_to_complete_on_view = completion_service.blocks_to_mark_complete_on_view(child_blocks)
+            complete_on_view_delay = completion_service.get_complete_on_view_delay_ms()
+
+        contents = []
+        # pylint: disable=no-member
+        for child in child_blocks:
+            child_has_access_error = self.block_has_access_error(child)
+            if child_context.get('hide_access_error_blocks') and child_has_access_error:
+                continue
+            child_block_context = copy(child_context)
+            if child in list(child_blocks_to_complete_on_view):
+                child_block_context['wrap_xblock_data'] = {
+                    'mark-completed-on-view-after-delay': complete_on_view_delay
+                }
+            try:
+                # .. filter_implemented_name: VerticalBlockChildRenderStarted
+                # .. filter_type: org.openedx.learning.vertical_block_child.render.started.v1
+                child, child_block_context = VerticalBlockChildRenderStarted.run_filter(
+                    block=child, context=child_block_context
+                )
+            except VerticalBlockChildRenderStarted.PreventChildBlockRender as exc:
+                log.info("Skipping %s from vertical block. Reason: %s", child, exc.message)
+                continue
+
+            rendered_child = child.render(view, child_block_context)
+            fragment.add_fragment_resources(rendered_child)
+
+            contents.append({
+                'id': str(child.location),
+                'content': rendered_child.content
+            })
+        return contents
 
     def block_has_access_error(self, block):
         """

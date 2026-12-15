@@ -86,7 +86,7 @@ from openedx.core.djangolib.markup import HTML
 </div>
 
 % if lazy_children:
-  <%include file='vert_module_lazy_bootstrap.html' args="parent_usage_key=parent_usage_key, lazy_children=lazy_children"/>
+  <%include file='vert_module_lazy_bootstrap.html' args="parent_usage_key=parent_usage_key, lazy_children=lazy_children, is_learning_mfe=xblock_context.get('is_learning_mfe', False)"/>
 % endif
 
 % if reset_button:

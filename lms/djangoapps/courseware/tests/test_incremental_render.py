@@ -2,6 +2,7 @@
 Tests for the incremental assessment load: descendant counting, shell eligibility, the
 batch endpoint's access boundary, and VerticalBlock's eager-window rendering.
 """
+from functools import partial
 from unittest.mock import Mock, patch
 
 from django.test import RequestFactory, TestCase, override_settings
@@ -9,9 +10,9 @@ from opaque_keys.edx.locator import CourseLocator
 
 from lms.djangoapps.courseware.block_render import (
     _allowed_child_usage_keys,
-    _lazy_child_student_view_context,
     _load_unbound_child_descriptors,
     count_renderable_descendants,
+    get_student_view_context,
     should_use_incremental_load,
 )
 from xmodule.modulestore.exceptions import ItemNotFoundError
@@ -193,29 +194,32 @@ class UnboundChildDescriptorTests(TestCase):
         assert missing == [missing_key]
 
 
-class LazyChildStudentViewContextTests(TestCase):
+class StudentViewContextTests(TestCase):
     """
-    Tests for the child render context used by incremental batch rendering.
+    Tests for get_student_view_context, which render_xblock and the batch endpoint share.
     """
 
-    def test_context_matches_unit_child_render_flags(self):
-        request = RequestFactory().get(
-            '/',
-            {
-                'recheck_access': '1',
-                'show_bookmark_button': '0',
-                'show_title': '0',
-                'view': 'student_view',
-            }
-        )
+    def _context(self, params, is_learning_mfe=False):
+        return get_student_view_context(RequestFactory().get('/', params), is_learning_mfe)
 
-        context = _lazy_child_student_view_context(request)
+    def test_query_parameters_reach_the_context(self):
+        context = self._context({'view': 'student_view', 'format': 'Exam', 'show_title': '0'})
 
-        assert context['child_of_vertical'] is True
-        assert context['show_bookmark_button'] is False
-        assert context['show_title'] is False
-        assert context['is_mobile_app'] is False
         assert context['view'] == 'student_view'
+        assert context['format'] == 'Exam'
+        assert context['show_title'] is False
+        assert context['show_bookmark_button'] is False
+        assert context['is_mobile_app'] is False
+
+    def test_access_error_blocks_are_hidden_only_in_the_learning_mfe_when_rechecking_access(self):
+        assert self._context({'recheck_access': '1'}, is_learning_mfe=True)['hide_access_error_blocks'] is True
+        assert self._context({'recheck_access': '1'}, is_learning_mfe=False)['hide_access_error_blocks'] is False
+        assert self._context({}, is_learning_mfe=True)['hide_access_error_blocks'] is False
+
+    def test_learning_mfe_flag_is_recorded_for_the_unit_page(self):
+        assert self._context({}, is_learning_mfe=True)['is_learning_mfe'] is True
+        # A query parameter can't claim it: only the caller decides.
+        assert self._context({'is_learning_mfe': '1'}, is_learning_mfe=False)['is_learning_mfe'] is False
 
 
 class VerticalEagerWindowRenderTests(TestCase):
@@ -273,6 +277,9 @@ class VerticalEagerWindowRenderTests(TestCase):
             }.get(name)
 
         block.runtime.service.side_effect = service
+        # The child rendering _student_or_public_view delegates to, bound to the stand-in.
+        block.get_child_context = partial(VerticalBlock.get_child_context, block)
+        block.render_child_blocks = partial(VerticalBlock.render_child_blocks, block)
 
         context = {'incremental_load_eager_count': eager_count} if eager_count is not None else {}
         with patch('xmodule.vertical_block.add_webpack_js_to_fragment'):
