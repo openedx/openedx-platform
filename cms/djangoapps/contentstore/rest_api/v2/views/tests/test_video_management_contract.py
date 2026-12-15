@@ -10,11 +10,13 @@ import ddt
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ImproperlyConfigured
 from django.test import RequestFactory, TestCase
 from django.urls import get_resolver, resolve, reverse
 from drf_spectacular.generators import SchemaGenerator
 from drf_spectacular.settings import patched_settings
 from opaque_keys.edx.keys import CourseKey
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework.exceptions import NotFound
 
 from cms.djangoapps.contentstore.rest_api.v2.serializers.video_usages import VideoUsageLocationSerializer
@@ -22,7 +24,7 @@ from cms.djangoapps.contentstore.rest_api.v2.views.tests.helpers import SCHEMA_S
 from cms.djangoapps.contentstore.rest_api.v2.views.video_archives import CourseVideoArchiveView
 from cms.djangoapps.contentstore.rest_api.v2.views.video_usages import CourseVideoUsageViewSet
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase, routed_actions
-from cms.djangoapps.contentstore.views.permissions import HasStudioReadAccess
+from cms.djangoapps.contentstore.views.permissions import HasAuthzReadAccess
 from cms.lib.spectacular import SUPERSEDED_PATHS, cms_mark_superseded_paths
 from common.djangoapps.student.roles import (
     CourseInstructorRole,
@@ -114,14 +116,20 @@ class VideoRoutesTest(TestCase):
 
 
 @ddt.ddt
-class HasStudioReadAccessTest(CourseTestCase):
-    """The permission grants exactly the callers with Studio read access to the course in the path."""
+class HasAuthzReadAccessTest(CourseTestCase):
+    """
+    Without course-authoring policy, the permission grants exactly the callers
+    with Studio read access to the course in the path.
+    """
 
     def allows(self, user, course_key=None, kwargs=None):
         request = RequestFactory().get("/")
         request.user = user
-        view = SimpleNamespace(kwargs={"course_key": course_key or self.course.id} if kwargs is None else kwargs)
-        return HasStudioReadAccess().has_permission(request, view)
+        view = SimpleNamespace(
+            kwargs={"course_key": course_key or self.course.id} if kwargs is None else kwargs,
+            authz_permission=COURSES_VIEW_FILES,
+        )
+        return HasAuthzReadAccess().has_permission(request, view)
 
     def user_with_role(self, role_class, course_key=None):
         user = UserFactory.create()
@@ -157,8 +165,15 @@ class HasStudioReadAccessTest(CourseTestCase):
     def test_a_view_without_a_course_key_is_refused(self):
         assert self.allows(self.user, kwargs={}) is False
 
-    # The role checks cannot evaluate a key that carries only a content version,
-    # so such a key is answered as a missing course before they run.
+    def test_a_view_that_declares_no_permission_is_misconfigured(self):
+        request = RequestFactory().get("/")
+        request.user = self.user
+
+        with pytest.raises(ImproperlyConfigured):
+            HasAuthzReadAccess().has_permission(request, SimpleNamespace(kwargs={"course_key": self.course.id}))
+
+    # The permission lookup cannot evaluate a key that carries only a content
+    # version, so such a key is answered as a missing course before it runs.
     @ddt.data(*VERSION_ONLY_COURSE_KEYS)
     def test_a_key_naming_only_a_version_is_not_found(self, key):
         with pytest.raises(NotFound) as raised:
@@ -335,9 +350,9 @@ class CmsSchemaDocumentTest(TestCase):
         assert operation["responses"]["401"]["description"] == description
 
     @ddt.data(
-        (USAGE_PATH, "get", "403", "The requester does not have Studio access to the course."),
+        (USAGE_PATH, "get", "403", "The requester may not view this course's files."),
         (ARCHIVE_PATH, "post", "403", (
-            "The requester does not have Studio access to the course, or a request made with a session "
+            "The requester may not view this course's files, or a request made with a session "
             "did not send the CSRF token."
         )),
         (ARCHIVE_PATH, "post", "406", (

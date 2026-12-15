@@ -461,7 +461,7 @@ class VideoUsageAuthorizationTest(VideoUsageTestBase):
         # The JWT middleware appends its own restricted-application check to
         # views that accept JWTs, so only the declared head of the list is fixed.
         assert [klass.__name__ for klass in CourseVideoUsageViewSet.permission_classes[:2]] == [
-            "IsAuthenticated", "HasStudioReadAccess",
+            "IsAuthenticated", "HasAuthzReadAccess",
         ]
 
 
@@ -473,11 +473,12 @@ class VideoUsageAuthzEnabledTest(CourseAuthoringAuthzTestMixin, VideoUsageTestBa
         self.add_user_to_role_in_course(user, role.external_key, self.course.id)
         return self.client_for(user)
 
-    def test_a_policy_auditor_is_refused_as_on_legacy(self):
+    # An auditor may view the course's files, which is the permission both addresses check.
+    def test_a_policy_auditor_is_served_as_on_legacy(self):
         client = self.policy_client(COURSE_AUDITOR)
 
-        assert_error_envelope(client.get(self.url("single-use")), expected_status=403, expected_type_slug="authz")
-        assert client.get(self.legacy_url("single-use")).status_code == status.HTTP_403_FORBIDDEN
+        assert client.get(self.url("single-use")).json() == self.expected_body("single-use")
+        assert client.get(self.legacy_url("single-use")).status_code == status.HTTP_200_OK
 
     def test_a_policy_staff_role_is_served_as_on_legacy(self):
         client = self.policy_client(COURSE_STAFF)
@@ -741,10 +742,13 @@ class VideoUsageReadOnlyTest(VideoUsageTestBase):
 
 class VideoUsageQueryCountTest(VideoUsageTestBase):
     """
-    The new address costs no more queries than the legacy one for the same caller.
+    The new address costs no more queries than the legacy one for the same caller,
+    except for a missing course.
 
     Each error answered by the new address ends with one extra statement, a
     rollback of the request's savepoint, issued by the standard error handling.
+    The legacy address looks the course up before checking the caller, so for
+    a missing course it skips the two statements of the permission check.
     """
 
     #: Set from the pytest fixture below, which class-based tests cannot request directly.
@@ -765,19 +769,19 @@ class VideoUsageQueryCountTest(VideoUsageTestBase):
             client.get(self.url("triple-use", course_key))
 
     def test_global_staff(self):
-        self.measure(self.client_for(self.user), legacy_count=11, new_count=11)
+        self.measure(self.client_for(self.user), legacy_count=13, new_count=13)
 
     def test_global_staff_over_a_session(self):
-        self.measure(self.client, legacy_count=13, new_count=13)
+        self.measure(self.client, legacy_count=15, new_count=15)
 
     def test_course_staff(self):
-        self.measure(self.client_for(self.user_with_role(CourseStaffRole)), legacy_count=11, new_count=11)
+        self.measure(self.client_for(self.user_with_role(CourseStaffRole)), legacy_count=13, new_count=13)
 
     def test_refused_caller(self):
-        self.measure(self.client_for(UserFactory.create()), legacy_count=8, new_count=7)
+        self.measure(self.client_for(UserFactory.create()), legacy_count=10, new_count=9)
 
     def test_missing_course(self):
-        self.measure(self.client_for(self.user), legacy_count=8, new_count=9, course_key=MISSING_COURSE_KEY)
+        self.measure(self.client_for(self.user), legacy_count=8, new_count=11, course_key=MISSING_COURSE_KEY)
 
     def test_anonymous(self):
         self.measure(self.client_for(None), legacy_count=5, new_count=6)

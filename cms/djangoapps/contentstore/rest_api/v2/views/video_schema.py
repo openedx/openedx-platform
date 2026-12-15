@@ -41,7 +41,7 @@ def unauthenticated_response(requires_csrf_token):
 
 def forbidden_response(requires_csrf_token):
     """Return the 403 response; ``requires_csrf_token`` as for ``unauthenticated_response``."""
-    description = "The requester does not have Studio access to the course"
+    description = "The requester may not view this course's files"
     if requires_csrf_token:
         description += ", or a request made with a session did not send the CSRF token"
     return OpenApiResponse(response=ErrorResponseSerializer, description=f"{description}.")

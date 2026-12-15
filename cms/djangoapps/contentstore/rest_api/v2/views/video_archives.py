@@ -6,6 +6,7 @@ from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthenticat
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.errors import ErrorResponseSerializer
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
@@ -22,7 +23,7 @@ from cms.djangoapps.contentstore.rest_api.v2.views.video_schema import (
     forbidden_response,
     unauthenticated_response,
 )
-from cms.djangoapps.contentstore.views.permissions import HasStudioReadAccess
+from cms.djangoapps.contentstore.views.permissions import HasAuthzReadAccess
 
 _REQUEST_EXAMPLE = OpenApiExample(
     "Two videos",
@@ -48,7 +49,7 @@ _RESPONSE_BAD_REQUEST = OpenApiResponse(
     response=ErrorResponseSerializer,
     description=(
         "The request body is malformed, or names an address that is not one of the course's "
-        "video files. Nothing is fetched."
+        "video files or that the server may not fetch. Nothing is fetched."
     ),
 )
 _RESPONSE_NOT_ACCEPTABLE = OpenApiResponse(
@@ -86,7 +87,7 @@ class CourseVideoArchiveView(StandardizedErrorMixin, APIView):
     The body is accepted as JSON only: a list of objects has no form encoding
     that both the published schema and the parser agree on.
 
-    Callers need Studio read access to the course. Requests are rate-limited
+    Callers need permission to view the course's files. Requests are rate-limited
     per user with the throttle of the v1 video download endpoint, so both
     endpoints draw on one budget.
     """
@@ -94,7 +95,8 @@ class CourseVideoArchiveView(StandardizedErrorMixin, APIView):
     # Studio authors reach this endpoint from the authoring UI while their
     # account is still inactive, which the default session class rejects.
     authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
-    permission_classes = (IsAuthenticated, HasStudioReadAccess)
+    permission_classes = (IsAuthenticated, HasAuthzReadAccess)
+    authz_permission = COURSES_VIEW_FILES
     parser_classes = (JSONParser,)
     throttle_classes = (VideoDownloadThrottle,)
 
@@ -104,8 +106,9 @@ class CourseVideoArchiveView(StandardizedErrorMixin, APIView):
             "Fetches the requested videos of the course and streams them back as a single zip "
             "archive. The archive is built for this request only and is not stored. Every "
             "address must be one of the course's encoded video files, as the course's video "
-            "listing reports them; a request naming any other address is refused as a whole "
-            "before anything is fetched. Requests are rate-limited per user."
+            "listing reports them, and one the server may fetch: by default an HTTPS address on "
+            "a public network. A request naming any other address is refused as a whole before "
+            "anything is fetched. Requests are rate-limited per user."
         ),
         parameters=[COURSE_KEY_PARAMETER],
         request=VideoArchiveRequestSerializer,

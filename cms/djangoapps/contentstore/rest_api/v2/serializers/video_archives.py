@@ -2,7 +2,11 @@
 
 from rest_framework import serializers
 
-from cms.djangoapps.contentstore.video_storage_handlers import get_course_video_download_urls
+from cms.djangoapps.contentstore.video_storage_handlers import (
+    _video_download_url_policy,
+    get_course_video_download_urls,
+)
+from openedx.core.lib.url_utils import UnsafeURLError, validate_safe_url
 
 
 class VideoArchiveFileSerializer(serializers.Serializer):  # pylint: disable=abstract-method
@@ -15,7 +19,7 @@ class VideoArchiveFileSerializer(serializers.Serializer):  # pylint: disable=abs
         trim_whitespace=False,
         help_text=(
             "Address of one of the course's encoded video files, exactly as the course's video "
-            "listing reports it. Any other address is refused."
+            "listing reports it, that the server may fetch. Any other address is refused."
         ),
     )
     name = serializers.CharField(
@@ -41,11 +45,26 @@ class VideoArchiveRequestSerializer(serializers.Serializer):  # pylint: disable=
     )
 
     def validate_files(self, files):
-        """Refuse every address that is not one of the course's encoded-video URLs."""
+        """
+        Refuse every address that is not one of the course's encoded-video URLs,
+        or that the server may not fetch.
+        """
         if not files:
             return files
         allowed_urls = get_course_video_download_urls(str(self.context["course_key"]))
-        refused = [file["url"] for file in files if file["url"] not in allowed_urls]
+        policy = _video_download_url_policy()
+        refused = [file["url"] for file in files if not _is_fetchable(file["url"], allowed_urls, policy)]
         if refused:
             raise serializers.ValidationError([f"Invalid video download url: {url}" for url in refused])
         return files
+
+
+def _is_fetchable(url, allowed_urls, policy):
+    """Whether ``url`` is one of ``allowed_urls`` and passes the download URL policy."""
+    if url not in allowed_urls:
+        return False
+    try:
+        validate_safe_url(url, **policy)
+    except UnsafeURLError:
+        return False
+    return True

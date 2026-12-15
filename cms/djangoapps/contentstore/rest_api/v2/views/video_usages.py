@@ -4,6 +4,7 @@ from drf_spectacular.utils import OpenApiExample, OpenApiParameter, OpenApiRespo
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -16,7 +17,7 @@ from cms.djangoapps.contentstore.rest_api.v2.views.video_schema import (
     forbidden_response,
     unauthenticated_response,
 )
-from cms.djangoapps.contentstore.views.permissions import HasStudioReadAccess
+from cms.djangoapps.contentstore.views.permissions import HasAuthzReadAccess
 
 _EDX_VIDEO_ID_PARAMETER = OpenApiParameter(
     name="edx_video_id",
@@ -56,9 +57,9 @@ class CourseVideoUsageViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     Where one video of a course is used.
 
     Answers with every video component in the course that references the video,
-    including components in unpublished units. Callers need Studio read access
-    to the course; a caller without it is refused before the course is looked
-    up, so the refusal does not reveal whether the course exists.
+    including components in unpublished units. Callers need permission to view
+    the course's files; a caller without it is refused before the course is
+    looked up, so the refusal does not reveal whether the course exists.
 
     The usages come from walking the course's video components in the content
     store, not from a database query, so this is a plain ViewSet with no
@@ -70,7 +71,8 @@ class CourseVideoUsageViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     # Studio authors reach this endpoint from the authoring UI while their
     # account is still inactive, which the default session class rejects.
     authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
-    permission_classes = (IsAuthenticated, HasStudioReadAccess)
+    permission_classes = (IsAuthenticated, HasAuthzReadAccess)
+    authz_permission = COURSES_VIEW_FILES
     serializer_class = CourseVideoUsageSerializer
 
     def get_serializer(self, *args, **kwargs):

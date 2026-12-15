@@ -3,6 +3,7 @@ Unit tests for the course video archives API.
 """
 import io
 import json
+import socket
 import zipfile
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
@@ -12,6 +13,7 @@ import ddt
 import pytest
 import requests
 from django.core.signals import got_request_exception
+from django.test import override_settings
 from django.urls import Resolver404, resolve, reverse
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.jwt.tests.utils import generate_jwt
@@ -50,14 +52,17 @@ VERSION_ONLY_COURSE_KEYS = (
     "library-v1:version@" + "a" * 24,
 )
 
-FIRST_URL = "http://video-store.example.com/profile1/first.mp4"
-SECOND_URL = "http://video-store.example.com/profile2/second.webm"
-OTHER_COURSE_URL = "http://video-store.example.com/profile1/other-course.mp4"
-SHARED_URL = "http://video-store.example.com/profile1/shared.mp4"
+FIRST_URL = "https://video-store.example.com/profile1/first.mp4"
+SECOND_URL = "https://video-store.example.com/profile2/second.webm"
+OTHER_COURSE_URL = "https://video-store.example.com/profile1/other-course.mp4"
+SHARED_URL = "https://video-store.example.com/profile1/shared.mp4"
 # An internal address an attacker might try to make the server fetch.
 SSRF_URL = "http://169.254.169.254/latest/meta-data/"
 
-FETCH = "cms.djangoapps.contentstore.video_storage_handlers.requests.get"
+# The hostnames above are made up; every lookup answers with this public address.
+PUBLIC_IP = "93.184.215.14"
+DNS_LOOKUP = "openedx.core.lib.url_utils.getaddrinfo"
+FETCH = "openedx.core.lib.url_utils.requests.get"
 
 # The archive builder each address calls.
 SERVICE_ARCHIVE_BUILDER = "cms.djangoapps.contentstore.rest_api.v2.video_management_service.create_video_zip"
@@ -73,9 +78,16 @@ EMPTY_ARCHIVE_SIZE = 22
 CENTRAL_DIRECTORY_SIGNATURE = b"PK\x01\x02"
 
 
+def resolving_to(address):
+    """Patch the hostname lookup of the URL checks to answer with ``address``."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    return patch(DNS_LOOKUP, return_value=[(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (address, 443))])
+
+
 def upstream_response(payload=b"video-bytes", content_type="video/mp4"):
     """A stand-in for a streamed video fetch answering with ``payload``."""
     response = MagicMock()
+    response.is_redirect = False
     response.iter_content = lambda chunk_size=None: iter([payload])
     response.headers = {"Content-Type": content_type}
     return response
@@ -108,6 +120,9 @@ class VideoArchiveTestBase(CourseTestCase):
 
     def setUp(self):
         super().setUp()
+        dns = resolving_to(PUBLIC_IP)
+        dns.start()
+        self.addCleanup(dns.stop)
         create_profile("profile1")
         create_profile("profile2")
         self.create_course_video("first", self.course.id, [("profile1", FIRST_URL), ("profile2", SECOND_URL)])
@@ -167,7 +182,7 @@ class VideoArchiveResponseTest(VideoArchiveTestBase):
         assert response["Content-Type"] == "application/zip"
         assert response["Content-Disposition"] == f"attachment; filename={self.course.id}_videos.zip"
         assert archive_entries(response) == {"Lecture 1.mp4": b"video-bytes"}
-        fetch.assert_called_once_with(FIRST_URL, stream=True, allow_redirects=True)
+        fetch.assert_called_once_with(FIRST_URL, stream=True, allow_redirects=False, timeout=(10, 60))
 
     def test_a_name_without_an_extension_gets_one_from_the_content_type(self, fetch):
         fetch.return_value = upstream_response(content_type="video/mp4")
@@ -215,9 +230,10 @@ class VideoArchiveResponseTest(VideoArchiveTestBase):
         assert list(archive_entries(response)) == [" spaced.mp4 .mp4"]
 
 
+@ddt.ddt
 @patch(FETCH)
 class VideoArchiveAllowlistTest(VideoArchiveTestBase):
-    """Only the course's own video addresses are ever fetched."""
+    """Only the course's own video addresses, and only ones the server may fetch, are ever fetched."""
 
     def assert_refused_without_fetching(self, response, fetch, *addresses):
         envelope = assert_error_envelope(response, expected_status=400, expected_type_slug="validation")
@@ -297,7 +313,42 @@ class VideoArchiveAllowlistTest(VideoArchiveTestBase):
         )
 
         assert archive_entries(response) == {"x.mp4": b"video-bytes"}
-        fetch.assert_called_once_with(SHARED_URL, stream=True, allow_redirects=True)
+        fetch.assert_called_once_with(SHARED_URL, stream=True, allow_redirects=False, timeout=(10, 60))
+
+    # Course import records encoded-video addresses verbatim, so a course's own
+    # video can name an address the server must not fetch.
+    @ddt.data("10.0.0.5", "127.0.0.1", "169.254.169.254", "fd00:ec2::254")
+    def test_a_course_video_on_an_internal_address_is_refused(self, address, fetch):
+        with resolving_to(address):
+            response = self.post(self.client_for(self.user), [{"url": FIRST_URL, "name": "x.mp4"}])
+
+        self.assert_refused_without_fetching(response, fetch, FIRST_URL)
+
+    def test_a_plain_http_course_video_is_refused(self, fetch):
+        plain = "http://video-store.example.com/profile1/plain.mp4"
+        self.create_course_video("plain", self.course.id, [("profile1", plain)])
+
+        response = self.post(self.client_for(self.user), [{"url": plain, "name": "x.mp4"}])
+
+        self.assert_refused_without_fetching(response, fetch, plain)
+
+    @override_settings(VIDEO_DOWNLOAD_URL_ALLOW_HTTP=True)
+    def test_a_plain_http_course_video_is_archived_where_the_deployment_allows_it(self, fetch):
+        plain = "http://video-store.example.com/profile1/plain.mp4"
+        self.create_course_video("plain", self.course.id, [("profile1", plain)])
+        fetch.return_value = upstream_response()
+
+        response = self.post(self.client_for(self.user), [{"url": plain, "name": "x.mp4"}])
+
+        assert archive_entries(response) == {"x.mp4": b"video-bytes"}
+
+    def test_the_legacy_address_refuses_a_course_video_on_an_internal_address(self, fetch):
+        with resolving_to("10.0.0.5"):
+            response = self.put_legacy(self.client_for(self.user), [{"url": FIRST_URL, "name": "x.mp4"}])
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {"developer_message": [f"Invalid video download url: {FIRST_URL}"]}
+        fetch.assert_not_called()
 
 
 @ddt.ddt
@@ -571,7 +622,7 @@ class VideoArchiveAuthorizationTest(VideoArchiveTestBase):
         # The JWT middleware appends its own restricted-application check to
         # views that accept JWTs, so only the declared head of the list is fixed.
         assert [klass.__name__ for klass in CourseVideoArchiveView.permission_classes[:2]] == [
-            "IsAuthenticated", "HasStudioReadAccess",
+            "IsAuthenticated", "HasAuthzReadAccess",
         ]
 
 
@@ -584,15 +635,15 @@ class VideoArchiveAuthzEnabledTest(CourseAuthoringAuthzTestMixin, VideoArchiveTe
         self.add_user_to_role_in_course(user, role.external_key, self.course.id)
         return self.client_for(user)
 
-    def test_a_policy_auditor_is_refused_as_on_legacy(self, fetch):
+    # An auditor may view the course's files, which is the permission both addresses check.
+    def test_a_policy_auditor_is_served_as_on_legacy(self, fetch):
+        fetch.return_value = upstream_response()
         client = self.policy_client(COURSE_AUDITOR)
 
-        new = self.post(client, [{"url": FIRST_URL, "name": "one.mp4"}])
-        legacy = self.put_legacy(client, [{"url": FIRST_URL, "name": "one.mp4"}])
-
-        assert_error_envelope(new, expected_status=403, expected_type_slug="authz")
-        assert legacy.status_code == status.HTTP_403_FORBIDDEN
-        fetch.assert_not_called()
+        assert archive_entries(self.post(client, [{"url": FIRST_URL, "name": "one.mp4"}])) == {
+            "one.mp4": b"video-bytes",
+        }
+        assert self.put_legacy(client, []).status_code == status.HTTP_200_OK
 
     def test_a_policy_staff_role_is_served_as_on_legacy(self, fetch):
         fetch.return_value = upstream_response()
@@ -957,7 +1008,9 @@ class VideoArchiveQueryCountTest(VideoArchiveTestBase):
     twice, three statements each time: once to validate the body, once in the
     shared helper before anything is fetched. Each error answered by the new
     address ends with one extra statement, a rollback of the request's
-    savepoint, issued by the standard error handling.
+    savepoint, issued by the standard error handling. The legacy address looks
+    the course up before checking the caller, so for a missing course it skips
+    the two statements of the permission check.
     """
 
     #: Set from the pytest fixture below, which class-based tests cannot request directly.
@@ -978,16 +1031,16 @@ class VideoArchiveQueryCountTest(VideoArchiveTestBase):
                 self.post(client, files, course_key)
 
     def test_global_staff(self):
-        self.measure(self.client_for(self.user), [{"url": FIRST_URL, "name": "a"}], 11, 14)
+        self.measure(self.client_for(self.user), [{"url": FIRST_URL, "name": "a"}], 13, 16)
 
     def test_refused_address(self):
-        self.measure(self.client_for(self.user), [{"url": SSRF_URL, "name": "a"}], 11, 12)
+        self.measure(self.client_for(self.user), [{"url": SSRF_URL, "name": "a"}], 13, 14)
 
     def test_refused_caller(self):
-        self.measure(self.client_for(UserFactory.create()), [], 8, 7)
+        self.measure(self.client_for(UserFactory.create()), [], 10, 9)
 
     def test_missing_course(self):
-        self.measure(self.client_for(self.user), [], 8, 9, course_key=MISSING_COURSE_KEY)
+        self.measure(self.client_for(self.user), [], 8, 11, course_key=MISSING_COURSE_KEY)
 
     def test_anonymous(self):
         self.measure(self.client_for(None), [], 5, 6)
