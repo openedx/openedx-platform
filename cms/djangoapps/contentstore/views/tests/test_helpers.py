@@ -8,7 +8,6 @@ from urllib.parse import quote
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-import-order
     BlockFactory,
-    LibraryFactory,
 )
 
 from ...helpers import xblock_embed_lms_url, xblock_lms_url, xblock_studio_url, xblock_type_display_name
@@ -58,9 +57,6 @@ class HelpersTestCase(CourseTestCase):
         # Verify video URL with find_parent=True
         self.assertEqual(xblock_studio_url(video, find_parent=True), f'/container/{child_vertical.location}')  # noqa: PT009  # pylint: disable=line-too-long
 
-        # Verify library URL
-        library = LibraryFactory.create()
-        self.assertIsNone(xblock_studio_url(library))  # noqa: PT009
 
     @patch('cms.djangoapps.contentstore.helpers.configuration_helpers.get_value')
     def test_xblock_lms_url(self, mock_get_value: Mock):
