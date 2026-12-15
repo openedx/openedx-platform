@@ -436,7 +436,7 @@ def _check_youtube_transcripts(transcripts_presence, youtube_id, item):
                 settings,
                 item.runtime.service(item, "i18n")
             )
-            for (_, link) in transcript_links.items():
+            for link in transcript_links.values():
                 youtube_server_subs = get_transcript_from_youtube(
                     link, youtube_id, item.runtime.service(item, "i18n")
                 )
