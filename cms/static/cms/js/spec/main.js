@@ -94,7 +94,6 @@
             'accessibility': 'xmodule_js/common_static/js/src/accessibility_tools',
             'sinon': 'common/js/vendor/sinon',
             'squire': 'common/js/vendor/Squire',
-            'jasmine-imagediff': 'xmodule_js/common_static/js/vendor/jasmine-imagediff',
             'draggabilly': 'xmodule_js/common_static/js/vendor/draggabilly',
             'domReady': 'xmodule_js/common_static/js/vendor/domReady',
             'URI': 'xmodule_js/common_static/js/vendor/URI.min',
@@ -216,7 +215,6 @@
             'sinon': {
                 exports: 'sinon'
             },
-            'jasmine-imagediff': {},
             'common/js/spec_helpers/jasmine-extensions': {
                 deps: ['jquery']
             },
