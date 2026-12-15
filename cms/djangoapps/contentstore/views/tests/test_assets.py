@@ -569,6 +569,25 @@ class DeleteAssetTestCase(AssetsTestCase):
         resp = self.client.delete(test_url, HTTP_ACCEPT="application/json")
         self.assertEqual(resp.status_code, 204)  # noqa: PT009
 
+    def test_delete_asset_trashcan(self):
+        """
+        A deleted file is saved to the trashcan, but only if the course's Files
+        are in the legacy contentstore.
+
+        The trashcan is a legacy store, so saving a migrated course's file
+        there would put the deleted file in the legacy contentstore.
+        """
+        test_url = reverse_course_url(
+            'assets_handler', self.course.id, kwargs={'asset_key_string': self.uploaded_id})
+        resp = self.client.delete(test_url, HTTP_ACCEPT="application/json")
+        assert resp.status_code == 204
+        assert contentstore().find(self.asset_location, throw_on_not_found=False) is None
+        trashed = contentstore('trashcan').find(self.asset_location, throw_on_not_found=False)
+        if self.MIGRATED_COURSE:
+            assert trashed is None
+        else:
+            assert trashed is not None
+
     def test_delete_image_type_asset(self):
         """ Tests deletion of image type asset """
         image_asset = self.get_sample_asset(self.asset_name, asset_type="image")
