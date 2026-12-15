@@ -19,6 +19,9 @@ from common.djangoapps.student.roles import (
 
 from ..toggles import libraries_v1_enabled
 
+# The legacy (v1) library views were removed. Only the permission helpers for the legacy
+# "New library" button remain, because Studio Home still returns `show_new_library_button`.
+# They go away together with that field.
 __all__ = []
 
 log = logging.getLogger(__name__)
