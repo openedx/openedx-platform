@@ -100,7 +100,6 @@
             'URI': 'xmodule_js/common_static/js/vendor/URI.min',
             'mock-ajax': 'xmodule_js/common_static/js/vendor/mock-ajax',
             mathjax: 'https://cdn.jsdelivr.net/npm/mathjax@4.1.2/tex-mml-chtml.js?noext',
-            'youtube': '//www.youtube.com/player_api?noext',
             'js/src/ajax_prefix': 'xmodule_js/common_static/js/src/ajax_prefix',
             'js/spec/test_utils': 'js/spec/test_utils'
         },
@@ -191,9 +190,6 @@
             'backbone-relational': {
                 deps: ['backbone']
             },
-            'youtube': {
-                exports: 'YT'
-            },
             'codemirror': {
                 exports: 'CodeMirror'
             },
@@ -257,9 +253,6 @@
         'js/spec/models/upload_spec',
         'js/spec/views/metadata_edit_spec',
         'js/spec/views/upload_spec',
-        'js/spec/video/transcripts/message_manager_spec',
-        'js/spec/video/transcripts/utils_spec',
-        'js/spec/video/transcripts/file_uploader_spec',
         'js/spec/models/component_template_spec',
         'js/spec/models/xblock_info_spec',
         'js/spec/models/xblock_validation_spec',
@@ -288,6 +281,8 @@
     }
 
     specHelpers = [
+        // Sets window.edx.HtmlUtils and window.edx.StringUtils, which some views use as globals.
+        'accessibility',
         'common/js/spec_helpers/jasmine-extensions',
         'common/js/spec_helpers/jasmine-stealth',
         'common/js/spec_helpers/jasmine-waituntil'
