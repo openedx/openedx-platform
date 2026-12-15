@@ -425,8 +425,6 @@ MIDDLEWARE = [
     # Detects user-requested locale from 'accept-language' header in http request
     'django.middleware.locale.LocaleMiddleware',
 
-    'codejail.django_integration.ConfigureCodeJailMiddleware',
-
     # for expiring inactive sessions
     'openedx.core.djangoapps.session_inactivity_timeout.middleware.SessionInactivityTimeout',
 
@@ -477,11 +475,6 @@ CONTENTSTORE['DOC_STORE_CONFIG']['read_preference'] = 'PRIMARY'  # noqa: F405
 MODULESTORE_BRANCH = 'draft-preferred'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
-
-#################### Python sandbox ############################################
-
-# Needs to be non-zero so that jailed code can use it as their temp directory.(1MiB in bytes)
-CODE_JAIL['limits']['FSIZE'] = 1048576  # noqa: F405
 
 ############################ DJANGO_BUILTINS ################################
 
@@ -676,6 +669,41 @@ EXTENDED_VIDEO_TRANSCRIPT_LANGUAGES = []
 # Rate format: DRF ``UserRateThrottle`` rate string. See
 # https://www.django-rest-framework.org/api-guide/throttling/#setting-the-throttling-policy
 VIDEO_DOWNLOAD_RATE_LIMIT = '12/hour'
+
+# .. toggle_name: VIDEO_DOWNLOAD_URL_ALLOW_HTTP
+# .. toggle_default: False
+# .. toggle_description: When False (the default), the Studio video-download
+#   endpoint only fetches video URLs that use HTTPS. Set to True in deployments
+#   whose video storage serves plain HTTP, such as a local development
+#   environment. Over plain HTTP the server cannot verify who it is talking to,
+#   so a DNS record that changes between validation and connection is not
+#   detected, and such a record can point the fetch at an internal address,
+#   including the link-local cloud metadata service. Before enabling this, block
+#   outbound traffic to link-local addresses (169.254.0.0/16, fe80::/10) at the
+#   network level, or require IMDSv2 (or the equivalent on your cloud), which a
+#   plain GET cannot satisfy. See VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS for the
+#   address checks.
+# .. toggle_implementation: DjangoSetting
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-11-19
+VIDEO_DOWNLOAD_URL_ALLOW_HTTP = False
+
+# .. toggle_name: VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS
+# .. toggle_default: False
+# .. toggle_description: When False (the default), the Studio video-download
+#   endpoint refuses video URLs on private IP address ranges (RFC 1918: 10.x,
+#   172.16.x, 192.168.x) as a defense against SSRF attacks: course staff can
+#   put any URL into a course's video records through course import. Set to
+#   True only in deployments whose video storage is on the same private network
+#   as the Open edX server. Loopback (127.x), link-local (169.254.x) and cloud
+#   metadata addresses remain blocked regardless of this toggle. Hostnames,
+#   including those reached through redirects, are resolved and checked the
+#   same way. Operators are also encouraged to enforce network-level egress
+#   filtering as a complementary control.
+# .. toggle_implementation: DjangoSetting
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-11-19
+VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS = False
 
 ############################# SETTINGS FOR VIDEO UPLOAD PIPELINE #############################
 
@@ -1315,16 +1343,15 @@ EVENT_BUS_PRODUCER_CONFIG.update({  # noqa: F405
 # Used by every drf-spectacular schema Studio serves, /api-docs/ included.
 REST_FRAMEWORK['DEFAULT_SCHEMA_CLASS'] = 'cms.lib.spectacular.CmsAutoSchema'  # noqa: F405
 
-# The Authoring API schema, for any settings module that does not define its
-# own SPECTACULAR_SETTINGS -- notably cms.envs.development, which generates the
-# committed docs/cms-openapi.yaml in CI. Without these the document has no
-# title, version 0.0.0, and every endpoint in the service rather than the
-# Authoring API's own surface.
+# The Authoring API schema for every settings module, including
+# cms.envs.development, which generates the committed docs/cms-openapi.yaml in
+# CI. Without these the document has no title, version 0.0.0, and every
+# endpoint in the service rather than the Authoring API's own surface.
 #
-# devstack.py and production.py replace this wholesale, adding SERVERS and a
-# longer DESCRIPTION. Those are the only parts that depend on CMS_BASE and
-# AUTHORING_API_URL, which are empty here; the hooks and the path prefix do
-# not, so they belong at this level.
+# devstack.py and production.py set only SERVERS and a longer DESCRIPTION on
+# top of this, because those are the only parts that depend on CMS_BASE and
+# AUTHORING_API_URL, which are empty here. Everything else belongs at this
+# level so there is one copy of it.
 SPECTACULAR_SETTINGS = {
     'TITLE': 'Authoring API',
     'DESCRIPTION': 'Experimental API to edit xblocks and course content.',
@@ -1346,6 +1373,23 @@ SPECTACULAR_SETTINGS = {
     # service root, so /api/contentstore and /api/authoring resolve against the
     # same base URL.
     'SCHEMA_PATH_PREFIX': r'/api/(contentstore|authoring)',
+    # Both content_type enums are pinned: with two serializers claiming a
+    # content_type choice field, drf-spectacular would otherwise rename both
+    # after their serializers and drop the ContentTypeEnum name clients use.
+    'ENUM_NAME_OVERRIDES': {
+        'ContentTypeEnum': ['video/mp4', 'video/webm', 'video/ogg'],
+        'VideoUploadContentTypeEnum':
+            'cms.djangoapps.contentstore.rest_api.v1.serializers.video_uploads.SUPPORTED_UPLOAD_CONTENT_TYPES',
+        # Generic StatusEnum and TypeEnum names would move to whichever
+        # serializer next claims a status or type choice field.
+        'CourseOptimizerStatusEnum': 'cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service.RUN_STATES',
+        'CourseOptimizerLinkTypeEnum': ['course_content', 'course_updates', 'handouts', 'custom_pages'],
+    },
+    # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
+    # than drf-spectacular's default unpinned jsdelivr CDN URLs.
+    'SWAGGER_UI_DIST': 'SIDECAR',
+    'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
+    'REDOC_DIST': 'SIDECAR',
 }
 
 ################### Studio Search (beta), using Meilisearch ###################

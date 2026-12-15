@@ -11,7 +11,7 @@ from django.utils.decorators import method_decorator
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
 from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocatorV2
-from openedx_authz.constants import permissions as authz_permissions
+from openedx_authz.authz import PUBLISH_LIBRARY_CONTENT
 from openedx_content import api as content_api
 from openedx_content import models_api as content_models
 from rest_framework import serializers as drf_serializers
@@ -370,7 +370,7 @@ class LibraryContainerPublishView(GenericAPIView):
         api.require_permission_for_library_key(
             container_key.lib_key,
             request.user,
-            authz_permissions.PUBLISH_LIBRARY_CONTENT
+            PUBLISH_LIBRARY_CONTENT
         )
         api.publish_container_changes(container_key, request.user.id)
         # If we need to in the future, we could return a list of all the child containers/components that were

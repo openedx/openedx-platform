@@ -179,8 +179,10 @@ class ComponentLink(EntityLinkBase):
     @property
     def upstream_context_title(self) -> str:
         """
-        Returns upstream context title.
+        Returns upstream context title, or an empty string if the upstream no longer exists.
         """
+        if self.upstream_block is None:
+            return ""
         return self.upstream_block.publishable_entity.learning_package.title
 
     @property
@@ -353,8 +355,10 @@ class ContainerLink(EntityLinkBase):
     @property
     def upstream_context_title(self) -> str:
         """
-        Returns upstream context title.
+        Returns upstream context title, or an empty string if the upstream no longer exists.
         """
+        if self.upstream_container is None:
+            return ""
         return self.upstream_container.publishable_entity.learning_package.title
 
     @property

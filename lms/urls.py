@@ -3,6 +3,7 @@ URLs for LMS
 """
 
 from config_models.views import ConfigurationModelCurrentAPIView
+from django.apps import apps as django_apps
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
@@ -22,7 +23,6 @@ from lms.djangoapps.courseware.block_render import (
     handle_xblock_callback,
     handle_xblock_callback_noauth,
     xblock_view,
-    xqueue_callback,
 )
 from lms.djangoapps.courseware.masquerade import MasqueradeView
 from lms.djangoapps.courseware.views import views as courseware_views
@@ -43,7 +43,6 @@ from openedx.core.djangoapps.catalog.models import CatalogIntegration
 from openedx.core.djangoapps.common_views.xblock import xblock_resource
 from openedx.core.djangoapps.cors_csrf import views as cors_csrf_views
 from openedx.core.djangoapps.course_groups import views as course_groups_views
-from openedx.core.djangoapps.debug import views as openedx_debug_views
 from openedx.core.djangoapps.lang_pref import views as lang_pref_views
 from openedx.core.djangoapps.password_policy import compliance as password_policy_compliance
 from openedx.core.djangoapps.password_policy.forms import PasswordPolicyAwareAdminAuthForm
@@ -51,7 +50,6 @@ from openedx.core.djangoapps.plugins.constants import ProjectType
 from openedx.core.djangoapps.programs.models import ProgramsApiConfig
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.user_authn.views.login import redirect_to_lms_login
-from openedx.features.enterprise_support.api import enterprise_enabled
 
 # Shared opaque-key path converters, registered before any pattern using them.
 register_url_converters()
@@ -353,22 +351,6 @@ urlpatterns += [
     # New XBlock REST API, based on the openedx_content API
     path('', include(('openedx.core.djangoapps.xblock.rest_api.urls', 'openedx.core.djangoapps.xblock'),
                      namespace='xblock_api')),
-
-    re_path(
-        r'^courses/{}/xqueue/(?P<userid>[^/]*)/(?P<mod_id>.*?)/(?P<dispatch>[^/]*)$'.format(  # noqa: UP032
-            settings.COURSE_ID_PATTERN,
-        ),
-        xqueue_callback,
-        name='xqueue_callback',
-    ),
-
-    re_path(
-        r'^courses/{}/xqueue/(?P<userid>[^/]*)/(?P<mod_id>.*?)/(?P<dispatch>[^/]*)$'.format(  # noqa: UP032
-            settings.COURSE_ID_PATTERN,
-        ),
-        xqueue_callback,
-        name='callback_submission',
-    ),
 
     # TODO: These views need to be updated before they work
     path('calculate', util_views.calculate),
@@ -867,11 +849,6 @@ if settings.ENABLE_INSTRUCTOR_BACKGROUND_TASKS:
         ),
     ]
 
-if settings.ENABLE_DEBUG_RUN_PYTHON:
-    urlpatterns += [
-        path('debug/run_python', debug_views.run_python),
-    ]
-
 urlpatterns += [
     path('debug/show_parameters', debug_views.show_parameters),
 ]
@@ -883,8 +860,24 @@ if settings.ENABLE_THIRD_PARTY_AUTH:
         path('api/third_party_auth/', include('common.djangoapps.third_party_auth.api.urls')),
     ]
 
+
+def _enterprise_enabled():
+    """
+    Whether the enterprise feature is installed and enabled.
+
+    Temporary duplicate of the helper that now lives in edx-enterprise
+    (``enterprise.platform_support.api.enterprise_enabled``), kept here only
+    because ``channel_integrations.urls`` still has to be included by the
+    platform. Remove this function and the whole block below once
+    enterprise-integrated-channels is modernized into a true plugin that
+    injects its own URLs via ``url_config``, at which point ``enterprise.urls``
+    moves there too. Tracked by ENT-11577.
+    """
+    return django_apps.is_installed('enterprise') and getattr(settings, 'ENABLE_ENTERPRISE_INTEGRATION', False)
+
+
 # Enterprise
-if enterprise_enabled():
+if _enterprise_enabled():
     urlpatterns += [
         path('', include('enterprise.urls')),
         path('', include('channel_integrations.urls')),
@@ -943,11 +936,6 @@ if settings.DEBUG:
         document_root=settings.PROFILE_IMAGE_BACKEND['options']['location']
     )
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
-
-# UX reference templates
-urlpatterns += [
-    path('template/<path:template>', openedx_debug_views.show_reference_template),
-]
 
 if 'debug_toolbar' in settings.INSTALLED_APPS:
     import debug_toolbar

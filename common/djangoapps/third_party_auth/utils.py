@@ -3,8 +3,6 @@ Utility functions for third_party_auth
 """
 
 import datetime
-import ipaddress
-from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import dateutil.parser
@@ -18,10 +16,16 @@ from social_core.pipeline.social_auth import associate_by_email
 from common.djangoapps.student.models import email_exists_or_retired, username_exists_or_retired
 from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig, SAMLProviderData
 from openedx.core.djangolib.markup import Text
+from openedx.core.lib.url_utils import UnsafeURLError, safe_get, validate_safe_url
 
 from . import provider
 
 SAML_XML_NS = 'urn:oasis:names:tc:SAML:2.0:metadata'  # The SAML Metadata XML namespace
+
+# safe_get follows redirects itself so that it can validate each hop. This is
+# the same number requests uses; it is more than any IdP needs, the point is
+# only that there is a limit.
+SAML_METADATA_MAX_REDIRECTS = 30
 
 
 class MetadataParseError(Exception):
@@ -29,65 +33,69 @@ class MetadataParseError(Exception):
     pass  # pylint: disable=unnecessary-pass
 
 
-class SAMLMetadataURLError(Exception):
+class SAMLMetadataURLError(UnsafeURLError):
     """ A SAML metadata URL failed security validation """
     pass  # pylint: disable=unnecessary-pass
+
+
+def _saml_metadata_url_error(error):
+    """
+    Wrap an UnsafeURLError from url_utils as a SAMLMetadataURLError that names the setting.
+    """
+    message = f"SAML metadata {error}"
+    if error.reason == 'private':
+        message += " Set SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings to allow this."
+    return SAMLMetadataURLError(message, reason=error.reason)
 
 
 def validate_saml_metadata_url(url):
     """
     Validate that a SAML metadata URL is safe to fetch.
 
-    Enforces HTTPS and blocks requests to loopback, link-local, and reserved IP
-    addresses. Link-local specifically covers cloud instance metadata endpoints
-    (169.254.0.0/16, e.g. the AWS metadata service at 169.254.169.254).
-    Reserved addresses (e.g. 240.0.0.0/4) are IETF-assigned ranges that are
-    never routable on real networks.
+    Enforces HTTPS and applies the checks in
+    ``openedx.core.lib.url_utils.validate_safe_url``: loopback, link-local,
+    reserved, unspecified, multicast and cloud metadata addresses are blocked,
+    and hostnames are resolved and every address checked.
 
     Private IP ranges (RFC 1918: 10.x, 172.16.x, 192.168.x) are also blocked by
     default, since most Open edX deployments fetch SAML metadata from public IdPs.
     Operators running in a private network where the SAML IdP has a private IP can
     opt out by setting SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings.
 
-    Limitation: IP address checks only apply to literal IPs in the URL. Hostname-
-    based URLs are not validated against the IP blocklists. Operators are encouraged
-    to complement this with network-level egress filtering that blocks outbound
-    connections from the Open edX server to link-local (169.254.0.0/16) and RFC
-    1918 private address ranges.
+    This only checks one URL. Use fetch_saml_metadata_response to fetch, which
+    also checks every redirect.
 
     Raises SAMLMetadataURLError if the URL fails validation.
     """
-    parsed = urlparse(url)
-
-    if parsed.scheme != 'https':
-        raise SAMLMetadataURLError(
-            f"SAML metadata URL must use HTTPS, got scheme: {parsed.scheme!r}"
-        )
-
-    hostname = parsed.hostname
-    if not hostname:
-        raise SAMLMetadataURLError("SAML metadata URL has no hostname")
-
     try:
-        addr = ipaddress.ip_address(hostname)
-    except ValueError:
-        # hostname is a domain name, not a numeric IP literal — pass through.
-        return
-
-    # Loopback, link-local, and reserved ranges are never legitimate SAML IdP
-    # addresses regardless of deployment topology.
-    if addr.is_loopback or addr.is_link_local or addr.is_reserved:
-        raise SAMLMetadataURLError(
-            f"SAML metadata URL hostname is a forbidden IP address: {addr}"
+        validate_safe_url(
+            url,
+            require_https=True,
+            allow_private_ips=settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS,
         )
+    except UnsafeURLError as error:
+        raise _saml_metadata_url_error(error) from error
 
-    # Private ranges are blocked by default but can be allowed via Django settings
-    # for deployments where the SAML IdP lives on the same private network.
-    if addr.is_private and not settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS:
-        raise SAMLMetadataURLError(
-            f"SAML metadata URL hostname is a private IP address: {addr}. "
-            "Set SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings to allow this."
+
+def fetch_saml_metadata_response(url):
+    """
+    Fetch a SAML metadata URL, validating it and every redirect it follows.
+
+    Raises SAMLMetadataURLError if any URL fails validation or there are too
+    many redirects, and the requests exceptions for network errors. The caller
+    checks the status of the returned response.
+    """
+    try:
+        return safe_get(
+            url,
+            require_https=True,
+            allow_private_ips=settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS,
+            max_redirects=SAML_METADATA_MAX_REDIRECTS,
+            timeout=30,
+            verify=True,
         )
+    except UnsafeURLError as error:
+        raise _saml_metadata_url_error(error) from error
 
 
 def parse_metadata_xml(xml, entity_id):

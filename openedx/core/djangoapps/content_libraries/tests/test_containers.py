@@ -8,12 +8,21 @@ from datetime import UTC, datetime
 import ddt
 from freezegun import freeze_time
 from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocatorV2, LibraryUsageLocatorV2
+from openedx_authz.authz import COURSE_AUDITOR
 
+from common.djangoapps.student.roles import CourseStaffRole
 from common.djangoapps.student.tests.factories import UserFactory
+from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.content_libraries import api
-from openedx.core.djangoapps.content_libraries.tests.base import ContentLibrariesRestApiTest
+from openedx.core.djangoapps.content_libraries.tests.base import (
+    URL_LIB_CONTAINER,
+    URL_LIB_CONTAINER_CHILDREN,
+    ContentLibrariesRestApiTest,
+)
 from openedx.core.djangoapps.content_tagging import api as tagging_api
 from openedx.core.djangolib.testing.utils import skip_unless_cms
+from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
 
 @skip_unless_cms
@@ -1322,3 +1331,121 @@ class ContainersTestCase(ContentLibrariesRestApiTest):
         unauthorized = UserFactory.create(username="noauth-container-hist", password="edx")
         with self.as_user(unauthorized):
             self._get_container_draft_history(unit["id"], expect_response=403)
+
+
+@ddt.ddt
+@skip_unless_cms
+class ContainerCoursePreviewPermissionTest(
+    CourseAuthoringAuthzTestMixin, ContentLibrariesRestApiTest, ModuleStoreTestCase,
+):
+    """
+    Previewing a library container from a course requires access to the library.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.course = CourseFactory.create()
+
+        self.lib = self._create_library(slug="library-updates-lib", title="Library Updates Test Library")
+        self.lib_id = self.lib["id"]
+        self.container_key = self._create_container(
+            self.lib["id"], "unit", display_name="Reviewable Unit", slug=None,
+        )["id"]
+
+        self.linked_downstream_id = str(
+            BlockFactory.create(category="vertical", parent=self.course, upstream=self.container_key).location
+        )
+
+    def _preview_container_detail(self):
+        """
+        Request the container detail the way a course preview does, sending the linked downstream block.
+
+        Returns:
+            The HTTP response.
+        """
+        return self.client.get(
+            URL_LIB_CONTAINER.format(container_key=self.container_key),
+            {"downstream_block_id": self.linked_downstream_id},
+        )
+
+    def test_container_detail_denied_to_course_user_without_library_access(self):
+        """Course permissions and a linked downstream block do not grant access to the library."""
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_container_detail()
+
+        assert response.status_code == 403
+
+    def test_container_detail_denied_to_legacy_course_staff_without_library_access(self):
+        """The same applies when AuthZ course authoring is disabled for the course."""
+        self.set_authz_enabled(False)
+        CourseStaffRole(self.course.id).add_users(self.authorized_user)
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_container_detail()
+
+        assert response.status_code == 403
+
+    @ddt.data(True, False)
+    def test_container_detail_allowed_with_library_access(self, authz_enabled):
+        """
+        Users who can view the library can preview, with AuthZ course authoring enabled or disabled.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+        self._add_user_by_email(self.lib_id, self.authorized_user.email, access_level="read")
+
+        with self.as_user(self.authorized_user):
+            response = self._preview_container_detail()
+
+        assert response.status_code == 200
+
+    def _preview_container_children(self):
+        """
+        Request the container children the way a course preview does, sending the linked downstream block.
+
+        Returns:
+            The HTTP response.
+        """
+        return self.client.get(
+            URL_LIB_CONTAINER_CHILDREN.format(container_key=self.container_key),
+            {"downstream_block_id": self.linked_downstream_id},
+        )
+
+    def test_container_children_denied_to_course_user_without_library_access(self):
+        """Course permissions and a linked downstream block do not grant access to the library."""
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_container_children()
+
+        assert response.status_code == 403
+
+    def test_container_children_denied_to_legacy_course_staff_without_library_access(self):
+        """The same applies when AuthZ course authoring is disabled for the course."""
+        self.set_authz_enabled(False)
+        CourseStaffRole(self.course.id).add_users(self.authorized_user)
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_container_children()
+
+        assert response.status_code == 403
+
+    @ddt.data(True, False)
+    def test_container_children_allowed_with_library_access(self, authz_enabled):
+        """
+        Users who can view the library can preview, with AuthZ course authoring enabled or disabled.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+        self._add_user_by_email(self.lib_id, self.authorized_user.email, access_level="read")
+
+        with self.as_user(self.authorized_user):
+            response = self._preview_container_children()
+
+        assert response.status_code == 200

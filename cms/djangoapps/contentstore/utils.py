@@ -42,7 +42,6 @@ from cms.djangoapps.contentstore.toggles import (
     libraries_v1_enabled,
     libraries_v2_enabled,
     split_library_view_on_dashboard,
-    use_new_unit_page,
 )
 from cms.djangoapps.models.settings.course_grading import CourseGradingModel
 from cms.djangoapps.models.settings.course_metadata import CourseMetadata
@@ -426,13 +425,10 @@ def get_unit_url(course_locator, unit_locator) -> str:
     """
     Gets course authoring microfrontend URL for unit page view.
     """
-    unit_url = None
-    if use_new_unit_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/container/{unit_locator}'
-        if mfe_base_url:
-            unit_url = course_mfe_url
-    return unit_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    if mfe_base_url:
+        return f'{mfe_base_url}/course/{course_locator}/container/{unit_locator}'
+    return None
 
 
 def get_certificates_url(course_locator) -> str:
@@ -1125,11 +1121,17 @@ def duplicate_block(
     blocks.
     """
     store = modulestore()
-    with store.bulk_operations(duplicate_source_usage_key.course_key):
+
+    source_course_key = duplicate_source_usage_key.course_key
+    dest_course_key = dest_usage_key.course_key if dest_usage_key else parent_usage_key.course_key
+
+    with store.bulk_operations(source_course_key), store.bulk_operations(dest_course_key):
         source_item = store.get_item(duplicate_source_usage_key)
         if not dest_usage_key:
-            # Change the blockID to be unique.
-            dest_usage_key = source_item.location.replace(name=uuid4().hex)
+            # Create the copy in the same course (or library) as its parent, with a unique block ID. Building the key
+            # from the source location would create the block in the source course and then attach it to a parent
+            # living somewhere else, leaving a child that does not exist in the parent's structure.
+            dest_usage_key = dest_course_key.make_usage_key(source_item.location.block_type, uuid4().hex)
 
         category = dest_usage_key.block_type
 
@@ -1872,8 +1874,8 @@ def _get_course_index_context(request, course_key, course_block):
 
     from cms.djangoapps.contentstore.views.course import (
         _course_outline_json,
-        _deprecated_blocks_info,
         course_outline_initial_state,
+        deprecated_blocks_info,
         user_can_reindex_course,
     )
     from openedx.core.djangoapps.content_staging import api as content_staging_api
@@ -1900,7 +1902,7 @@ def _get_course_index_context(request, course_key, course_block):
         current_action = None
 
     deprecated_block_names = [block.name for block in deprecated_xblocks()]
-    deprecated_blocks_info = _deprecated_blocks_info(course_block, deprecated_block_names)
+    deprecated_info = deprecated_blocks_info(course_block, deprecated_block_names)
 
     frontend_app_publisher_url = configuration_helpers.get_value_for_org(
         course_block.location.org,
@@ -1932,7 +1934,7 @@ def _get_course_index_context(request, course_key, course_block):
         'course_release_date': course_release_date,
         'settings_url': settings_url,
         'reindex_link': reindex_link,
-        'deprecated_blocks_info': deprecated_blocks_info,
+        'deprecated_blocks_info': deprecated_info,
         'notification_dismiss_url': reverse_course_url(
             'course_notifications_handler',
             current_action.course_key,

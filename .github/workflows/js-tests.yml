@@ -10,7 +10,10 @@ on:
 jobs:
   run_tests:
     name: JS
-    runs-on: ${{ matrix.os }}
+    # Pinned to ubuntu-24.04: video specs time out on ubuntu-26.04, which ubuntu-latest
+    # is migrating to by 2026-11-19. See https://github.com/openedx/openedx-platform/issues/39346
+    # matrix.os stays ubuntu-latest so the job name (and any required check) is unchanged.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         os: [ubuntu-latest]
@@ -44,7 +47,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install libxmlsec1-dev ubuntu-restricted-extras xvfb
 
       - name: Install uv
-        uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
