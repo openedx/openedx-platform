@@ -1259,6 +1259,10 @@ def count_renderable_descendants(block, depth=4):
         if isinstance(max_count, int) and max_count > 0:
             return min(max_count, pool_size) if pool_size else max_count
         # max_count of -1 (or unset) means "show all of them".
+        # Dynamic blocks without max_count (e.g. split_test, randomize) are estimated
+        # by their number of children, which can under- or over-count. This shifts the count
+        # compared to the threshold, and may skip this enhancement where it might be
+        # warranted. This could be improved in the future.
         return pool_size
 
     block_type = getattr(getattr(block, 'location', None), 'block_type', None)

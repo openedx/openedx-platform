@@ -74,6 +74,8 @@ from openedx.core.djangolib.markup import HTML
 % if lazy_children:
   ## Deliberately not rendered server-side -- vert_module_lazy_bootstrap.html fetches
   ## these in batches from XBlockChildren and fills each placeholder in turn.
+  ## Placeholder labels are approximate: every lazy child is called a "question", and
+  ## numbering ignores eager children hidden by access checks. Intentionally kept simple.
   % for offset, usage_key in enumerate(lazy_children):
     <div class="vert vert-${len(items) + offset} vert-lazy-pending"
          data-id="${usage_key}" id="${usage_key}" data-usage-key="${usage_key}" aria-busy="true">
