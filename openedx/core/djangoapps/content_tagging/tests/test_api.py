@@ -504,6 +504,7 @@ class TestAPIObjectTags(TestGetAllObjectTagsMixin, TestCase):
             api.tag_object(object_id=str(unit_key_org_b), taxonomy=self.taxonomy_3, tags=[tag])
 
 
+@ddt.ddt
 class TestExportImportTags(TaggedCourseMixin):
     """
     Tests for export/import functions
@@ -685,12 +686,14 @@ class TestExportImportTags(TaggedCourseMixin):
         csv_content = self.expected_csv.replace('"Tag 1.1; Tag 1.2","Tag 2.1"', '"Tag 1.1","Tag 2.1"')
         assert csv_content != self.expected_csv
         api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
-        tag_1_2_rows = ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_1, _value="Tag 1.2")
-        assert not tag_1_2_rows.exists()
+        query_for_tag_1_2_object_tags_of_sequential = ObjectTag.objects.filter(
+            object_id=sequential_id, taxonomy=self.taxonomy_1, _value="Tag 1.2"
+        )
+        assert not query_for_tag_1_2_object_tags_of_sequential.exists()
 
         api.import_course_tags_from_csv(self._create_csv_file(self.expected_csv), self.course.id)
 
-        assert tag_1_2_rows.count() == 1
+        assert query_for_tag_1_2_object_tags_of_sequential.count() == 1
 
     def test_import_removes_a_dropped_taxonomy(self) -> None:
         # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
@@ -708,23 +711,9 @@ class TestExportImportTags(TaggedCourseMixin):
         assert dropped_key not in after
         assert after[kept_key] == before[kept_key]
 
-    def test_import_leaves_an_archived_taxonomy_that_the_file_does_not_list(self) -> None:
-        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
-        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
-        archived_row = ObjectTag.objects.get(object_id=sequential_id, taxonomy=self.taxonomy_2)
-        self.taxonomy_2.archived = True
-        self.taxonomy_2.save()
-
-        # An archived taxonomy is hidden from authors, so an export written now does not list it.
-        csv_content = self.expected_csv.replace('"Tag 1.1; Tag 1.2","Tag 2.1"', '"Tag 1.1; Tag 1.2",""')
-        assert csv_content != self.expected_csv
-        api.import_course_tags_from_csv(self._create_csv_file(csv_content), self.course.id)
-
-        assert ObjectTag.objects.filter(pk=archived_row.pk).exists()
-
     def test_import_sweeps_every_object_tag_of_blocks_absent_from_the_file(self) -> None:
-        # Before (fixture): the course has Tag 1.1 in taxonomy 1, test sequential, test vertical1, and test html
-        # have object tags in taxonomies 1 and 2, and each of the four has a "deleted tag" row with no taxonomy.
+        # Before (fixture): the course has Tag 1.1; test sequential has Tag 1.1, Tag 1.2, and Tag 2.1; test vertical1
+        # has Tag 2.2; test html has Tag 2.1; each of the four has a "deleted tag" row with no taxonomy.
         sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
         assert ObjectTag.objects.filter(object_id=sequential_id, taxonomy__isnull=True).exists()
         csv_path = self._create_csv_file(
@@ -796,7 +785,7 @@ class TestExportImportTags(TaggedCourseMixin):
 
         assert not ObjectTag.objects.filter(object_id=sequential_id, taxonomy=self.taxonomy_2).exists()
 
-    def test_import_moves_tags_between_taxonomies_within_the_object_tag_limit(self) -> None:
+    def test_import_moves_object_tags_between_taxonomies_within_the_object_tag_limit(self) -> None:
         # The source taxonomy is closed because an import leaves free-text taxonomies alone.
         taxonomy_a = api.create_taxonomy(name="Moved From", orgs=[self.orgA])
         taxonomy_b = api.create_taxonomy(name="Moved To", allow_free_text=True, orgs=[self.orgA])
@@ -850,7 +839,7 @@ class TestExportImportTags(TaggedCourseMixin):
         assert not ObjectTag.objects.filter(pk=exact.pk).exists()
         assert ObjectTag.objects.filter(pk=sibling_ccx.pk).exists()
 
-    def test_import_sweeps_the_tags_of_the_course_key_itself(self) -> None:
+    def test_import_sweeps_the_object_tags_of_the_course_key_itself(self) -> None:
         # Before (fixture): the course has Tag 1.1 in taxonomy 1 and a "deleted tag" row.
         # The platform's export always writes the course row, so this file can only be written by hand.
         course_id = str(self.course.id)
@@ -890,7 +879,7 @@ class TestExportImportTags(TaggedCourseMixin):
         list(api.generate_csv_rows(str(self.course.id), buffer))
         return sequential_id, free_text_row, buffer.getvalue()
 
-    def test_reimporting_an_export_keeps_free_text_tags(self) -> None:
+    def test_reimporting_an_export_keeps_free_text_object_tags(self) -> None:
         sequential_id, free_text_row, csv_content = self._tag_sequential_with_free_text_value_and_export_course()
         # The helper tagged the sequential with the free-text value 'anything'. The export leaves out free-text
         # values, so the file does not list it.
@@ -900,7 +889,7 @@ class TestExportImportTags(TaggedCourseMixin):
 
         assert ObjectTag.objects.get(object_id=sequential_id, taxonomy=free_text_row.taxonomy).pk == free_text_row.pk
 
-    def test_import_dropping_a_closed_value_keeps_free_text_tags(self) -> None:
+    def test_import_dropping_a_closed_value_keeps_free_text_object_tags(self) -> None:
         # Before (fixture): test sequential has Tag 2.1 in taxonomy 2.
         sequential_id, free_text_row, csv_content = self._tag_sequential_with_free_text_value_and_export_course()
         csv_content = csv_content.replace('"Tag 1.1; Tag 1.2","Tag 2.1"', '"Tag 1.1; Tag 1.2",""')
@@ -1035,6 +1024,50 @@ class TestExportImportTags(TaggedCourseMixin):
             ),
         ])
         assert not second_course_tags.filter(Q(taxonomy=self.taxonomy_2) | Q(_export_id="2-taxonomy-2")).exists()
+
+    def _archive_object_tag_or_its_tag_or_taxonomy(self, archived_record: str, object_tag_pk: int) -> None:
+        """
+        Archives the given object tag, its tag, or its taxonomy.
+        """
+        if archived_record == "object_tag":
+            ObjectTag.objects.filter(pk=object_tag_pk).update(archived=True)
+        elif archived_record == "tag":
+            Tag.objects.filter(objecttag__pk=object_tag_pk).update(archived=True)
+        else:
+            Taxonomy.objects.filter(objecttag__pk=object_tag_pk).update(archived=True)
+
+    @ddt.data(
+        ("object_tag", False),
+        ("tag", False),
+        ("taxonomy", False),
+        # An archived taxonomy is skipped before tag_object() runs, so it has no same-taxonomy case.
+        ("object_tag", True),
+        ("tag", True),
+    )
+    @ddt.unpack
+    def test_import_keeps_archived_object_tag(
+        self, archived_record: str, lists_other_tag_in_same_taxonomy: bool
+    ) -> None:
+        course_id = str(self.course.id)
+        api.tag_object(object_id=course_id, taxonomy=self.taxonomy_2, tags=["Tag 2.1"])
+        archived_pk = ObjectTag.objects.get(object_id=course_id, _value="Tag 2.1").pk
+        self._archive_object_tag_or_its_tag_or_taxonomy(archived_record, archived_pk)
+
+        if lists_other_tag_in_same_taxonomy:
+            # tag_object() runs on the taxonomy that holds the archived object tag, and must leave it alone.
+            row = '"Test Course","course","course-v1:orgA+test_course+test_run","","Tag 2.2"\r\n'
+            expected_unarchived_values = ["Tag 2.2"]
+        else:
+            row = '"Test Course","course","course-v1:orgA+test_course+test_run","Tag 1.2",""\r\n'
+            expected_unarchived_values = ["Tag 1.2"]
+        csv_path = self._create_csv_file('"Name","Type","ID","1-taxonomy-1","2-taxonomy-2"\r\n' + row)
+        api.import_course_tags_from_csv(csv_path, self.course.id)
+
+        unarchived_object_tags = list(api.get_object_tags(self.course.id))
+        assert [t.value for t in unarchived_object_tags] == expected_unarchived_values
+        assert ObjectTag.objects.filter(object_id=course_id, _value="Tag 2.1").count() == 1
+        assert ObjectTag.objects.filter(pk=archived_pk).exists()  # The same object tag survives.
+        assert archived_pk not in [t.pk for t in unarchived_object_tags]  # It is still archived.
 
     def test_import_clears_placeholder_and_deleted_reference_rows(self) -> None:
         course_id = str(self.course.id)

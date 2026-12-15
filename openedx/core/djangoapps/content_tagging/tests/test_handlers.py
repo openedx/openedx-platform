@@ -121,7 +121,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
                 api.tag_object(str(block.location), self.taxonomy, [self.tag.value])
         return blocks
 
-    def test_delete_section_deletes_descendant_tags(self) -> None:
+    def test_delete_section_deletes_the_object_tags_of_descendant_blocks(self) -> None:
         blocks = self._create_course_with_two_section_trees_and_tag_every_block()
 
         self.store.delete_item(blocks["section"].location, self.user_id)
@@ -131,7 +131,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         for name in ("outside_section", "outside_unit"):
             assert self._check_tag(blocks[name].location, self.taxonomy.id, self.tag.value), name
 
-    def test_delete_unit_deletes_component_tags(self) -> None:
+    def test_delete_unit_deletes_the_object_tags_of_its_components(self) -> None:
         blocks = self._create_course_with_two_section_trees_and_tag_every_block()
 
         self.store.delete_item(blocks["unit"].location, self.user_id)
@@ -181,7 +181,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         for name in ("unit", "component"):
             assert self._check_tag(blocks[name].location, self.taxonomy.id, self.tag.value), name
 
-    def test_descendant_tag_cleanup_failure_is_logged_as_a_warning(self) -> None:
+    def test_descendant_block_object_tag_cleanup_failure_is_logged_as_a_warning(self) -> None:
         """
         An unexpected error while deleting the object tags of descendant blocks is logged as a warning with its
         traceback, and the receiver returns normally.
@@ -199,7 +199,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             for line in logs.output
         )
 
-    def test_descendant_tag_cleanup_skips_a_protected_object_and_continues(self) -> None:
+    def test_descendant_block_object_tag_cleanup_skips_a_protected_object_and_continues(self) -> None:
         blocks = self._create_course_with_two_section_trees_and_tag_every_block()
         protected_id = str(blocks["subsection"].location)
         real_delete_object_tags = api.delete_object_tags
@@ -218,7 +218,9 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         for name in ("unit", "component"):
             assert self._check_tag(blocks[name].location, self.taxonomy.id, None), name
 
-    def test_descendant_tag_cleanup_of_an_already_deleted_block_logs_a_debug_line_and_returns(self) -> None:
+    def test_descendant_block_object_tag_cleanup_of_an_already_deleted_block_logs_a_debug_line_and_returns(
+        self,
+    ) -> None:
         """
         When the block is already gone, the receiver logs a debug line, reports no warning or error, and
         deletes no object tags.
@@ -255,7 +257,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             api.tag_object(str(block.location), self.taxonomy, [self.tag.value])
         return blocks
 
-    def test_delete_course_deletes_all_its_tags(self) -> None:
+    def test_delete_course_deletes_all_its_object_tags(self) -> None:
         blocks = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
         object_ids = {name: str(block.location) for name, block in blocks.items()}
         object_ids["course key"] = str(blocks["course"].id)
@@ -265,7 +267,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         for name, object_id in object_ids.items():
             assert self._check_tag(object_id, self.taxonomy.id, None), name
 
-    def test_delete_course_keeps_sibling_course_tags(self) -> None:
+    def test_delete_course_keeps_the_object_tags_of_a_sibling_course(self) -> None:
         deleted = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
         # The sibling's run starts with the deleted course's run, so a prefix that
         # lacks the "+type@" delimiter would match both courses.
@@ -295,9 +297,9 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         assert not ObjectTag.objects.filter(pk=exact.pk).exists()
         assert ObjectTag.objects.filter(pk=sibling_ccx.pk).exists()
 
-    def test_course_tag_cleanup_failure_is_logged_as_a_warning(self) -> None:
+    def test_course_object_tag_cleanup_failure_is_logged_as_a_warning(self) -> None:
         """
-        An unexpected error while deleting a course's tags is logged as a warning with its traceback,
+        An unexpected error while deleting a course's object tags is logged as a warning with its traceback,
         and the receiver returns normally.
         """
         blocks = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
@@ -310,7 +312,7 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
             "Unable to delete the object tags of deleted course" in line and "boom" in line for line in logs.output
         )
 
-    def test_course_tag_cleanup_skips_a_protected_object_and_continues(self) -> None:
+    def test_course_object_tag_cleanup_skips_a_protected_object_and_continues(self) -> None:
         blocks = self._create_course_with_one_section_tree_and_tag_course_key_and_every_block("test_run")
         object_ids = {str(block.location) for block in blocks.values()} | {str(blocks["course"].id)}
         protected_id = sorted(object_ids)[0]
