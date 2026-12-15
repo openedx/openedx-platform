@@ -10,6 +10,7 @@ from .error import *  # noqa: F403
 from .export_git import *  # noqa: F403
 from .helpers import *  # noqa: F403
 from .import_export import *  # noqa: F403
+from .library import *  # noqa: F403
 from .preview import *  # noqa: F403
 from .public import *  # noqa: F403
 from .tabs import *  # noqa: F403

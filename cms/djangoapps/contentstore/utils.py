@@ -43,7 +43,6 @@ from cms.djangoapps.contentstore.toggles import (
     libraries_v2_enabled,
     split_library_view_on_dashboard,
 )
-from cms.djangoapps.course_creators.views import get_course_creator_status
 from cms.djangoapps.models.settings.course_grading import CourseGradingModel
 from cms.djangoapps.models.settings.course_metadata import CourseMetadata
 from cms.djangoapps.modulestore_migrator import api as migrator_api
@@ -55,13 +54,7 @@ from common.djangoapps.edxmako.services import MakoService
 from common.djangoapps.student import auth
 from common.djangoapps.student.auth import STUDIO_EDIT_ROLES, has_studio_write_access
 from common.djangoapps.student.models import CourseEnrollment
-from common.djangoapps.student.roles import (
-    CourseInstructorRole,
-    CourseStaffRole,
-    GlobalStaff,
-    OrgStaffRole,
-    UserBasedRole,
-)
+from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole, GlobalStaff
 from common.djangoapps.track import contexts
 from common.djangoapps.util.course import get_link_for_about_page
 from common.djangoapps.util.date_utils import get_default_time_display
@@ -1540,61 +1533,6 @@ def request_response_format_is_json(request, response_format):
     return response_format == 'json' or 'application/json' in request.META.get('HTTP_ACCEPT', 'application/json')
 
 
-def _user_can_create_library_for_org(user, org=None):
-    """
-    Helper method for returning the library creation status for a particular user,
-    taking into account the libraries_v1_enabled toggle.
-
-    if the ENABLE_CREATOR_GROUP value is False, then any user can create a library (in any org),
-    if library creation is enabled.
-
-    if the ENABLE_CREATOR_GROUP value is true, then what a user can do varies by thier role.
-
-    Global Staff: can make libraries in any org.
-    Course Creator Group Members: can make libraries in any org.
-    Organization Staff: Can make libraries in the organization for which they are staff.
-    Course Staff: Can make libraries in the organization which has courses of which they are staff.
-    Course Admin: Can make libraries in the organization which has courses of which they are Admin.
-    """
-    if not libraries_v1_enabled():
-        return False
-    elif user.is_staff:
-        return True
-    elif getattr(settings, 'ENABLE_CREATOR_GROUP', False):
-        is_course_creator = get_course_creator_status(user) == 'granted'
-        if is_course_creator:
-            return True
-
-        has_org_staff_role = OrgStaffRole().has_org_for_user(user, org)
-        if has_org_staff_role:
-            return True
-
-        has_course_staff_role = UserBasedRole(user=user, role=CourseStaffRole.ROLE).has_courses_with_role(org)
-        if has_course_staff_role:
-            return True
-
-        has_course_admin_role = UserBasedRole(user=user, role=CourseInstructorRole.ROLE).has_courses_with_role(org)
-        if has_course_admin_role:
-            return True
-
-        return False
-    else:
-        # EDUCATOR-1924: DISABLE_LIBRARY_CREATION overrides DISABLE_COURSE_CREATION, if present.
-        disable_library_creation = settings.DISABLE_LIBRARY_CREATION
-        disable_course_creation = getattr(settings, 'DISABLE_COURSE_CREATION', False)
-        if disable_library_creation is not None:
-            return not disable_library_creation
-        else:
-            return not disable_course_creation
-
-
-def user_can_view_create_library_button(user):
-    """
-    Helper method for displaying the visibilty of the create_library_button.
-    """
-    return _user_can_create_library_for_org(user)
-
-
 def get_library_context(request, request_is_json=False):
     """
     Utils is used to get context of course home library tab. Returned in DRF view.
@@ -1607,6 +1545,7 @@ def get_library_context(request, request_is_json=False):
         get_allowed_organizations_for_libraries,
         user_can_create_organizations,
     )
+    from cms.djangoapps.contentstore.views.library import user_can_view_create_library_button
     from openedx.core.djangoapps.content_libraries.api import user_can_create_library
 
     is_migrated: bool | None  # None means: do not filter on is_migrated
@@ -1740,6 +1679,7 @@ def get_home_context(request, no_course=False):
         get_allowed_organizations_for_libraries,
         user_can_create_organizations,
     )
+    from cms.djangoapps.contentstore.views.library import user_can_view_create_library_button
     from openedx.core.djangoapps.content_libraries.api import user_can_create_library
 
     active_courses = []
