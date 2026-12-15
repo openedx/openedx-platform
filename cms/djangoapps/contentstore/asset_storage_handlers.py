@@ -32,6 +32,7 @@ from common.djangoapps.util.json_request import JsonResponse
 from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
 from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.djangoapps.contentserver.caching import del_cached_content
+from openedx.core.djangoapps.contentstore_shim import api as asset_backend_api
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.user_api.models import UserPreference
 from xmodule.contentstore.content import StaticContent  # pylint: disable=wrong-import-order
@@ -713,7 +714,19 @@ def update_asset(request, course_key, asset_key):
 
 
 def _save_content_to_trash(content):
-    """saves the content to trash"""
+    """
+    Save a copy of the content to the (deprecated) trashcan store, before it is
+    deleted.
+
+    This is skipped for courses whose Files aren't in the legacy contentstore.
+    The trashcan is always a legacy store, and unless it's configured with its
+    own bucket it's the same GridFS bucket as the legacy contentstore, so this
+    would add the deleted file to the legacy contentstore. Those courses don't
+    need the trashcan anyway: openedx_content keeps the history of each file.
+    """
+    status = asset_backend_api.get_course_asset_backend_status(content.location.course_key)
+    if status != asset_backend_api.Status.LEGACY:
+        return
     contentstore('trashcan').save(content)
 
 
