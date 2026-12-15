@@ -823,7 +823,8 @@ GRADEBOOK_FREEZE_DAYS = 30
 # .. setting_name: SUBMISSION_HISTORY_MAX_ENTRIES
 # .. setting_default: 20
 # .. setting_description: The most entries the staff "Submission history" view shows on one page for a learner and
-#   problem, most recent first. See also SUBMISSION_HISTORY_MAX_STATE_SIZE.
+#   problem, most recent first. A page always shows at least one entry, even if this is 0. None means no limit on
+#   the number of entries. See also SUBMISSION_HISTORY_MAX_STATE_SIZE.
 SUBMISSION_HISTORY_MAX_ENTRIES = 20
 
 # .. setting_name: SUBMISSION_HISTORY_MAX_STATE_SIZE

@@ -65,6 +65,7 @@ from lms.djangoapps.commerce.utils import EcommerceService
 from lms.djangoapps.courseware.access_utils import check_course_open_for_learner
 from lms.djangoapps.courseware.block_render import get_block, handle_xblock_callback
 from lms.djangoapps.courseware.model_data import FieldDataCache, set_score
+from lms.djangoapps.courseware.models import BaseStudentModuleHistory
 from lms.djangoapps.courseware.tests.helpers import MasqueradeMixin, get_expiration_banner_text
 from lms.djangoapps.courseware.testutils import RenderXBlockTestMixin
 from lms.djangoapps.courseware.toggles import (
@@ -677,6 +678,39 @@ class ViewsTestCase(BaseViewsTestCase):
             assert set(links) == {'Older submissions'}
         else:
             assert not links
+
+    @ddt.data(
+        # (SUBMISSION_HISTORY_MAX_ENTRIES, entries shown): at least the latest entry is shown, and None means no limit.
+        (0, [3]),
+        (-1, [3]),
+        (None, [3, 2, 1]),
+    )
+    @ddt.unpack
+    def test_submission_history_max_entries_edge_values(self, max_entries, expected_numbers):
+        admin, usage_key = self._login_with_history(attempts=3)
+
+        with override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=max_entries):
+            _, entries, _ = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [number for number, _, _ in entries] == expected_numbers
+
+    @override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=2)
+    def test_submission_history_numbers_with_concurrent_submission(self):
+        """
+        A submission saved while the page is being built doesn't shift the numbers of the entries on it.
+        """
+        admin, usage_key = self._login_with_history(attempts=3)
+        load_states = BaseStudentModuleHistory.load_states
+
+        def submit_then_load_states(history_entries):
+            self._submit_attempts(admin, usage_key, attempts=1)
+            load_states(history_entries)
+
+        with patch.object(BaseStudentModuleHistory, 'load_states', side_effect=submit_then_load_states):
+            content, entries, _ = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [(number, state) for number, state, _ in entries] == [(3, {'attempt': 3}), (2, {'attempt': 2})]
+        assert 'Showing submissions 3 to 2 of 4.' in content
 
     @ddt.data('nonsense', 'studentmodulehistoryextended-nonsense', 'unknownmodel-1')
     def test_submission_history_invalid_page(self, before):

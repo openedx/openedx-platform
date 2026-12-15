@@ -1255,9 +1255,12 @@ def submission_history(request, course_id, learner_identifier, location):
     # entries older than the ``before`` cursor (or of all): read their scores and state sizes first,
     # then load the states of only as many entries as fit within the limits (always at least one).
     before = request.GET.get('before')
+    max_entries = settings.SUBMISSION_HISTORY_MAX_ENTRIES
+    if max_entries is not None:
+        max_entries = max(1, max_entries)
     try:
         history_entries = BaseStudentModuleHistory.get_history(
-            csm, limit=settings.SUBMISSION_HISTORY_MAX_ENTRIES, include_state=False, before=before
+            csm, limit=max_entries, include_state=False, before=before
         )
     except ValueError:
         history_entries = []
@@ -1279,8 +1282,9 @@ def submission_history(request, course_id, learner_identifier, location):
     BaseStudentModuleHistory.load_states(history_entries)
 
     total_entries = BaseStudentModuleHistory.get_history_count(csm)
-    # The number of the first entry of this page in the whole history.
-    first_number = total_entries if before is None else BaseStudentModuleHistory.get_history_count(csm, before)
+    # The number of the first entry of this page in the whole history. Count from the entry itself, so that
+    # a submission saved since the entries were read doesn't shift the numbers.
+    first_number = BaseStudentModuleHistory.get_history_count(csm, before=history_entries[0].cursor) + 1
 
     page_url = reverse('submission_history', kwargs={
         'course_id': course_id,
