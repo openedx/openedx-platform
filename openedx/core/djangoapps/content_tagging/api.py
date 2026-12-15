@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+from collections import Counter
 from itertools import groupby
 from typing import Iterable, Iterator  # noqa: UP035
 
@@ -202,6 +203,8 @@ def get_all_object_tags(
 
     Includes any tags applied to the course/library as a whole.
     Returns a tuple with a dictionary of grouped object tag values for all blocks and a dictionary of taxonomies.
+    Archived object tags, and those whose tag or taxonomy is archived, are left out.
+    Tags from disabled taxonomies are included.
 
     If `prefetch_orgs` is set, then the returned ObjectTag taxonomies will have their TaxonomyOrgs prefetched,
     which makes checking permissions faster.
@@ -223,10 +226,10 @@ def get_all_object_tags(
     if block_id_prefix:
         object_id_clause |= Q(object_id__startswith=block_id_prefix)
 
-    all_object_tags = ObjectTag.objects.filter(
+    all_object_tags = ObjectTag.objects.unarchived().filter(
         Q(tag__isnull=False, tag__taxonomy__isnull=False),
         object_id_clause,
-    ).select_related("tag__taxonomy").order_by("object_id")
+    ).select_related("tag__taxonomy").order_by("object_id", "id")
 
     if prefetch_orgs:
         all_object_tags = all_object_tags.prefetch_related("tag__taxonomy__taxonomyorg_set")
@@ -348,6 +351,10 @@ def set_exported_object_tags(
     Clearing a taxonomy, or removing an object tag whose taxonomy was deleted, leaves an object tag that other
     data protects in place, logs a warning, and continues. Applying the tags of the listed taxonomies raises
     ``ProtectedError`` in that case.
+
+    ``exported_tags`` maps a taxonomy export id to that taxonomy's tag values. Tags from a taxonomy archived on this
+    instance are skipped, with no placeholder. Tags from a taxonomy that does not exist on this instance become
+    placeholder object tags.
     """
     export_ids = [export_id for export_id, tags_values in exported_tags.items() if tags_values]
     _set_exported_object_tags(content_key, exported_tags, _get_taxonomy_by_export_id(export_ids))
@@ -356,8 +363,14 @@ def set_exported_object_tags(
 def _get_taxonomy_by_export_id(export_ids: Iterable[str]) -> dict[str, Taxonomy | None]:
     """
     Returns the taxonomy of each export id, or ``None`` for an export id that no taxonomy has.
+
+    Archived taxonomies are included.
     """
-    return {str(export_id): oel_tagging.get_taxonomy_by_export_id(str(export_id)) for export_id in export_ids}
+    # Not get_taxonomy_by_export_id(), which returns None for an archived taxonomy.
+    return {
+        str(export_id): Taxonomy.objects.filter(export_id=str(export_id)).first()
+        for export_id in export_ids
+    }
 
 
 def _set_exported_object_tags(
@@ -384,6 +397,10 @@ def _set_exported_object_tags(
     _remove_object_tags_with_deleted_taxonomy(content_key_str, existing_object_tags, taxonomy_by_export_id_in_export)
 
     for taxonomy_export_id, taxonomy in taxonomy_by_export_id_in_export.items():
+        if taxonomy is not None and taxonomy.archived:
+            # No placeholder is created either, because a later resync would link the placeholder to the archived
+            # taxonomy.
+            continue
         oel_tagging.tag_object(
             object_id=content_key_str,
             taxonomy=taxonomy,
@@ -494,7 +511,8 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
     Each row listed in the file is applied with ``set_exported_object_tags``. Then the object tags of the
     course's objects that the file does not list are deleted, because the file holds the full tag state
     of the course. A file with no data rows changes nothing. The object tags of an object that other data
-    protects are left in place, and a warning is logged.
+    protects are left in place, and a warning is logged. Tags from archived taxonomies are skipped and logged once
+    per taxonomy.
     """
     # Open csv file and extract the tags
     with open(csv_path, 'r') as csv_file:  # noqa: UP015
@@ -511,15 +529,26 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
     # Each export id is looked up once per import, not once per row.
     taxonomy_by_export_id = _get_taxonomy_by_export_id(export_ids)
     object_ids_in_export = set()
+    # _set_exported_object_tags() skips archived taxonomies, so count their tag values here, once for the whole
+    # import.
+    skipped_by_taxonomy: Counter[str] = Counter()
 
     for block in tags_in_blocks:
         content_key = _get_content_key_of_csv_row(course_key, block)
-        _set_exported_object_tags(content_key, _get_exported_tags_of_csv_row(block), taxonomy_by_export_id)
+        exported_tags = _get_exported_tags_of_csv_row(block)
+        _set_exported_object_tags(content_key, exported_tags, taxonomy_by_export_id)
         object_ids_in_export.add(str(content_key))
+        for taxonomy_export_id, tags_values in exported_tags.items():
+            taxonomy = taxonomy_by_export_id[str(taxonomy_export_id)]
+            if taxonomy is not None and taxonomy.archived:
+                skipped_by_taxonomy[str(taxonomy_export_id)] += len(tags_values)
 
     # Blocks created after the export are not in the file, and the file is the full tag state of the course.
     object_ids_of_existing_object_tags = _get_object_ids_of_course_with_object_tags(course_key)
     _delete_object_tags_of_each_object(object_ids_of_existing_object_tags - object_ids_in_export)
+
+    for export_id, count in skipped_by_taxonomy.items():
+        log.info("Course tag import for %s skipped %d tags from archived taxonomy %s", course_key, count, export_id)
 
 
 _CSV_NON_TAXONOMY_COLUMNS = ('Type', 'Name', 'ID')
