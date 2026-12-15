@@ -25,10 +25,4 @@
 
   // Stub jQuery.cookie module.
   $.cookie = jasmine.createSpy("jQuery.cookie").and.returnValue("1.0");
-
-  // # Stub jQuery.qtip module.
-  $.fn.qtip = jasmine.createSpy("jQuery.qtip");
-
-  // Stub jQuery.scrollTo module.
-  $.fn.scrollTo = jasmine.createSpy("jQuery.scrollTo");
 }).call(this);
