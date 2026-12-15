@@ -81,26 +81,3 @@ class RawMixin:
             block = super().parse_xml(node, runtime, keys)
         block.data = data_field_value
         return block
-
-
-class EmptyDataRawMixin:
-    """
-    Common code between EmptyDataRawDescriptor and XBlocks converted from XModules.
-    """
-
-    resources_dir = None
-
-    data = String(default="", scope=Scope.content)
-
-    @classmethod
-    def definition_from_xml(cls, xml_object, system):  # pylint: disable=unused-argument
-        """Convert XML node to dictionary with 'data', handling empty nodes specially."""
-        if len(xml_object) == 0 and len(list(xml_object.items())) == 0:
-            return {"data": ""}, []
-        return {"data": etree.tostring(xml_object, pretty_print=True, encoding="unicode")}, []
-
-    def definition_to_xml(self, resource_fs):  # pylint: disable=unused-argument
-        """Return an XML Element from stored data, or an empty element if data is empty."""
-        if self.data:
-            return etree.fromstring(self.data)
-        return etree.Element(self.category)
