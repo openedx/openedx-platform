@@ -15,7 +15,6 @@ import traceback
 import unicodedata
 
 import yaml
-from six import text_type
 
 from scripts.user_retirement.utils.edx_api import (
     CredentialsApi,
@@ -113,7 +112,7 @@ def _config_with_drive_or_exit(fail_func, config_fail_code, google_fail_code, co
         # they are using the same characters. Otherwise accented characters will not match.
         for org in config['org_partner_mapping']:
             partner = config['org_partner_mapping'][org]  # noqa: F841
-            config['org_partner_mapping'][org] = [unicodedata.normalize('NFKC', text_type(partner)) for partner in
+            config['org_partner_mapping'][org] = [unicodedata.normalize('NFKC', str(partner)) for partner in
                                                   config['org_partner_mapping'][org]]
     except Exception as exc:  # pylint: disable=broad-except
         fail_func(config_fail_code, 'Failed to read config file {}'.format(config_file), exc)  # noqa: UP032
@@ -141,7 +140,7 @@ def _setup_lms_api_or_exit(fail_func, fail_code, config):
 
         config['LMS'] = LmsApi(lms_base_url, lms_base_url, client_id, client_secret)
     except Exception as exc:  # pylint: disable=broad-except
-        fail_func(fail_code, text_type(exc))
+        fail_func(fail_code, str(exc))
 
 
 def _setup_all_apis_or_exit(fail_func, fail_code, config):

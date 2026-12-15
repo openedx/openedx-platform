@@ -24,7 +24,6 @@ from googleapiclient.errors import HttpError
 # underscore, but the next best thing is literally copying this ~40 line
 # function verbatim.
 from googleapiclient.http import MediaIoBaseUpload, _should_retry_response
-from six import iteritems, text_type
 
 from scripts.user_retirement.utils.utils import batch
 
@@ -126,10 +125,10 @@ class BaseApiClient:
         # corresponding response within a batch response.
         request_object_to_request_id = dict(zip(  # noqa: B905
             requests,
-            (text_type(n) for n in count()),
+            (str(n) for n in count()),
         ))
         # Create a flipped mapping for convenience.
-        request_id_to_request_object = {v: k for k, v in iteritems(request_object_to_request_id)}
+        request_id_to_request_object = {v: k for k, v in request_object_to_request_id.items()}
 
         def batch_callback(request_id, response, exception):  # pylint: disable=unused-argument,missing-docstring
             """
@@ -144,7 +143,7 @@ class BaseApiClient:
                     # In this case, probably nothing can be done, so we just give up on this particular request and
                     # do not include it in the responses dict.
                     LOG.error(u'Error processing request {}'.format(request_object).encode('utf-8'))  # noqa: UP025, UP032
-                    LOG.error(text_type(exception).encode('utf-8'))
+                    LOG.error(str(exception).encode('utf-8'))
             else:
                 responses[request_object] = response
                 LOG.info(u'Successfully processed request {}.'.format(request_object).encode('utf-8'))  # noqa: UP025, UP032
