@@ -123,6 +123,7 @@ class HasAuthzReadAccessTest(CourseTestCase):
     """
 
     def allows(self, user, course_key=None, kwargs=None):
+        """Whether ``user`` passes the permission on a view that checks COURSES_VIEW_FILES."""
         request = RequestFactory().get("/")
         request.user = user
         view = SimpleNamespace(
