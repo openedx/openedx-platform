@@ -60,6 +60,12 @@ class LibraryTestCase(ModuleStoreTestCase):
     def _create_library(self, org="org", library="lib", display_name="Test Library", user=None):
         """
         Helper method used to create a library, with `user` (default: self.user) as its admin.
+
+        Legacy libraries can no longer be created through Studio, but existing ones are kept in
+        the modulestore until they are migrated to Content Libraries: courses still use them as
+        the source of Randomized Content Blocks, and they can still be listed and exported for
+        migration. So the library is created directly in the modulestore, and `user` gets the
+        admin role that Studio used to give the library's creator.
         """
         user = user or self.user
         new_lib = LibraryFactory.create(
