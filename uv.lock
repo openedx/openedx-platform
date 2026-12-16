@@ -1860,7 +1860,7 @@ wheels = [
 
 [[package]]
 name = "edx-bulk-grades"
-version = "2.1.0"
+version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -1870,9 +1870,9 @@ dependencies = [
     { name = "slumber" },
     { name = "super-csv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/4b/c62f9c312e7d009bdc5a0580d2e0dfc71677dfaef1df96db1e02f6f85b45/edx_bulk_grades-2.1.0.tar.gz", hash = "sha256:fc2bca4cbf12d628d4a3d3506260c01de60d360ac3a3d0531bafae4b4caf050d", size = 34650, upload-time = "2026-11-03T13:33:53.813Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6d/19/ebcb1ba7a387d1568f8088253b997d2ff63d4d5e6119519017f81fbe78f5/edx_bulk_grades-2.1.1.tar.gz", hash = "sha256:5d3c1d72615b47826304472b8c6ace7d542a7535bb5762aa95d74eba52ce1ced", size = 35870, upload-time = "2026-12-16T14:15:18.325Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/78/da/25562e28e71ff12a795d6f3b4f5919f88de9c216570de569fd92438e81e1/edx_bulk_grades-2.1.0-py3-none-any.whl", hash = "sha256:34104bbbfc7569fb56d048ba703856fef42ee4aaf42f6d31f7a4d342195668b6", size = 30585, upload-time = "2026-11-03T13:33:52.579Z" },
+    { url = "https://files.pythonhosted.org/packages/61/e1/33947d366f1b72bbcf138e9e9098b1b97802a4edcc6a52c75bf00e940376/edx_bulk_grades-2.1.1-py3-none-any.whl", hash = "sha256:aca8f7bd6844f9c4ef1b7ee5d04bbf5db426ff172b7c2aa704bfe4e8416bf836", size = 32075, upload-time = "2026-12-16T14:15:17.073Z" },
 ]
 
 [[package]]

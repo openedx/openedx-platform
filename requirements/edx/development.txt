@@ -481,7 +481,7 @@ edx-api-doc-tools==3.1.0
     # via openedx-authz
 edx-auth-backends==5.1.1
     # via openedx-platform
-edx-bulk-grades==2.1.0
+edx-bulk-grades==2.1.1
     # via
     #   openedx-platform
     #   staff-graded-xblock
