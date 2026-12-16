@@ -29,7 +29,7 @@ class StatusTestCase(CacheIsolationTestCase):
     """
     Base class for tests that change course statuses.
 
-    The statuses are cached in the default cache, so these tests need to clear
+    The statuses are cached in the request cache, so these tests need to clear
     it (as ``CacheIsolationTestCase`` does), or the statuses they set could leak
     into later tests.
     """
@@ -48,9 +48,6 @@ class GetSetStatusTest(StatusTestCase):
     """
     Tests for getting and setting course statuses.
     """
-
-    # Use a real default cache, even under LMS test settings (where it's a DummyCache), to test the caching.
-    ENABLED_CACHES = ["default"]
 
     def test_default_is_legacy(self):
         assert api.get_course_asset_backend_status(COURSE_KEY) == Status.LEGACY
@@ -87,9 +84,9 @@ class GetSetStatusTest(StatusTestCase):
             assert api.get_course_asset_backend_status(COURSE_KEY) == Status.LEGACY
         with self.assertNumQueries(0):
             assert api.get_course_asset_backend_status(COURSE_KEY) == Status.LEGACY
-        # It's still cached in the default cache when the request ends:
+        # It's only cached until the request ends:
         RequestCache.clear_all_namespaces()
-        with self.assertNumQueries(0):
+        with self.assertNumQueries(1):
             assert api.get_course_asset_backend_status(COURSE_KEY) == Status.LEGACY
 
     def test_cache_cleared_on_change(self):
