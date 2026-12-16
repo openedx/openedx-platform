@@ -54,6 +54,15 @@ class GetSetStatusTest(StatusTestCase):
         # Including for courses with no CourseRun:
         assert api.get_course_asset_backend_status(RERUN_KEY) == Status.LEGACY
 
+    def test_old_style_key_without_run(self):
+        """
+        Old-style asset URLs don't include the run, so neither do their keys.
+        """
+        asset_key = StaticContent.get_location_from_path("/c4x/OpenedX/Backend/asset/file.txt")
+        assert asset_key.course_key.run is None
+        with self.assertNumQueries(0):
+            assert api.get_course_asset_backend_status(asset_key.course_key) == Status.LEGACY
+
     @ddt.data(Status.LEGACY, Status.IN_PROGRESS, Status.MIGRATED)
     def test_set_status(self, status):
         api.set_course_asset_backend_status(COURSE_KEY, status)
