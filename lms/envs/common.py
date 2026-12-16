@@ -98,6 +98,20 @@ DISPLAY_HISTOGRAMS_TO_STAFF = False  # For large courses this slows down coursew
 
 REROUTE_ACTIVATION_EMAIL = False  # nonempty string = address for all activation emails
 
+# .. toggle_name: settings.ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Mount django-oauth-toolkit's self-service application- and
+#   token-management views (applications/, applications/register/, authorized_tokens/, etc.)
+#   under /_o/. These are disabled by default because they are gated by login only, which
+#   lets any authenticated user register an OAuth2 application (GHSA-877g-9m6g-mqrf). When
+#   enabled, the views are mounted but restricted to staff users. Operators should normally
+#   manage applications through Django admin or /api-admin/ and leave this off.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-12-11
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/security/advisories/GHSA-877g-9m6g-mqrf
+ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI = False
+
 ENABLE_DISCUSSION_HOME_PANEL = False
 
 # .. toggle_name: settings.ENABLE_DISCUSSION_EMAIL_DIGEST
@@ -363,6 +377,8 @@ SOCIAL_AUTH_PIPELINE = [
     'social_core.pipeline.social_auth.social_uid',
     'social_core.pipeline.social_auth.auth_allowed',
     'social_core.pipeline.social_auth.social_user',
+    # No-op, kept so the step indexes of logins paused across an upgrade still line up.
+    # Remove it through a deprecation.
     'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_login_api',
     'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_oauth',
     'common.djangoapps.third_party_auth.pipeline.get_username',
