@@ -835,7 +835,7 @@ openedx-atlas==0.7.0
     #   openedx-forum
 openedx-authz==1.23.1
     # via -r requirements/edx/kernel.in
-openedx-calc==5.0.0
+openedx-calc==5.0.1
     # via
     #   -r requirements/edx/kernel.in
     #   xblocks-contrib

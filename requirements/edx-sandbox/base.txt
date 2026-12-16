@@ -53,7 +53,7 @@ numpy==1.26.4
     #   matplotlib
     #   openedx-calc
     #   scipy
-openedx-calc==5.0.0
+openedx-calc==5.0.1
     # via -r requirements/edx-sandbox/base.in
 packaging==26.2
     # via matplotlib
