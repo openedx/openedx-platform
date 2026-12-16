@@ -185,27 +185,18 @@ def _extract_local_html_path(olx: str) -> str | None:
 @contextmanager
 def override_export_fs(block):
     """
-    Hack that makes some legacy XBlocks which inherit `XmlMixin.add_xml_to_node`
-    instead of the usual `XmlSerialization.add_xml_to_node` serializable to a string.
-    This is needed for the OLX export API.
+    Prepare a block to be serialized as a single OLX node, capturing any extra files in memory.
 
-    Originally, `add_xml_to_node` was `XModuleDescriptor`'s method and was migrated to `XmlMixin`
-    as part of the content core platform refactoring. It differs from `XmlSerialization.add_xml_to_node`
-    in that it relies on `XmlMixin.export_to_file` (or `CustomTagBlock.export_to_file`) method to control
-    whether a block has to be exported as two files (one .olx pointing to one .xml) file, or a single XML node.
+    Yields an in-memory filesystem which stands in for `block.runtime.export_fs`. Blocks write
+    supplementary files there, such as video transcripts.
 
-    For most legacy blocks, `export_to_file` returns `True` by default.
-    The only exception is `CustomTagBlock`, for which this method was originally developed, as customtags don't
-    have to be exported as separate files.
+    If the block has an `export_to_file()` method, it is replaced on this instance with one that
+    returns False. Blocks get that method from `XmlMixin` or from xblocks-core's `LegacyXmlMixin`.
+    Without the replacement, their `add_xml_to_node` would write the definition to a separate .xml
+    file and leave only a pointer tag in the node. Blocks without the method always export inline.
 
-    This method temporarily replaces a block's runtime's `export_fs` system with an in-memory filesystem.
-    Also, it overrides the block's `export_to_file()` to prevent the XBlock export code from exporting it
-    as two files (one .olx pointing to one .xml file). Child blocks get their own override when they are
-    serialized.
-
-    Although `XModuleDescriptor` has been removed a long time ago, we have to keep this hack untill the legacy
-    `add_xml_to_node` implementation is removed in favor of `XmlSerialization.add_xml_to_node`, which itself
-    is a hard task involving refactoring of `CourseExportManager`.
+    This affects only `block`. Callers must serialize each child block separately, inside its own
+    `override_export_fs`, instead of letting `block` export its children.
     """
     fs = WrapFS(MemoryFS())
     fs.makedir('course')
