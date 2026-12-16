@@ -26,3 +26,13 @@ class TestClearRequestCache(TestCase):
     def test_clear_cache_celery(self):
         self._dummy_task.apply(args=(self,)).get()
         assert not self._get_cache().get_cached_response('cache_key').is_found
+
+    @shared_task
+    def _reading_task(self):
+        """ A task that reports whether the request cache holds a value. """
+        return self._get_cache().get_cached_response('cache_key').is_found
+
+    @override_settings(CLEAR_REQUEST_CACHE_ON_TASK_COMPLETION=True)
+    def test_clear_cache_before_celery_task(self):
+        self._get_cache().set("cache_key", "left over")
+        assert not self._reading_task.apply(args=(self,)).get()
