@@ -514,6 +514,34 @@ class VideoDownloadViewTest(CourseTestCase):
         assert VideoDownloadThrottle in VideoDownloadView.throttle_classes
         assert VideoDownloadThrottle.rate is not None
 
+    def test_rate_limit_not_shared_with_other_user_throttles(self):
+        """
+        The download throttle keeps its own request history. Requests counted
+        by another throttle in DRF's default ``user`` scope don't use up the
+        download limit, and that throttle's shorter window doesn't trim the
+        download history.
+        """
+        from django.core.cache import cache
+        from rest_framework.request import Request
+        from rest_framework.test import APIRequestFactory
+        from rest_framework.throttling import UserRateThrottle
+
+        from cms.djangoapps.contentstore.rest_api.v1.views.videos import VideoDownloadThrottle
+
+        class OtherUserThrottle(UserRateThrottle):
+            rate = '1000/minute'
+
+        request = Request(APIRequestFactory().put(self.url))
+        request.user = self.user
+        download_throttle = VideoDownloadThrottle()
+        other_throttle = OtherUserThrottle()
+        assert download_throttle.get_cache_key(request, None) != other_throttle.get_cache_key(request, None)
+
+        cache.clear()
+        for _ in range(download_throttle.num_requests):
+            assert other_throttle.allow_request(request, None)
+        assert VideoDownloadThrottle().allow_request(request, None)
+
     @patch("openedx.core.lib.url_utils.requests.get")
     def test_zip_entry_left_alone_when_content_type_unknown(self, mock_get):
         """
