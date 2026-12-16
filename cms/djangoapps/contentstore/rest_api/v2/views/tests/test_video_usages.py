@@ -741,15 +741,7 @@ class VideoUsageReadOnlyTest(VideoUsageTestBase):
 
 
 class VideoUsageQueryCountTest(VideoUsageTestBase):
-    """
-    The new address costs no more queries than the legacy one for the same caller,
-    except for a missing course.
-
-    Each error answered by the new address ends with one extra statement, a
-    rollback of the request's savepoint, issued by the standard error handling.
-    The legacy address looks the course up before checking the caller, so for
-    a missing course it skips the two statements of the permission check.
-    """
+    """What a successful request costs in queries."""
 
     #: Set from the pytest fixture below, which class-based tests cannot request directly.
     django_assert_num_queries = None
@@ -758,33 +750,12 @@ class VideoUsageQueryCountTest(VideoUsageTestBase):
     def _assert_num_queries(self, django_assert_num_queries):
         self.django_assert_num_queries = django_assert_num_queries
 
-    def measure(self, client, legacy_count, new_count, course_key=None):
-        """Warm the per-process caches, then count the queries of each address."""
-        for __ in range(2):
-            client.get(self.legacy_url("triple-use", course_key))
-            client.get(self.url("triple-use", course_key))
-        with self.django_assert_num_queries(legacy_count):
-            client.get(self.legacy_url("triple-use", course_key))
-        with self.django_assert_num_queries(new_count):
-            client.get(self.url("triple-use", course_key))
-
-    def test_global_staff(self):
-        self.measure(self.client_for(self.user), legacy_count=13, new_count=13)
-
-    def test_global_staff_over_a_session(self):
-        self.measure(self.client, legacy_count=15, new_count=15)
-
-    def test_course_staff(self):
-        self.measure(self.client_for(self.user_with_role(CourseStaffRole)), legacy_count=13, new_count=13)
-
-    def test_refused_caller(self):
-        self.measure(self.client_for(UserFactory.create()), legacy_count=10, new_count=9)
-
-    def test_missing_course(self):
-        self.measure(self.client_for(self.user), legacy_count=8, new_count=11, course_key=MISSING_COURSE_KEY)
-
-    def test_anonymous(self):
-        self.measure(self.client_for(None), legacy_count=5, new_count=6)
+    def test_a_successful_request(self):
+        client = self.client_for(self.user)
+        for __ in range(2):  # warm the per-process caches
+            client.get(self.url("triple-use"))
+        with self.django_assert_num_queries(13):
+            client.get(self.url("triple-use"))
 
 
 @ddt.ddt

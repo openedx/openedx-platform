@@ -52,8 +52,8 @@ urlpatterns = [
         name="course_video_usage_detail",
     ),
     path(
-        "courses/<course_key:course_key>/video_archives/",
+        "courses/<course_key:course_key>/videos_archive/",
         CourseVideoArchiveView.as_view(),
-        name="course_video_archive_list",
+        name="course_videos_archive",
     ),
 ]

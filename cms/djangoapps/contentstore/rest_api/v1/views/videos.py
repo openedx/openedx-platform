@@ -146,6 +146,9 @@ class CourseVideosView(DeveloperErrorViewMixin, APIView):
 class VideoUsageView(DeveloperErrorViewMixin, APIView):
     """
     View for course video usage locations.
+
+    Deprecated: use ``GET /api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/``
+    instead. See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833.
     """
     @extend_schema(
         parameters=[
@@ -192,6 +195,9 @@ class VideoUsageView(DeveloperErrorViewMixin, APIView):
 class VideoDownloadView(DeveloperErrorViewMixin, APIView):
     """
     View for course video downloads.
+
+    Deprecated: use ``POST /api/authoring/v2/courses/{course_key}/videos_archive/``
+    instead. See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833.
     """
     throttle_classes = (VideoDownloadThrottle,)
 

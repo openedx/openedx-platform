@@ -125,7 +125,12 @@ class CourseVideoArchiveView(StandardizedErrorMixin, APIView):
         },
     )
     def post(self, request, course_key):
-        """Stream an archive of the requested videos of the course."""
+        """
+        Stream an archive of the requested videos of the course.
+
+        This only reads, but it is a POST because the list of video URLs and
+        names can be too long for a query string.
+        """
         ensure_course_exists(course_key)
         # The view declares no serializer_class: documentation generators read
         # it as the response body as well, and the response is a binary archive.

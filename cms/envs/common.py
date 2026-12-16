@@ -665,7 +665,7 @@ EXTENDED_VIDEO_TRANSCRIPT_LANGUAGES = []
 # .. setting_description: Per-user rate limit applied to the Studio
 #    video-download endpoints
 #    (``PUT /api/contentstore/v1/videos/{course_id}/download`` and
-#    ``POST /api/authoring/v2/courses/{course_key}/video_archives/``, which
+#    ``POST /api/authoring/v2/courses/{course_key}/videos_archive/``, which
 #    share one budget). Bounds how often a single course author can initiate a
 #    multi-video zip download.
 # Rate format: DRF ``UserRateThrottle`` rate string. See

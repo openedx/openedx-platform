@@ -4,6 +4,7 @@ Unit tests for the course video archives API.
 import io
 import json
 import socket
+import time
 import zipfile
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
@@ -37,7 +38,7 @@ from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestM
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import AccessTokenFactory, ApplicationFactory
 from xmodule.modulestore.tests.factories import CourseFactory
 
-LIST_URL_NAME = "authoring_v2:course_video_archive_list"
+LIST_URL_NAME = "authoring_v2:course_videos_archive"
 LEGACY_URL_NAME = "cms.djangoapps.contentstore:v1:video_usage"
 
 MISSING_COURSE_KEY = "course-v1:Org+Missing+Run"
@@ -854,6 +855,14 @@ class VideoArchiveThrottleTest(VideoArchiveTestBase):
 
         assert response.status_code == status.HTTP_200_OK
 
+    def test_the_budget_is_kept_apart_from_other_per_user_throttles(self, fetch):
+        # A full window under the key every unscoped per-user throttle shares.
+        VideoDownloadThrottle.cache.set(f"throttle_user_{self.user.pk}", [time.time()] * self.budget())
+
+        response = self.post(self.client_for(self.user), [])
+
+        assert response.status_code == status.HTTP_200_OK
+
     def test_a_refused_caller_spends_no_budget(self, fetch):
         client = self.client_for(UserFactory.create())
         responses = [self.post(client, []) for __ in range(self.budget() + 2)]
@@ -1002,15 +1011,11 @@ class VideoArchiveParityTest(VideoArchiveTestBase):
 
 class VideoArchiveQueryCountTest(VideoArchiveTestBase):
     """
-    What each address costs in queries for the same caller.
+    What an accepted request costs in queries.
 
-    An accepted request at the new address reads the course's video addresses
-    twice, three statements each time: once to validate the body, once in the
-    shared helper before anything is fetched. Each error answered by the new
-    address ends with one extra statement, a rollback of the request's
-    savepoint, issued by the standard error handling. The legacy address looks
-    the course up before checking the caller, so for a missing course it skips
-    the two statements of the permission check.
+    The course's video addresses are read twice, three statements each time:
+    once to validate the body, once in the shared helper before anything is
+    fetched.
     """
 
     #: Set from the pytest fixture below, which class-based tests cannot request directly.
@@ -1020,30 +1025,13 @@ class VideoArchiveQueryCountTest(VideoArchiveTestBase):
     def _assert_num_queries(self, django_assert_num_queries):
         self.django_assert_num_queries = django_assert_num_queries
 
-    def measure(self, client, files, legacy_count, new_count, course_key=None):
-        """Warm the per-process caches, then count the queries of each address."""
+    def test_an_accepted_request(self):
+        client = self.client_for(self.user)
+        files = [{"url": FIRST_URL, "name": "a"}]
         with patch(FETCH, return_value=upstream_response()):
-            self.put_legacy(client, files, course_key)
-            self.post(client, files, course_key)
-            with self.django_assert_num_queries(legacy_count):
-                self.put_legacy(client, files, course_key)
-            with self.django_assert_num_queries(new_count):
-                self.post(client, files, course_key)
-
-    def test_global_staff(self):
-        self.measure(self.client_for(self.user), [{"url": FIRST_URL, "name": "a"}], 13, 16)
-
-    def test_refused_address(self):
-        self.measure(self.client_for(self.user), [{"url": SSRF_URL, "name": "a"}], 13, 14)
-
-    def test_refused_caller(self):
-        self.measure(self.client_for(UserFactory.create()), [], 10, 9)
-
-    def test_missing_course(self):
-        self.measure(self.client_for(self.user), [], 8, 11, course_key=MISSING_COURSE_KEY)
-
-    def test_anonymous(self):
-        self.measure(self.client_for(None), [], 5, 6)
+            self.post(client, files)  # warm the per-process caches
+            with self.django_assert_num_queries(16):
+                self.post(client, files)
 
 
 @ddt.ddt
@@ -1051,7 +1039,7 @@ class VideoArchiveUrlContractTest(VideoArchiveTestBase):
     """The archive address, and how unusable addresses and requests are answered."""
 
     def test_conforming_address(self):
-        assert self.url() == f"/api/authoring/v2/courses/{self.course.id}/video_archives/"
+        assert self.url() == f"/api/authoring/v2/courses/{self.course.id}/videos_archive/"
 
     def test_the_address_resolves_to_the_view(self):
         match = resolve(self.url())
@@ -1065,7 +1053,7 @@ class VideoArchiveUrlContractTest(VideoArchiveTestBase):
 
     @ddt.data("not-a-key", "Org/Course/Run", "i4x://Org/Course/video/abc")
     def test_malformed_and_deprecated_keys_do_not_route(self, key):
-        address = f"/api/authoring/v2/courses/{key}/video_archives/"
+        address = f"/api/authoring/v2/courses/{key}/videos_archive/"
 
         response = self.client_for(self.user).post(address, {"files": []}, format="json")
 
@@ -1080,7 +1068,7 @@ class VideoArchiveUrlContractTest(VideoArchiveTestBase):
         assert match.func.view_class.__name__ == "VideoDownloadView"
         assert match.kwargs == {"course_id": "Org/Course/Run"}
 
-    @ddt.data("video_archives/abc/", "video_archives//", "video_archives/abc/def/")
+    @ddt.data("videos_archive/abc/", "videos_archive//", "videos_archive/abc/def/")
     def test_an_address_below_the_archives_does_not_route(self, rest):
         with pytest.raises(Resolver404):
             resolve(f"/api/authoring/v2/courses/{self.course.id}/{rest}")

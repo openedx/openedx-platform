@@ -2,11 +2,7 @@
 
 from rest_framework import serializers
 
-from cms.djangoapps.contentstore.video_storage_handlers import (
-    _video_download_url_policy,
-    get_course_video_download_urls,
-)
-from openedx.core.lib.url_utils import UnsafeURLError, validate_safe_url
+from cms.djangoapps.contentstore.video_storage_handlers import get_refused_video_download_urls
 
 
 class VideoArchiveFileSerializer(serializers.Serializer):  # pylint: disable=abstract-method
@@ -51,20 +47,7 @@ class VideoArchiveRequestSerializer(serializers.Serializer):  # pylint: disable=
         """
         if not files:
             return files
-        allowed_urls = get_course_video_download_urls(str(self.context["course_key"]))
-        policy = _video_download_url_policy()
-        refused = [file["url"] for file in files if not _is_fetchable(file["url"], allowed_urls, policy)]
+        refused = get_refused_video_download_urls(str(self.context["course_key"]), [file["url"] for file in files])
         if refused:
             raise serializers.ValidationError([f"Invalid video download url: {url}" for url in refused])
         return files
-
-
-def _is_fetchable(url, allowed_urls, policy):
-    """Whether ``url`` is one of ``allowed_urls`` and passes the download URL policy."""
-    if url not in allowed_urls:
-        return False
-    try:
-        validate_safe_url(url, **policy)
-    except UnsafeURLError:
-        return False
-    return True

@@ -35,7 +35,7 @@ from common.djangoapps.student.tests.factories import UserFactory
 from xmodule.modulestore.tests.factories import CourseFactory
 
 USAGE_PATH = "/api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/"
-ARCHIVE_PATH = "/api/authoring/v2/courses/{course_key}/video_archives/"
+ARCHIVE_PATH = "/api/authoring/v2/courses/{course_key}/videos_archive/"
 LEGACY_USAGE_PATH = "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage"
 LEGACY_DOWNLOAD_PATH = "/api/contentstore/v1/videos/{course_id}/download"
 
@@ -87,7 +87,7 @@ class VideoRoutesTest(TestCase):
     # namespace, so only these are pinned.
     ROUTE_NAMES = (
         "course_video_usage_detail",
-        "course_video_archive_list",
+        "course_videos_archive",
     )
 
     def test_the_shared_legacy_name_without_a_video_id_reverses_to_the_download_route(self):
@@ -256,7 +256,7 @@ class CmsSchemaDocumentTest(TestCase):
         published = {
             path
             for path in published_document()["paths"]
-            if path.startswith("/api/authoring/") and {"video_usages", "video_archives"} & set(path.split("/"))
+            if path.startswith("/api/authoring/") and {"video_usages", "videos_archive"} & set(path.split("/"))
         }
 
         assert published == {USAGE_PATH, ARCHIVE_PATH}
@@ -276,7 +276,7 @@ class CmsSchemaDocumentTest(TestCase):
         document = published_document()
 
         assert document["paths"][USAGE_PATH]["get"]["operationId"] == "v2_courses_video_usages_retrieve"
-        assert document["paths"][ARCHIVE_PATH]["post"]["operationId"] == "v2_courses_video_archives_create"
+        assert document["paths"][ARCHIVE_PATH]["post"]["operationId"] == "v2_courses_videos_archive_create"
         assert document["paths"][LEGACY_USAGE_PATH]["get"]["operationId"] == "v1_videos_usage_retrieve"
         assert document["paths"][LEGACY_DOWNLOAD_PATH]["put"]["operationId"] == "v1_videos_download_update"
 
@@ -294,7 +294,7 @@ class CmsSchemaDocumentTest(TestCase):
             holders[operation_id].append((path, method))
 
         assert holders["v2_courses_video_usages_retrieve"] == [(USAGE_PATH, "get")]
-        assert holders["v2_courses_video_archives_create"] == [(ARCHIVE_PATH, "post")]
+        assert holders["v2_courses_videos_archive_create"] == [(ARCHIVE_PATH, "post")]
 
     # Published operations nothing supersedes: the neighbours of the two
     # superseded ones, other Studio resources, and the new addresses. Resources
@@ -430,7 +430,7 @@ class StudioApiDocsTest(TestCase):
     post-processing hooks.
     """
 
-    ARCHIVE_DOCS_PATH = "/api/authoring/v2/courses/{course_key}/video_archives/"
+    ARCHIVE_DOCS_PATH = "/api/authoring/v2/courses/{course_key}/videos_archive/"
     USAGE_DOCS_PATH = "/api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/"
 
     def document(self):
