@@ -4413,7 +4413,7 @@ wheels = [
 
 [[package]]
 name = "openedx-calc"
-version = "5.1.0"
+version = "5.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxml" },
@@ -4423,9 +4423,9 @@ dependencies = [
     { name = "six" },
     { name = "sympy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a1/5e/f78e1ba0f58a7c6cdb905d04a1a718d079562abc8264b753e4d8b2b857ad/openedx_calc-5.1.0.tar.gz", hash = "sha256:461e166d94cedb117d4347c0f109d86f046d7dd5170907b85b7654a0c0b902cd", size = 94000, upload-time = "2026-09-30T15:34:32.922Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c9/8b/130cf356279527407ab2f731cfc86dfbf7f6a49ed03fc73f0aeafbc44bb9/openedx_calc-5.1.1.tar.gz", hash = "sha256:3da8de1d977eb69272f1860f8e19b1b6eb7afea3a3d684288b2c6212359d6d2f", size = 99969, upload-time = "2026-12-16T14:16:18.731Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/5a/6ddb17240519bc3018dbf51bef57ad54e1306de020394430f843f910e894/openedx_calc-5.1.0-py3-none-any.whl", hash = "sha256:e26f7e433700e134e9f7e06162fec46746a61740119cc854b70bf1e3d56a372f", size = 37248, upload-time = "2026-09-30T15:34:31.317Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/f9/fee33ffbf15dc24c6a64fb4ad70a8fa277d1214b0f181bf4f72aae05b7c5/openedx_calc-5.1.1-py3-none-any.whl", hash = "sha256:2fa8a15f177be8e8ed979ad3104e88b7f2427a2bfd7e02d21ad18d9fd20490ec", size = 39222, upload-time = "2026-12-16T14:16:17.706Z" },
 ]
 
 [[package]]

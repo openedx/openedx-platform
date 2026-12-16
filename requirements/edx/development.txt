@@ -934,7 +934,7 @@ openedx-atlas==0.7.2
     #   openedx-platform
 openedx-authz==5.6.0
     # via openedx-platform
-openedx-calc==5.1.0
+openedx-calc==5.1.1
     # via
     #   openedx-platform
     #   xblocks-core
