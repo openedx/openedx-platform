@@ -94,7 +94,8 @@ class VersionedContentStoreShim(ContentStore):
 
     * ``legacy_flat_path`` is exactly the ``AssetKey`` name, and never changes.
     * ``title`` is exactly the ``displayname``, with no Unicode normalization.
-      Each save can change it.
+      Each save can change it. (Studio's upload view does NFC-normalize the
+      names of uploaded files, before saving them.)
     * ``path`` is set when the asset is first saved, and never changes. It's the
       first of these which is a valid ``Asset.path`` and corresponds to the
       ``AssetKey``:
@@ -179,6 +180,11 @@ class VersionedContentStoreShim(ContentStore):
         user uploads ``photo.png``, the only result may be ``Photo.png``. Then
         the MFE finds no conflict, and the upload replaces ``photo.png``. (The
         old version is still in the asset's history.)
+
+        The same happens if the user's file has a name that isn't NFC-normalized,
+        like ``"cafe\\u0301.txt"``: the upload view normalizes the name before
+        saving it, so it's never exactly the same as the ``displayname``. Only
+        option 2 below fixes this case (or the MFE could normalize the names).
 
         Options for fixing this:
 
