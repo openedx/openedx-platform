@@ -414,6 +414,30 @@ class UploadTestCase(AssetsTestCase):
         })
         self.assertEqual(resp.status_code, status_code)  # noqa: PT009
 
+    def test_unicode_normalization(self):
+        """
+        File names are only NFC-normalized if the course's Files are stored in
+        openedx_content.
+        """
+        nfc_name, nfd_name = "caf\u00e9 \ufb01", "cafe\u0301 \ufb01"  # The "fi" ligature is not changed by NFC
+        if self.MIGRATED_COURSE:
+            expected_name, expected_key_name = f"{nfc_name}.txt", "caf\u00e9_\ufb01.txt"
+        else:
+            expected_name, expected_key_name = f"{nfd_name}.txt", "cafe__\ufb01.txt"
+
+        resp = self.upload_asset(nfd_name)
+        assert resp.status_code == 200
+        asset = resp.json()["asset"]
+        assert asset["display_name"] == expected_name
+        assert AssetKey.from_string(asset["id"]).path == expected_key_name
+        assert contentstore().find(AssetKey.from_string(asset["id"])).name == expected_name
+
+        # Uploading the same name in NFC replaces the file if the course is migrated; otherwise it's a separate file.
+        resp = self.upload_asset(nfc_name)
+        assert resp.status_code == 200
+        _assets, count = contentstore().get_all_content_for_course(self.course.id)
+        assert count == (1 if self.MIGRATED_COURSE else 2)
+
 
 class DownloadTestCase(AssetsTestCase):
     """
