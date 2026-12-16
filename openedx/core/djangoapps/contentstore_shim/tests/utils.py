@@ -22,9 +22,9 @@ def set_course_asset_backend_status_for_test(
     ``CourseRun`` if it doesn't exist, since test courses often don't have one
     (it's normally created when the course is first published).
 
-    The status is cached, so test cases that use this must clear the cache
-    between tests (as ``CacheIsolationTestCase`` and ``ModuleStoreTestCase``
-    do).
+    The status is cached in the request cache, so test cases that use this must
+    clear it between tests (as ``CacheIsolationTestCase`` and
+    ``ModuleStoreTestCase`` do).
     """
     try:
         catalog_api.get_course_run(course_key)
