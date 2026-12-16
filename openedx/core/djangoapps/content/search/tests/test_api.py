@@ -1787,6 +1787,49 @@ class TestMeilisearchClientThreads(TestCase):
         assert results["A"] is clients["A"]
         assert api._MEILI_CLIENT is clients["A"]
 
+    def test_failed_check_after_another_thread_published_keeps_its_client(self) -> None:
+        """
+        Thread A publishes its client, then thread B's check fails: A's client must stay published.
+        """
+        both_built = threading.Barrier(2, timeout=5)
+        a_published = threading.Event()
+        clients = {}
+
+        def make_client(*args, **kwargs):
+            client = MagicMock()
+            name = threading.current_thread().name
+            clients[name] = client
+            if name == "B":
+                def health():
+                    assert a_published.wait(5)
+                    raise MeilisearchError("down")
+                client.health.side_effect = health
+            both_built.wait()
+            return client
+
+        results = {}
+
+        def get_client():
+            name = threading.current_thread().name
+            try:
+                results[name] = api._get_meilisearch_client()
+            except ConnectionError as err:
+                results[name] = err
+            finally:
+                if name == "A":
+                    a_published.set()
+
+        with patch.object(api, "MeilisearchClient", side_effect=make_client):
+            threads = [threading.Thread(target=get_client, name=name) for name in ("A", "B")]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+
+        assert results["A"] is clients["A"]
+        assert isinstance(results["B"], ConnectionError)
+        assert api._MEILI_CLIENT is clients["A"]
+
     def test_failed_check_keeps_no_client(self) -> None:
         """
         On one thread, a failed check raises and leaves no client behind, as before.
