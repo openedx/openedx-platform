@@ -121,13 +121,6 @@ def preview_applicable_aside_types(block, applicable_aside_types=None):
     ]
 
 
-def render_child_placeholder(block, view_name, context, wrap_block=None):
-    """
-    Renders a placeholder XBlock.
-    """
-    return wrap_block(block, view_name, Fragment(), context)
-
-
 def preview_layout_asides(block, context, frag, view_name, aside_frag_fns, wrap_aside=None):
     """
     Custom layout of asides for preview
@@ -242,10 +235,6 @@ def _prepare_runtime_for_preview(request, block):
     block.runtime.is_author_mode = True
     block.runtime.handler_url_override = handler_url
     block.runtime.applicable_aside_types_override = preview_applicable_aside_types
-    block.runtime.render_child_placeholder = partial(
-        render_child_placeholder,
-        wrap_block=block.runtime.wrap_xblock
-    )
     block.runtime.layout_asides_override = partial(
         preview_layout_asides,
         wrap_aside=block.runtime.wrap_aside
@@ -354,7 +343,6 @@ def _studio_wrap_xblock(xblock, view, frag, context, display_name_only=False):
         template_context = {
             'xblock_context': context,
             'xblock': xblock,
-            'show_preview': context.get('show_preview', True),
             'content': frag.content,
             'is_root': is_root,
             'is_reorderable': is_reorderable,
