@@ -4385,7 +4385,7 @@ wheels = [
 
 [[package]]
 name = "openedx-authz"
-version = "5.6.0"
+version = "6.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -4406,9 +4406,9 @@ dependencies = [
     { name = "openedx-filters" },
     { name = "pycasbin" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/74/29aba338a9251db9d241a8cef0848e2339b36d486be3d250c311cfe907a2/openedx_authz-5.6.0.tar.gz", hash = "sha256:7a807a9a915850c84bbae3cec6223bbd412e81a69d57e45621e5d7b66098a2f4", size = 994518, upload-time = "2026-12-07T21:43:44.258Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/e8/0fa4d0dfd5a4889b45fdfdaea1b5df6ebbb2d3b62262f6e3eaf99c4908c2/openedx_authz-6.0.0.tar.gz", hash = "sha256:2126ef84b3c4f5f16a75d40c2abafe31752c773e6a2b6d845116bb012cc65ae0", size = 1000872, upload-time = "2026-12-16T11:02:22.172Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ad/aa/6fa5594e9f3eb93f1f7684744a2b7da88829c5fe865c4dd9eea78a23d213/openedx_authz-5.6.0-py3-none-any.whl", hash = "sha256:281eecb367f70e16abdea8bbcb5ad2ec734bfc78884a5baf5411637f559e8fee", size = 271966, upload-time = "2026-12-07T21:43:42.758Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/66/966468f153cf34702af7c3bdbe7791119b0fe79fdc12e78a9678512b113f/openedx_authz-6.0.0-py3-none-any.whl", hash = "sha256:52f97072a68e435cf585661bb7479f891dad4ee3522e89e35fe3ba6c488ebdca", size = 263199, upload-time = "2026-12-16T11:02:20.514Z" },
 ]
 
 [[package]]
@@ -4444,9 +4444,9 @@ dependencies = [
     { name = "rules" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/3f/4413d282cb40f2850bb47b31280617387bc09539686fc925b8134b916edc/openedx_core-1.42.0.tar.gz", hash = "sha256:7bd393166d167e52fb86580c81a4f982dc1ce51cbeee96134c6d394d4efd49d1", size = 1254450, upload-time = "2026-12-15T14:46:18.4143Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/16/3f/4413d282cb40f2850bb47b31280617387bc09539686fc925b8134b916edc/openedx_core-1.42.0.tar.gz", hash = "sha256:7bd393166d167e52fb86580c81a4f982dc1ce51cbeee96134c6d394d4efd49d1", size = 1254450, upload-time = "2026-12-15T14:46:18.414Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/24/f8ca09354033fc53a50910a8452ab278fb8196e60a932923300adac2d76c/openedx_core-1.42.0-py3-none-any.whl", hash = "sha256:f87a86dd1cdc57b10e903714d4845e483964ade3b2599755028d45d93fd5c6da", size = 500137, upload-time = "2026-12-15T14:46:16.84251Z" },
+    { url = "https://files.pythonhosted.org/packages/88/24/f8ca09354033fc53a50910a8452ab278fb8196e60a932923300adac2d76c/openedx_core-1.42.0-py3-none-any.whl", hash = "sha256:f87a86dd1cdc57b10e903714d4845e483964ade3b2599755028d45d93fd5c6da", size = 500137, upload-time = "2026-12-15T14:46:16.842Z" },
 ]
 
 [[package]]
