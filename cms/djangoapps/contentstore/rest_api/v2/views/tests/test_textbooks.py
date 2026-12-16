@@ -12,7 +12,7 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import resolve, reverse
 from edx_rest_framework_extensions.testing import assert_error_envelope
-from openedx_authz.constants.roles import COURSE_AUDITOR, COURSE_LIMITED_STAFF, COURSE_STAFF
+from openedx_authz.authz import COURSE_AUDITOR, COURSE_LIMITED_STAFF, COURSE_STAFF
 from openedx_authz.models.engine import PolicyCacheControl
 from rest_framework.test import APIClient
 
@@ -546,10 +546,10 @@ class CourseTextbooksSchemaTest(CourseTestCase):
                 "$ref": "#/components/schemas/ErrorResponse"
             }, code
 
-    def test_the_legacy_operation_is_unchanged(self):
+    def test_the_legacy_operation_keeps_its_id_and_is_marked_deprecated(self):
         operation = self.schema["paths"][LEGACY_TEXTBOOKS_PATH]["get"]
         assert operation["operationId"] == "v1_textbooks_retrieve"
-        assert "deprecated" not in operation
+        assert operation["deprecated"] is True
 
 
 class CmsSchemaFilterTest(CourseTestCase):

@@ -101,7 +101,6 @@
             'utility': 'js/src/utility',
             'draggabilly': 'js/vendor/draggabilly',
             'bootstrap': 'common/js/vendor/bootstrap.bundle',
-            'hls': 'common/js/vendor/hls',
             'tinymce': 'js/vendor/tinymce/js/tinymce/tinymce.full.min',
             'jquery.tinymce': 'js/vendor/tinymce/js/tinymce/jquery.tinymce.min',
         },
@@ -221,9 +220,6 @@
             // global namespace instead of being registered in require.
             'draggabilly': {
                 exports: 'Draggabilly'
-            },
-            'hls': {
-                exports: 'Hls'
             }
         },
         config: {

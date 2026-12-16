@@ -3,8 +3,7 @@ Utility functions for third_party_auth
 """
 
 import datetime
-import ipaddress
-from urllib.parse import urlparse
+import logging
 from zoneinfo import ZoneInfo
 
 import dateutil.parser
@@ -18,10 +17,35 @@ from social_core.pipeline.social_auth import associate_by_email
 from common.djangoapps.student.models import email_exists_or_retired, username_exists_or_retired
 from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig, SAMLProviderData
 from openedx.core.djangolib.markup import Text
+from openedx.core.lib.url_utils import UnsafeURLError, safe_get, validate_safe_url
 
 from . import provider
 
+log = logging.getLogger(__name__)
+
 SAML_XML_NS = 'urn:oasis:names:tc:SAML:2.0:metadata'  # The SAML Metadata XML namespace
+
+# Key in a provider's ``other_settings`` JSON that tells us the provider only
+# ever sends e-mail addresses it has verified, so an e-mail match may link an
+# SSO identity to an existing account even without a verified-e-mail claim.
+TRUST_EMAIL_FOR_LINKING_SETTING = 'TRUST_EMAIL_FOR_LINKING'
+
+# Claims providers use to say the e-mail address they sent has been verified:
+# ``email_verified`` is the OpenID Connect claim (Google, Apple, Okta, Auth0,
+# Keycloak); ``verified_email`` is Google's older userinfo field.
+#   OpenID Connect Core 1.0, Standard Claims:
+#     https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims
+#   Google's ID token claims (its sample payload sends ``"email_verified": "true"``
+#   as a string, which is why strings are accepted below):
+#     https://developers.google.com/identity/openid-connect/openid-connect#obtainuserinfo
+#   Google OAuth2 v2 userinfo ``verified_email``:
+#     https://www.googleapis.com/discovery/v1/apis/oauth2/v2/rest
+VERIFIED_EMAIL_CLAIMS = ('email_verified', 'verified_email')
+
+# safe_get follows redirects itself so that it can validate each hop. This is
+# the same number requests uses; it is more than any IdP needs, the point is
+# only that there is a limit.
+SAML_METADATA_MAX_REDIRECTS = 30
 
 
 class MetadataParseError(Exception):
@@ -29,65 +53,69 @@ class MetadataParseError(Exception):
     pass  # pylint: disable=unnecessary-pass
 
 
-class SAMLMetadataURLError(Exception):
+class SAMLMetadataURLError(UnsafeURLError):
     """ A SAML metadata URL failed security validation """
     pass  # pylint: disable=unnecessary-pass
+
+
+def _saml_metadata_url_error(error):
+    """
+    Wrap an UnsafeURLError from url_utils as a SAMLMetadataURLError that names the setting.
+    """
+    message = f"SAML metadata {error}"
+    if error.reason == 'private':
+        message += " Set SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings to allow this."
+    return SAMLMetadataURLError(message, reason=error.reason)
 
 
 def validate_saml_metadata_url(url):
     """
     Validate that a SAML metadata URL is safe to fetch.
 
-    Enforces HTTPS and blocks requests to loopback, link-local, and reserved IP
-    addresses. Link-local specifically covers cloud instance metadata endpoints
-    (169.254.0.0/16, e.g. the AWS metadata service at 169.254.169.254).
-    Reserved addresses (e.g. 240.0.0.0/4) are IETF-assigned ranges that are
-    never routable on real networks.
+    Enforces HTTPS and applies the checks in
+    ``openedx.core.lib.url_utils.validate_safe_url``: loopback, link-local,
+    reserved, unspecified, multicast and cloud metadata addresses are blocked,
+    and hostnames are resolved and every address checked.
 
     Private IP ranges (RFC 1918: 10.x, 172.16.x, 192.168.x) are also blocked by
     default, since most Open edX deployments fetch SAML metadata from public IdPs.
     Operators running in a private network where the SAML IdP has a private IP can
     opt out by setting SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings.
 
-    Limitation: IP address checks only apply to literal IPs in the URL. Hostname-
-    based URLs are not validated against the IP blocklists. Operators are encouraged
-    to complement this with network-level egress filtering that blocks outbound
-    connections from the Open edX server to link-local (169.254.0.0/16) and RFC
-    1918 private address ranges.
+    This only checks one URL. Use fetch_saml_metadata_response to fetch, which
+    also checks every redirect.
 
     Raises SAMLMetadataURLError if the URL fails validation.
     """
-    parsed = urlparse(url)
-
-    if parsed.scheme != 'https':
-        raise SAMLMetadataURLError(
-            f"SAML metadata URL must use HTTPS, got scheme: {parsed.scheme!r}"
-        )
-
-    hostname = parsed.hostname
-    if not hostname:
-        raise SAMLMetadataURLError("SAML metadata URL has no hostname")
-
     try:
-        addr = ipaddress.ip_address(hostname)
-    except ValueError:
-        # hostname is a domain name, not a numeric IP literal — pass through.
-        return
-
-    # Loopback, link-local, and reserved ranges are never legitimate SAML IdP
-    # addresses regardless of deployment topology.
-    if addr.is_loopback or addr.is_link_local or addr.is_reserved:
-        raise SAMLMetadataURLError(
-            f"SAML metadata URL hostname is a forbidden IP address: {addr}"
+        validate_safe_url(
+            url,
+            require_https=True,
+            allow_private_ips=settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS,
         )
+    except UnsafeURLError as error:
+        raise _saml_metadata_url_error(error) from error
 
-    # Private ranges are blocked by default but can be allowed via Django settings
-    # for deployments where the SAML IdP lives on the same private network.
-    if addr.is_private and not settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS:
-        raise SAMLMetadataURLError(
-            f"SAML metadata URL hostname is a private IP address: {addr}. "
-            "Set SAML_METADATA_URL_ALLOW_PRIVATE_IPS = True in Django settings to allow this."
+
+def fetch_saml_metadata_response(url):
+    """
+    Fetch a SAML metadata URL, validating it and every redirect it follows.
+
+    Raises SAMLMetadataURLError if any URL fails validation or there are too
+    many redirects, and the requests exceptions for network errors. The caller
+    checks the status of the returned response.
+    """
+    try:
+        return safe_get(
+            url,
+            require_https=True,
+            allow_private_ips=settings.SAML_METADATA_URL_ALLOW_PRIVATE_IPS,
+            max_redirects=SAML_METADATA_MAX_REDIRECTS,
+            timeout=30,
+            verify=True,
         )
+    except UnsafeURLError as error:
+        raise _saml_metadata_url_error(error) from error
 
 
 def parse_metadata_xml(xml, entity_id):
@@ -238,21 +266,117 @@ def is_oauth_provider(backend_name, **kwargs):
     return False
 
 
+def _is_true(value):
+    """ True for a boolean True or the string "true" (any case). """
+    return value is True or (isinstance(value, str) and value.lower() == 'true')
+
+
+def email_verified_claim(response):
+    """
+    Return what the provider's response says about the e-mail address it sent.
+
+    True if a verified-e-mail claim says it is verified, False if a claim is present
+    and says anything else (an explicit "not verified" always wins over another
+    claim saying verified), None if the response carries no such claim.  The claim
+    can arrive as the string "true" rather than a boolean (Google's documented ID
+    token sample does this).
+    """
+    if not isinstance(response, dict):
+        return None
+    values = [response[claim] for claim in VERIFIED_EMAIL_CLAIMS if claim in response]
+    if not values:
+        return None
+    return all(_is_true(value) for value in values)
+
+
+def is_email_verified_by_provider(response):
+    """
+    Return True if the provider's response says the e-mail address it sent is verified.
+    """
+    return email_verified_claim(response) is True
+
+
+def provider_trusts_email_for_linking(current_provider):
+    """
+    Return True if the operator marked this provider as one whose e-mail addresses can be trusted for linking.
+
+    Set with ``{"TRUST_EMAIL_FOR_LINKING": true}`` in the provider configuration's
+    "Other settings" JSON.  Only use it for an identity provider that verifies, or
+    tightly controls, the e-mail addresses it sends.  It applies only when the
+    provider sends no verified-e-mail claim; an explicit "not verified" about the
+    address being matched is refused.
+    """
+    if current_provider is None:
+        return False
+    try:
+        return _is_true(current_provider.get_setting(TRUST_EMAIL_FOR_LINKING_SETTING))
+    except (KeyError, AttributeError):
+        return False
+
+
 def get_associated_user_by_email_response(backend, details, user, *args, **kwargs):
     """
-    Gets the user associated by the `associate_by_email` social auth method
-    """
+    Gets the user associated by the `associate_by_email` social auth method.
 
+    An SSO identity is only linked to an existing account by e-mail when the
+    provider says the address is verified, or sends no verified-e-mail claim and
+    the operator has marked the provider as trusted for linking.  This helper never
+    links staff or superuser accounts; they link by signing in with their password
+    once.  (The enterprise SAML step in edx-enterprise does its own linking.)
+
+    Returns a tuple of the association response (or None) and whether it may be used.
+    """
+    # Nothing to link: the pipeline already has a user, or there is no e-mail to match.
+    if user or not (details or {}).get('email'):
+        return (None, False)
+
+    current_provider = provider.Registry.get_from_pipeline({'backend': backend.name, 'kwargs': kwargs})
+    provider_name = current_provider.provider_id if current_provider else backend.name
+
+    # Only trust the e-mail if the provider says it verified it, or it sends no claim
+    # and the operator has vouched for the provider.  An explicit "not verified" about
+    # the address being matched is never overridden.
+    response = kwargs.get('response')
+    claim = email_verified_claim(response)
+    # The claim is about the response's own ``email``; it says nothing about an
+    # address the backend took from another field (eg. identityserver3's
+    # ``email_claim_key``), so such a match is treated as if there were no claim.
+    response_email = response.get('email') if isinstance(response, dict) else None
+    if claim is not None and (
+        not isinstance(response_email, str) or response_email.lower() != details['email'].lower()
+    ):
+        claim = None
+    if not (claim is True or (claim is None and provider_trusts_email_for_linking(current_provider))):
+        log.info(
+            '[THIRD_PARTY_AUTH] Not linking by e-mail: provider %s did not say the e-mail is verified '
+            '(claim: %s, %s: %s).',
+            provider_name, claim, TRUST_EMAIL_FOR_LINKING_SETTING, provider_trusts_email_for_linking(current_provider),
+        )
+        return (None, False)
+
+    # None when the pipeline already has a user, the provider sent no e-mail,
+    # or no account has that e-mail.  Raises if several accounts share it.
     association_response = associate_by_email(backend, details, user, *args, **kwargs)
 
-    if (
-        association_response and
-        association_response.get('user')
-    ):
-        # Only return the user matched by email if their email has been activated.
-        # Otherwise, an illegitimate user can create an account with another user's
-        # email address and the legitimate user would now login to the illegitimate
-        # account.
-        return (association_response, association_response['user'].is_active)
+    # No account to link: nothing matched, or the pipeline already had a user.
+    if not (association_response and association_response.get('user')):
+        return (None, False)
 
-    return (None, False)
+    matched_user = association_response['user']
+
+    # Only return the user matched by email if their email has been activated.
+    # Otherwise, an illegitimate user can create an account with another user's
+    # email address and the legitimate user would now login to the illegitimate
+    # account.
+    if not matched_user.is_active:
+        return (None, False)
+
+    # Never auto link the accounts that run the instance by e-mail alone.
+    if matched_user.is_staff or matched_user.is_superuser:
+        log.info(
+            '[THIRD_PARTY_AUTH] Not linking by e-mail: matched account %s is staff or superuser; it must sign in '
+            'with its password to link provider %s.', matched_user.id, provider_name,
+        )
+        return (None, False)
+
+    return (association_response, True)

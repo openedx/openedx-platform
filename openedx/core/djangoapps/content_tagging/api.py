@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+from collections import Counter
 from itertools import groupby
 from typing import Iterator  # noqa: UP035
 
@@ -160,6 +161,8 @@ def get_all_object_tags(
 
     Includes any tags applied to the course/library as a whole.
     Returns a tuple with a dictionary of grouped object tag values for all blocks and a dictionary of taxonomies.
+    Archived object tags, and those whose tag or taxonomy is archived, are left out.
+    Tags from disabled taxonomies are included.
 
     If `prefetch_orgs` is set, then the returned ObjectTag taxonomies will have their TaxonomyOrgs prefetched,
     which makes checking permissions faster.
@@ -181,10 +184,10 @@ def get_all_object_tags(
     if block_id_prefix:
         object_id_clause |= Q(object_id__startswith=block_id_prefix)
 
-    all_object_tags = ObjectTag.objects.filter(
+    all_object_tags = ObjectTag.objects.unarchived().filter(
         Q(tag__isnull=False, tag__taxonomy__isnull=False),
         object_id_clause,
-    ).select_related("tag__taxonomy").order_by("object_id")
+    ).select_related("tag__taxonomy").order_by("object_id", "id")
 
     if prefetch_orgs:
         all_object_tags = all_object_tags.prefetch_related("tag__taxonomy__taxonomyorg_set")
@@ -296,7 +299,12 @@ def set_exported_object_tags(
     exported_tags: TagValuesByTaxonomyIdDict,
 ) -> None:
     """
-    Sets the tags for the given exported content object.
+    Replace the object's tags with the tags from an export.
+
+    Every object tag of the object is removed first, and a deletion-locked one is archived instead of deleted.
+    ``exported_tags`` maps a taxonomy export id to that taxonomy's tag values. Tags from a taxonomy archived on this
+    instance are skipped, with no placeholder. Tags from a taxonomy that does not exist on this instance become
+    placeholder object tags.
     """
     content_key_str = str(content_key)
 
@@ -307,13 +315,19 @@ def set_exported_object_tags(
         if not tags_values:
             continue
 
-        taxonomy = oel_tagging.get_taxonomy_by_export_id(str(taxonomy_export_id))
+        export_id = str(taxonomy_export_id)
+        # Not get_taxonomy_by_export_id(), which returns None for an archived taxonomy.
+        taxonomy = Taxonomy.objects.filter(export_id=export_id).first()
+        if taxonomy is not None and taxonomy.archived:
+            # No placeholder is created either, because a later resync would link the placeholder to the archived
+            # taxonomy.
+            continue
         oel_tagging.tag_object(
             object_id=content_key_str,
             taxonomy=taxonomy,
             tags=tags_values,
             create_invalid=True,
-            taxonomy_export_id=str(taxonomy_export_id),
+            taxonomy_export_id=export_id,
         )
 
         # .. event_implemented_name: CONTENT_OBJECT_ASSOCIATIONS_CHANGED
@@ -343,6 +357,7 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
     with open(csv_path, 'r') as csv_file:  # noqa: UP015
         csv_reader = csv.DictReader(csv_file)
         tags_in_blocks = list(csv_reader)
+        export_ids_in_file = [key for key in (csv_reader.fieldnames or []) if key not in ['Type', 'Name', 'ID']]
 
     def get_exported_tags(block) -> TagValuesByTaxonomyIdDict:
         """
@@ -356,6 +371,11 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
         return result
 
     course_key = CourseKey.from_string(str(course_id))
+    # set_exported_object_tags() skips these taxonomies, so count their tag values here, once for the whole import.
+    archived_export_ids = set(
+        Taxonomy.objects.filter(archived=True, export_id__in=export_ids_in_file).values_list("export_id", flat=True)
+    )
+    skipped_by_taxonomy: Counter[str] = Counter()
 
     for block in tags_in_blocks:
         exported_tags = get_exported_tags(block)
@@ -370,6 +390,13 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
         else:
             block_key = course_key.make_usage_key(block_type, block_id)
             set_exported_object_tags(block_key, exported_tags)
+
+        for taxonomy_export_id, tags_values in exported_tags.items():
+            if str(taxonomy_export_id) in archived_export_ids:
+                skipped_by_taxonomy[str(taxonomy_export_id)] += len(tags_values)
+
+    for export_id, count in skipped_by_taxonomy.items():
+        log.info("Course tag import for %s skipped %d tags from archived taxonomy %s", course_key, count, export_id)
 
 
 def copy_object_tags(

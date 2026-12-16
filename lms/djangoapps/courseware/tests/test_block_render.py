@@ -52,9 +52,13 @@ from xblock.runtime import (  # pylint: disable=wrong-import-order
     Mixologist,  # pylint: disable=wrong-import-order
 )
 from xblock.test.tools import TestRuntime  # pylint: disable=wrong-import-order
+from xblock_html import HtmlBlock
+from xblock_lti import LTIBlock
+from xblock_problem import ProblemBlock
 from xblock_problem.capa.testing.response_xml_factory import (
     OptionResponseXMLFactory,  # pylint: disable=reimported
 )
+from xblock_video import VideoBlock  # pylint: disable=wrong-import-order
 
 from common.djangoapps.course_modes.models import CourseMode  # pylint: disable=reimported
 from common.djangoapps.student.models import CourseEnrollment, anonymous_id_for_user
@@ -96,10 +100,8 @@ from openedx.core.djangoapps.oauth_dispatch.tests.factories import AccessTokenFa
 from openedx.core.lib.courses import course_image_url
 from openedx.core.lib.gating import api as gating_api
 from openedx.core.lib.url_utils import quote_slashes
-from xmodule.capa_block import ProblemBlock
 from xmodule.contentstore.django import contentstore
-from xmodule.html_block import AboutBlock, CourseInfoBlock, HtmlBlock, StaticTabBlock
-from xmodule.lti_block import LTIBlock
+from xmodule.html_block import AboutBlock, CourseInfoBlock, StaticTabBlock
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import XBlockI18nService, modulestore
 from xmodule.modulestore.tests.django_utils import (
@@ -116,7 +118,6 @@ from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-impor
 )
 from xmodule.modulestore.tests.test_asides import AsideTestType  # pylint: disable=wrong-import-order
 from xmodule.services import RebindUserServiceError
-from xmodule.video_block import VideoBlock  # pylint: disable=wrong-import-order
 from xmodule.x_module import STUDENT_VIEW, ModuleStoreRuntime  # pylint: disable=wrong-import-order
 
 TEST_DATA_DIR = settings.COMMON_TEST_DATA_ROOT
@@ -266,22 +267,6 @@ class BlockRenderTestCase(SharedModuleStoreTestCase, LoginEnrollmentTestCase):
         self.mock_user.id = 1
         self.request_factory = RequestFactoryNoCsrf()
 
-        # Construct a mock block for the modulestore to return
-        self.mock_block = MagicMock()
-        self.mock_block.id = 1
-        self.dispatch = 'score_update'
-
-        # Construct a 'standard' xqueue_callback url
-        self.callback_url = reverse(
-            'xqueue_callback',
-            kwargs=dict(
-                course_id=str(self.course_key),
-                userid=str(self.mock_user.id),
-                mod_id=self.mock_block.id,
-                dispatch=self.dispatch
-            )
-        )
-
     def tearDown(self):
         OverrideFieldData.provider_classes = None
         super().tearDown()
@@ -316,63 +301,6 @@ class BlockRenderTestCase(SharedModuleStoreTestCase, LoginEnrollmentTestCase):
         # See if the url got rewritten to the target link
         # note if the URL mapping changes then this assertion will break
         assert '/courses/' + str(self.course_key) + '/jump_to_id/vertical_test' in html
-
-    def test_xqueue_callback_success(self):
-        """
-        Test for happy-path xqueue_callback
-        """
-        fake_key = 'fake key'
-        xqueue_header = json.dumps({'lms_key': fake_key})
-        data = {
-            'xqueue_header': xqueue_header,
-            'xqueue_body': 'hello world',
-        }
-
-        # Patch getmodule to return our mock block
-        with patch('lms.djangoapps.courseware.block_render.load_single_xblock', return_value=self.mock_block):
-            # call xqueue_callback with our mocked information
-            request = self.request_factory.post(self.callback_url, data)
-            render.xqueue_callback(
-                request,
-                str(self.course_key),
-                self.mock_user.id,
-                self.mock_block.id,
-                self.dispatch
-            )
-
-        # Verify that handle ajax is called with the correct data
-        request.POST._mutable = True  # pylint: disable=protected-access
-        request.POST['queuekey'] = fake_key
-        self.mock_block.handle_ajax.assert_called_once_with(self.dispatch, request.POST)
-
-    def test_xqueue_callback_missing_header_info(self):
-        data = {
-            'xqueue_header': '{}',
-            'xqueue_body': 'hello world',
-        }
-
-        with patch('lms.djangoapps.courseware.block_render.load_single_xblock', return_value=self.mock_block):
-            # Test with missing xqueue data
-            with pytest.raises(Http404):  # noqa: PT012
-                request = self.request_factory.post(self.callback_url, {})
-                render.xqueue_callback(
-                    request,
-                    str(self.course_key),
-                    self.mock_user.id,
-                    self.mock_block.id,
-                    self.dispatch
-                )
-
-            # Test with missing xqueue_header
-            with pytest.raises(Http404):  # noqa: PT012
-                request = self.request_factory.post(self.callback_url, data)
-                render.xqueue_callback(
-                    request,
-                    str(self.course_key),
-                    self.mock_user.id,
-                    self.mock_block.id,
-                    self.dispatch
-                )
 
     def _get_dispatch_url(self):
         """Helper to get dispatch URL for testing xblock callback."""
@@ -608,21 +536,6 @@ class TestHandleXBlockCallback(SharedModuleStoreTestCase, LoginEnrollmentTestCas
         self.location = self.course_key.make_usage_key('chapter', 'Overview')
         self.mock_user = UserFactory.create()
         self.request_factory = RequestFactoryNoCsrf()
-
-        # Construct a mock block for the modulestore to return
-        self.mock_block = MagicMock()
-        self.mock_block.id = 1
-        self.dispatch = 'score_update'
-
-        # Construct a 'standard' xqueue_callback url
-        self.callback_url = reverse(
-            'xqueue_callback', kwargs={
-                'course_id': str(self.course_key),
-                'userid': str(self.mock_user.id),
-                'mod_id': self.mock_block.id,
-                'dispatch': self.dispatch
-            }
-        )
 
     def _mock_file(self, name='file', size=10):
         """Create a mock file object for testing uploads"""
@@ -2971,14 +2884,7 @@ class LmsModuleSystemShimTest(SharedModuleStoreTestCase):
         assert rendered == '<div id="hi" ns="main">Testing the MakoService</div>\n'
 
     @override_settings(COURSES_WITH_UNSAFE_CODE=[r'course-v1:edX\+LmsModuleShimTest\+2021_Fall'])
-    def test_can_execute_unsafe_code_when_allowed(self):
-        assert self.block.runtime.can_execute_unsafe_code()
-
-    @override_settings(COURSES_WITH_UNSAFE_CODE=[r'course-v1:edX\+full\+2021_Fall'])
-    def test_cannot_execute_unsafe_code_when_disallowed(self):
-        assert not self.block.runtime.can_execute_unsafe_code()
-
-    def test_cannot_execute_unsafe_code(self):
+    def test_cannot_execute_unsafe_code_even_when_listed(self):
         assert not self.block.runtime.can_execute_unsafe_code()
 
     @override_settings(PYTHON_LIB_FILENAME=PYTHON_LIB_FILENAME)

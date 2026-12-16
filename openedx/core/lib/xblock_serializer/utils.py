@@ -13,12 +13,11 @@ from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import AssetKey, CourseKey
 
 from common.djangoapps.static_replace import replace_static_urls
-from xmodule.assetstore.assetmgr import AssetManager
 from xmodule.contentstore.content import StaticContent
+from xmodule.contentstore.django import contentstore
 from xmodule.exceptions import NotFoundError
 from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.util.sandboxing import course_code_library_asset_name
-from xmodule.xml_block import XmlMixin
 
 from .data import StaticFile
 
@@ -32,7 +31,7 @@ def get_asset_content_from_path(course_key, asset_path):
     """
     try:
         asset_key = StaticContent.get_asset_key_from_path(course_key, asset_path)
-        return AssetManager.find(asset_key)
+        return contentstore().find(asset_key)
     except (ItemNotFoundError, NotFoundError):
         return None
 
@@ -108,7 +107,7 @@ def get_python_lib_zip_if_using(olx: str, course_id: CourseKey) -> StaticFile | 
         python_lib_filename = course_code_library_asset_name()
         asset_key = StaticContent.get_asset_key_from_path(course_id, python_lib_filename)
         # Now, it seems like this capa problem uses python_lib.zip - but does it exist in the course?
-        if AssetManager.find(asset_key, throw_on_not_found=False):
+        if contentstore().find(asset_key, throw_on_not_found=False):
             url = '/' + str(StaticContent.compute_location(course_id, python_lib_filename))
             return StaticFile(name=python_lib_filename, url=url, data=None)
     return None
@@ -141,7 +140,7 @@ def get_js_input_files_if_using(olx: str, course_id: CourseKey) -> [StaticFile]:
     if html_file_fullpath:
         html_filename = html_file_fullpath.split('/')[-1]
         asset_key = StaticContent.get_asset_key_from_path(course_id, html_filename)
-        html_file_content = AssetManager.find(asset_key, throw_on_not_found=False)
+        html_file_content = contentstore().find(asset_key, throw_on_not_found=False)
         if html_file_content:
             static_assets = _extract_static_assets(str(html_file_content.data))
             for static_asset in static_assets:
@@ -186,26 +185,18 @@ def _extract_local_html_path(olx: str) -> str | None:
 @contextmanager
 def override_export_fs(block):
     """
-    Hack that makes some legacy XBlocks which inherit `XmlMixin.add_xml_to_node`
-    instead of the usual `XmlSerialization.add_xml_to_node` serializable to a string.
-    This is needed for the OLX export API.
+    Prepare a block to be serialized as a single OLX node, capturing any extra files in memory.
 
-    Originally, `add_xml_to_node` was `XModuleDescriptor`'s method and was migrated to `XmlMixin`
-    as part of the content core platform refactoring. It differs from `XmlSerialization.add_xml_to_node`
-    in that it relies on `XmlMixin.export_to_file` (or `CustomTagBlock.export_to_file`) method to control
-    whether a block has to be exported as two files (one .olx pointing to one .xml) file, or a single XML node.
+    Yields an in-memory filesystem which stands in for `block.runtime.export_fs`. Blocks write
+    supplementary files there, such as video transcripts.
 
-    For the legacy blocks (`AnnotatableBlock` for instance) `export_to_file` returns `True` by default.
-    The only exception is `CustomTagBlock`, for which this method was originally developed, as customtags don't
-    have to be exported as separate files.
+    If the block has an `export_to_file()` method, it is replaced on this instance with one that
+    returns False. Blocks get that method from `XmlMixin` or from xblocks-core's `LegacyXmlMixin`.
+    Without the replacement, their `add_xml_to_node` would write the definition to a separate .xml
+    file and leave only a pointer tag in the node. Blocks without the method always export inline.
 
-    This method temporarily replaces a block's runtime's `export_fs` system with an in-memory filesystem.
-    Also, it abuses the `XmlMixin.export_to_file` API to prevent the XBlock export code from exporting
-    each block as two files (one .olx pointing to one .xml file).
-
-    Although `XModuleDescriptor` has been removed a long time ago, we have to keep this hack untill the legacy
-    `add_xml_to_node` implementation is removed in favor of `XmlSerialization.add_xml_to_node`, which itself
-    is a hard task involving refactoring of `CourseExportManager`.
+    This affects only `block`. Callers must serialize each child block separately, inside its own
+    `override_export_fs`, instead of letting `block` export its children.
     """
     fs = WrapFS(MemoryFS())
     fs.makedir('course')
@@ -216,13 +207,12 @@ def override_export_fs(block):
     if hasattr(block, 'export_to_file'):
         old_export_to_file = block.export_to_file
         block.export_to_file = lambda: False
-    old_global_export_to_file = XmlMixin.export_to_file
-    XmlMixin.export_to_file = lambda _: False  # So this applies to child blocks that get loaded during export
-    yield fs
-    block.runtime.export_fs = old_export_fs
-    if hasattr(block, 'export_to_file'):
-        block.export_to_file = old_export_to_file
-    XmlMixin.export_to_file = old_global_export_to_file
+    try:
+        yield fs
+    finally:
+        block.runtime.export_fs = old_export_fs
+        if hasattr(block, 'export_to_file'):
+            block.export_to_file = old_export_to_file
 
 
 def openedx_core_def_key_from_modulestore_usage_key(usage_key):

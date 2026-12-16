@@ -11,7 +11,7 @@ import ddt
 import pytz
 from django.core.exceptions import PermissionDenied
 from django.utils.translation import gettext as _
-from openedx_authz.constants.roles import COURSE_STAFF
+from openedx_authz.authz import COURSE_STAFF
 from search.api import perform_search
 
 from cms.djangoapps.contentstore.courseware_index import CoursewareSearchIndexer, SearchIndexingError
@@ -29,7 +29,7 @@ from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-impor
     check_mongo_calls,
 )
 
-from ..course import _deprecated_blocks_info, course_outline_initial_state, reindex_course_and_check_access
+from ..course import course_outline_initial_state, deprecated_blocks_info, reindex_course_and_check_access
 
 
 @ddt.ddt
@@ -190,7 +190,7 @@ class TestCourseOutline(CourseTestCase):
         # get updated course_block
         course_block = modulestore().get_item(self.course.location)
 
-        info = _deprecated_blocks_info(course_block, block_types)
+        info = deprecated_blocks_info(course_block, block_types)
         self._verify_deprecated_info(
             course_block.id,
             course_block.advanced_modules,
@@ -215,7 +215,7 @@ class TestCourseOutline(CourseTestCase):
         self._create_test_data(course_block, create_blocks=True, block_types=enabled_block_types)
         # get updated course_module
         course_block = modulestore().get_item(self.course.location)
-        info = _deprecated_blocks_info(course_block, deprecated_block_types)
+        info = deprecated_blocks_info(course_block, deprecated_block_types)
         self._verify_deprecated_info(
             course_block.id,
             course_block.advanced_modules,
@@ -314,7 +314,7 @@ class TestCourseReIndex(CourseTestCase):
         self.assertContains(response, self.SUCCESSFUL_RESPONSE)
         self.assertEqual(response.status_code, 200)  # noqa: PT009
 
-    @mock.patch('xmodule.html_block.HtmlBlock.index_dictionary')
+    @mock.patch('xblock_html.HtmlBlock.index_dictionary')
     def test_reindex_course_search_index_error(self, mock_index_dictionary):
         """
         Test json response with mocked error data for html
@@ -355,7 +355,7 @@ class TestCourseReIndex(CourseTestCase):
             course_id=str(self.course.id))
         self.assertEqual(response['total'], 1)  # noqa: PT009
 
-    @mock.patch('xmodule.video_block.VideoBlock.index_dictionary')
+    @mock.patch('xblock_video.VideoBlock.index_dictionary')
     def test_reindex_video_error_json_responses(self, mock_index_dictionary):
         """
         Test json response with mocked error data for video
@@ -377,7 +377,7 @@ class TestCourseReIndex(CourseTestCase):
         with self.assertRaises(SearchIndexingError):  # noqa: PT027
             reindex_course_and_check_access(self.course.id, self.user)
 
-    @mock.patch('xmodule.html_block.HtmlBlock.index_dictionary')
+    @mock.patch('xblock_html.HtmlBlock.index_dictionary')
     def test_reindex_html_error_json_responses(self, mock_index_dictionary):
         """
         Test json response with mocked error data for html
@@ -465,7 +465,7 @@ class TestCourseReIndex(CourseTestCase):
             course_id=str(self.course.id))
         self.assertEqual(response['total'], 1)  # noqa: PT009
 
-    @mock.patch('xmodule.video_block.VideoBlock.index_dictionary')
+    @mock.patch('xblock_video.VideoBlock.index_dictionary')
     def test_indexing_video_error_responses(self, mock_index_dictionary):
         """
         Test do_course_reindex response with mocked error data for video
@@ -487,7 +487,7 @@ class TestCourseReIndex(CourseTestCase):
         with self.assertRaises(SearchIndexingError):  # noqa: PT027
             CoursewareSearchIndexer.do_course_reindex(modulestore(), self.course.id)
 
-    @mock.patch('xmodule.html_block.HtmlBlock.index_dictionary')
+    @mock.patch('xblock_html.HtmlBlock.index_dictionary')
     def test_indexing_html_error_responses(self, mock_index_dictionary):
         """
         Test do_course_reindex response with mocked error data for html

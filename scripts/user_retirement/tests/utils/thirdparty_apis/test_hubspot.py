@@ -1,13 +1,13 @@
 """
 Tests for the Sailthru API functionality
 """
+import importlib
 import logging
 import os
 import unittest
 from unittest import mock
 
 import requests_mock
-from six.moves import reload_module
 
 # This module is imported separately solely so it can be re-loaded below.
 from scripts.user_retirement.utils.thirdparty_apis import hubspot_api
@@ -18,7 +18,7 @@ from scripts.user_retirement.utils.thirdparty_apis.hubspot_api import HubspotAPI
 # Change the number of retries for Hubspot API's delete_user call to 1.
 # Then reload hubspot_api so only a single retry is performed.
 os.environ['RETRY_HUBSPOT_MAX_ATTEMPTS'] = "1"
-reload_module(hubspot_api)  # pylint: disable=too-many-function-args
+importlib.reload(hubspot_api)
 
 
 @requests_mock.Mocker()

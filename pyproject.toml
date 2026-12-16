@@ -48,7 +48,6 @@ dependencies = [
     "edx-ace",
     "edx-auth-backends", # Allow Studio to use LMS SSO
     "edx-bulk-grades", # LMS REST API for managing bulk grading operations
-    "edx-ccx-keys",
     "edx-celeryutils",
     "edx-completion",
     "edx-django-release-util", # Release utils for the edx release pipeline
@@ -60,7 +59,7 @@ dependencies = [
     "edx-event-bus-kafka>=5.6.0", # edx-event-bus-kafka 5.6.0 adds support for putting client ids on event producers/consumers; Kafka implementation of event bus
     "edx-event-bus-redis",
     "edx-milestones",
-    "edx-opaque-keys>=2.12.0",
+    "edx-opaque-keys>=5.0.0", # edx-opaque-keys 5 provides ccx_keys, which used to come from edx-ccx-keys
     "edx-organizations",
     "edx-proctoring>=2.0.1",
     "edx-rest-api-client",
@@ -121,6 +120,7 @@ dependencies = [
     "pytz", # Time zone information database
     "PyYAML", # Used to parse XModule resource templates
     "redis", # celery task broker
+    "regex", # Used by sanitize_body in lms/djangoapps/discussion/django_comment_client/utils.py
     "requests-oauthlib", # Simplifies use of OAuth via the requests library, used for CCX and LTI
     "random2",
     "rules", # Django extension for rules-based authorization checks
@@ -180,7 +180,6 @@ testing = [
     "edx-lint", # pylint extensions for Open edX repositories
     "factory-boy", # Library for creating test fixtures, used in many tests
     "freezegun", # Pinning the freezegun version because 0.3.13 is causing failures which have also been reported on the git repo by public.; Allows tests to mock the output of assorted datetime module functions
-    "httpretty", # Library for mocking HTTP requests, used in many tests
     "import-linter", # Tool for making assertions about which modules can import which others
     "mock", # Deprecated alias to standard library `unittest.mock`
     "ruff", # Fast Python linter and formatter
@@ -195,6 +194,7 @@ testing = [
     "pytest-randomly", # pytest plugin to randomly order tests
     "pytest-reportlog", # Per-test timing data including setup/teardown (used for shard rebalancing)
     "pytest-xdist[psutil]", # Parallel execution of tests on multiple CPU cores or hosts
+    "responses", # Mocks HTTP responses at the requests library level, used in many tests
     "singledispatch", # Backport of functools.singledispatch from Python 3.4+, used in tests of XBlock rendering
     "testfixtures", # Provides a LogCapture utility used by several tests
     "unidiff", # Required by coverage_pytest_plugin
@@ -235,18 +235,13 @@ development = [
     "vulture", # Detects possible dead/unused code, used in scripts/find-dead-code.sh
     "watchdog", # Used by `npm run watch` to auto-recompile when assets are changed
 ]
-# Alternate-Django-version test matrix groups. Each is a real, independently-resolved
-# environment (not a runtime `uv pip install` patch on top of `testing`) — see
-# [tool.uv].conflicts below, which is required for these to coexist in one uv.lock at
-# all. Currently unexercised: the CI matrices that would select one of these
-# (migrations-check.yml, unit-tests.yml) only ever run with django-version: "pinned",
-# which resolves independently via `testing`'s own (unconstrained-except-<6.0) Django
-# requirement. If re-enabling that matrix dimension, add the matching fork to
-# [tool.uv].conflicts for whichever combination gets exercised together.
-django42 = [
-    {include-group = "testing"},
-    "django>=4.2,<4.3",
-]
+# Explicit-Django-version test matrix group. A real, independently-resolved
+# environment (not a runtime `uv pip install` patch on top of `testing`). Currently
+# unexercised: the CI matrices that would select it (migrations-check.yml,
+# unit-tests.yml) only ever run with django-version: "pinned", which resolves
+# independently via `testing`'s own (unconstrained-except-<6.0) Django requirement.
+# Django 4.2 is no longer tested; its `django42` group was removed. See
+# [tool.uv].conflicts below before adding a second version.
 django52 = [
     {include-group = "testing"},
     "django>=5.2,<5.3",
@@ -258,12 +253,11 @@ ci = [
 
 [tool.uv]
 default-groups = [] # explicit, not omitted -- uv's own default-groups fallback is ["dev"]
-conflicts = [
-    [
-        { group = "django42" },
-        { group = "django52" },
-    ],
-]
+# Groups that cannot be installed together. Empty while only one explicit Django
+# version group exists; if a second `djangoNN` group is added so two versions can be
+# tested at once, list them here as one set, e.g. [[{ group = "django52" }, { group = "django60" }]],
+# otherwise uv refuses to resolve both into one lock.
+conflicts = []
 
 #  DO NOT EDIT constraint-dependencies DIRECTLY.
 #  This list is managed by `edx_lint write_uv_constraints` and will be
@@ -275,7 +269,8 @@ constraint-dependencies = [
     "elasticsearch==7.9.1",
     "social-auth-app-django<=5.4.1",
     "social-auth-core<5.0.0",
-    "pip<26.2.1",
+    "pip<=26.2.2",
+    "mysqlclient!=2.3.1",
     "celery>=5.2.2,!=5.6.1,<6.0.0",
     "django-oauth-toolkit==1.7.1",
     "django-stubs<6",
@@ -283,16 +278,15 @@ constraint-dependencies = [
     "numpy<2.0.0",
     "openedx-core<2",
     "path<16.12.0",
-    "lxml==5.3.2",
-    "xmlsec==1.3.14",
     "django-debug-toolbar<6.0.0",
     "sphinx-autoapi<3.6.1",
     "setuptools<82",
     "astroid==4.0.4",
-    "edx-enterprise==9.0.0",
+    "edx-enterprise==9.2.2",
     "djangorestframework<3.18",
     "openedx-forum<0.6.0",
     "pytest<9.2.0",
+    "lti-consumer-xblock==11.5.1",
 ]
 [tool.edx_lint]
 uv_constraints = [
@@ -362,15 +356,6 @@ uv_constraints = [
     # We are pinning this until we can upgrade to a version of elasticsearch that uses a more recent version of urllib3.
     # Issue for unpinning: https://github.com/openedx/edx-platform/issues/35126
     "elasticsearch==7.9.1",
-    # Date 2025-05-09
-    # lxml and xmlsec need to be constrained because the latest version builds against a newer
-    # version of libxml2 than what we're running with.  This leads to a version mismatch error
-    # at runtime.  You can re-produce it by running any test.
-    # If lxml is pinned in the future and you see this error, it may be that the system libxml2
-    # is now shipping the correct version and we can un-pin this.
-    # Issue: https://github.com/openedx/edx-platform/issues/36695
-    "lxml==5.3.2",
-    "xmlsec==1.3.14",
     # Date 2025-08-12
     # The newest version of the debug toolbar has a bug in it
     # https://github.com/django-commons/django-debug-toolbar/issues/2172
@@ -404,7 +389,7 @@ uv_constraints = [
     # The team that owns this package will manually bump this package rather than
     # having it pulled in automatically. This is to allow them to better control its
     # deployment and to do it in a process that works better for them.
-    "edx-enterprise==9.0.0",
+    "edx-enterprise==9.2.2",
     # Date: 2026-08-31
     # DRF 3.18.0 changes many=True validation errors from a list to a dict keyed by
     # item index, which breaks the error response shape of several write endpoints.
@@ -424,6 +409,14 @@ uv_constraints = [
     # Upstream bug: https://github.com/pylint-dev/pylint-pytest/issues/163
     # Issue for unpinning: https://github.com/openedx/openedx-platform/issues/39337
     "pytest<9.2.0",
+    # Date: 2026-11-18
+    # The reusable LTI configuration work lands in xblock-lti-consumer as a series of
+    # PRs (https://github.com/openedx/xblock-lti-consumer/pull/715 split into #753
+    # and the PRs that follow it), each released on merge. Hold the platform at the
+    # current release so the new table, data migration and runtime switch arrive in
+    # one deliberate bump once the whole feature, UI included, is ready to roll out.
+    # Remove when we are ready to roll out the new version of xblock-lti-consumer.
+    "lti-consumer-xblock==11.5.1",
 ]
 
 [tool.setuptools]
@@ -434,26 +427,26 @@ xmodule = ["js/module/*"]
 
 [project.entry-points."xblock.v1"]
 about = "xmodule.html_block:AboutBlock"
+annotatable = "xblock_annotatable:AnnotatableBlock"
 book = "xmodule.template_block:TranslateCustomTagBlock"
-annotatable = "xmodule.annotatable_block:AnnotatableBlock"
 chapter = "xmodule.seq_block:SectionBlock"
 conditional = "xmodule.conditional_block:ConditionalBlock"
 course = "xmodule.course_block:CourseBlock"
 course_info = "xmodule.html_block:CourseInfoBlock"
+discussion = "xblock_discussion:DiscussionXBlock"
 customtag = "xmodule.template_block:CustomTagBlock"
 custom_tag_template = "xmodule.template_block:CustomTagTemplateBlock"
 discuss = "xmodule.template_block:TranslateCustomTagBlock"
-discussion = "xmodule.discussion_block:DiscussionXBlock"
 error = "xmodule.error_block:ErrorBlock"
 hidden = "xmodule.hidden_block:HiddenBlock"
-html = "xmodule.html_block:HtmlBlock"
 itembank = "xmodule.item_bank_block:ItemBankBlock"
+html = "xblock_html:HtmlBlock"
 image = "xmodule.template_block:TranslateCustomTagBlock"
 library = "xmodule.library_root_xblock:LibraryRoot"
 library_content = "xmodule.library_content_block:LegacyLibraryContentBlock"
-lti = "xmodule.lti_block:LTIBlock"
-poll_question = "xmodule.poll_block:PollBlock"
-problem = "xmodule.capa_block:ProblemBlock"
+lti = "xblock_lti:LTIBlock"
+poll_question = "xblock_poll_question:PollBlock"
+problem = "xblock_problem:ProblemBlock"
 randomize = "xmodule.randomize_block:RandomizeBlock"
 sequential = "xmodule.seq_block:SequenceBlock"
 slides = "xmodule.template_block:TranslateCustomTagBlock"
@@ -461,10 +454,10 @@ split_test = "xmodule.split_test_block:SplitTestBlock"
 static_tab = "xmodule.html_block:StaticTabBlock"
 unit = "xmodule.unit_block:UnitBlock"
 vertical = "xmodule.vertical_block:VerticalBlock"
-video = "xmodule.video_block:VideoBlock"
-videoalpha = "xmodule.video_block:VideoBlock"
+video = "xblock_video:VideoBlock"
+videoalpha = "xblock_video:VideoBlock"
 videodev = "xmodule.template_block:TranslateCustomTagBlock"
-word_cloud = "xmodule.word_cloud_block:WordCloudBlock"
+word_cloud = "xblock_word_cloud:WordCloudBlock"
 wrapper = "xmodule.wrapper_block:WrapperBlock"
 
 [project.entry-points."xblock_asides.v1"]
@@ -649,7 +642,6 @@ omit = [
     "lms/djangoapps/*/features/*",
     "common/djangoapps/*/migrations/*",
     "openedx/core/djangoapps/*/migrations/*",
-    "openedx/core/djangoapps/debug/*",
     "openedx/envs/*",
     "openedx/features/*/migrations/*",
 ]

@@ -6,7 +6,6 @@ Tests for OAuth token exchange forms
 
 import unittest
 
-import httpretty
 import social_django.utils as social_utils
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import TestCase
@@ -17,15 +16,19 @@ from common.djangoapps.third_party_auth.tests.utils import (  # pylint: disable=
     ThirdPartyOAuthTestMixinFacebook,
     ThirdPartyOAuthTestMixinGoogle,
 )
+from openedx.core.djangolib.testing.utils import CacheIsolationMixin
 
 from ..forms import AccessTokenExchangeForm
 from .mixins import DOTAdapterMixin
 from .utils import TPA_FEATURE_ENABLED, TPA_FEATURES_KEY, AccessTokenExchangeTestMixin
 
 
-class AccessTokenExchangeFormTest(AccessTokenExchangeTestMixin):
+class AccessTokenExchangeFormTest(CacheIsolationMixin, AccessTokenExchangeTestMixin):
     """
     Mixin that defines test cases for AccessTokenExchangeForm
+
+    Caches are isolated so one test's provider configuration is not served,
+    stale, to the next; e-mail linking looks the provider up.
     """
     def setUp(self):
         super().setUp()
@@ -54,7 +57,6 @@ class AccessTokenExchangeFormTest(AccessTokenExchangeTestMixin):
 
 # This is necessary because cms does not implement third party auth
 @unittest.skipUnless(TPA_FEATURE_ENABLED, TPA_FEATURES_KEY + " not enabled")
-@httpretty.activate
 class DOTAccessTokenExchangeFormTestFacebook(
         DOTAdapterMixin,
         AccessTokenExchangeFormTest,
@@ -70,7 +72,6 @@ class DOTAccessTokenExchangeFormTestFacebook(
 
 # This is necessary because cms does not implement third party auth
 @unittest.skipUnless(TPA_FEATURE_ENABLED, TPA_FEATURES_KEY + " not enabled")
-@httpretty.activate
 class DOTAccessTokenExchangeFormTestGoogle(
         DOTAdapterMixin,
         AccessTokenExchangeFormTest,

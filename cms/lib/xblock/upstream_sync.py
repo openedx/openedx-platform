@@ -20,10 +20,11 @@ import typing as t
 from dataclasses import asdict, dataclass
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.utils.translation import gettext_lazy as _
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from opaque_keys.edx.locator import LibraryContainerLocator, LibraryUsageLocatorV2
+from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocatorV2, LibraryUsageLocatorV2
 from xblock.core import XBlock, XBlockMixin
 from xblock.exceptions import XBlockNotFoundError
 from xblock.fields import Integer, List, Scope, String
@@ -331,6 +332,69 @@ class UpstreamLink:
         )
 
         return result
+
+
+def require_upstream_view_permission(downstream: XBlock, user: User) -> None:
+    """
+    Check that the user can view the library that contains the upstream of ``downstream``.
+
+    Accepting or ignoring an upstream update requires this, in addition to the course
+    permissions, which callers must check on their own.
+
+    Args:
+        downstream (XBlock): A course block linked to library content.
+        user (User): The user accepting or ignoring the update.
+
+    Raises:
+        UpstreamLinkException: If the link to upstream content is missing or invalid.
+        PermissionDenied: If the user cannot view the source library.
+    """
+    upstream_key = UpstreamLink.get_for_block(downstream).upstream_key
+    assert upstream_key is not None  # get_for_block raises if there is no valid upstream
+    _require_library_view_permission(upstream_key.lib_key, user)
+
+
+def can_view_upstream_library(library_key: LibraryLocatorV2, user: User) -> bool:
+    """
+    Tell whether the user can view a source library, as required to accept or ignore its updates.
+
+    Args:
+        library_key (LibraryLocatorV2): The library that contains upstream content.
+        user (User): The user to check.
+
+    Returns:
+        bool: False if the user cannot view the library, or if it does not exist.
+    """
+    # We import this here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
+    from openedx.core.djangoapps.content_libraries import api as lib_api
+
+    try:
+        _require_library_view_permission(library_key, user)
+    except (PermissionDenied, lib_api.ContentLibraryNotFound):
+        return False
+    return True
+
+
+def _require_library_view_permission(library_key: LibraryLocatorV2, user: User) -> None:
+    """
+    Apply the rule for viewing a source library.
+
+    Args:
+        library_key (LibraryLocatorV2): The library that contains upstream content.
+        user (User): The user to check.
+
+    Raises:
+        PermissionDenied: If the user cannot view the library.
+        ContentLibraryNotFound: If the library does not exist.
+    """
+    # We import this here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
+    from openedx.core.djangoapps.content_libraries import api as lib_api
+
+    lib_api.require_permission_for_library_key(
+        library_key,
+        user,
+        permission=lib_api.permissions.CAN_VIEW_THIS_CONTENT_LIBRARY,
+    )
 
 
 def decline_sync(downstream: XBlock, user_id=None) -> None:

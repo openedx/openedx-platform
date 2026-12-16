@@ -10,9 +10,14 @@ from django.core.exceptions import ImproperlyConfigured
 from django.http import Http404
 from django.test import TestCase
 from opaque_keys.edx.locator import CourseLocator
-from openedx_authz.applets.enrollments.constants import COURSES_VIEW_ENROLLMENTS
-from openedx_authz.applets.learner_grading.constants import COURSES_VIEW_GRADEBOOK
-from openedx_authz.authz import COURSE_ADMIN, COURSE_STAFF, COURSES_MANAGE_COURSE_TEAM, COURSES_VIEW_COURSE_TEAM
+from openedx_authz.authz import (
+    COURSE_ADMIN,
+    COURSE_STAFF,
+    COURSES_MANAGE_COURSE_TEAM,
+    COURSES_VIEW_COURSE_TEAM,
+    COURSES_VIEW_ENROLLMENTS,
+    COURSES_VIEW_GRADEBOOK,
+)
 from rest_framework.test import APIRequestFactory
 
 from common.djangoapps.student.tests.factories import UserFactory
@@ -157,6 +162,16 @@ class InstructorAuthzPermissionTest(InstructorAuthzTestMixin, TestCase):
         )
 
         assert InstructorAuthzPermission().has_permission(self._request("delete"), view) == expected
+
+    def test_custom_course_id_url_kwarg(self):
+        """A view can read the course key from a differently named URL kwarg."""
+        self.assign_authz_role(self.user, COURSE_STAFF.external_key, COURSE_KEY)
+        view = FakeView(
+            authz_permissions=(COURSES_VIEW_ENROLLMENTS.identifier,), course_id_url_kwarg="course_key_string"
+        )
+        view.kwargs = {"course_key_string": str(COURSE_KEY)}
+
+        assert InstructorAuthzPermission().has_permission(self._request(), view)
 
     def test_invalid_course_key(self):
         """An invalid ``course_id`` raises ``Http404``."""
