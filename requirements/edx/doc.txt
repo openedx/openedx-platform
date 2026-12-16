@@ -513,7 +513,7 @@ edx-api-doc-tools==3.0.0
     #   openedx-authz
 edx-auth-backends==5.0.0
     # via -r requirements/edx/base.txt
-edx-bulk-grades==2.0.0
+edx-bulk-grades==2.0.1
     # via
     #   -r requirements/edx/base.txt
     #   staff-graded-xblock
