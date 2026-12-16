@@ -46,21 +46,20 @@ class CanSelectAccountsByContact(BasePermission):
 
 class IsAddressedUser(BasePermission):
     """
-    Admits a caller whose username is exactly the one the address carries.
+    Admits a caller whose own account is the one the address names.
 
-    The handlers behind this class select a record by the username in the
-    address, so that is the value compared here, character for character, and
-    the address is the only place a username is read from. Where usernames are
-    stored case-sensitively, two names differing in case alone are two
-    different names, so the comparison is exact.
+    The view resolves the address to an account, and the database decides
+    which stored name it matches. Where usernames compare without case,
+    ``Alice`` reaches ``alice``'s own account, as v1 allowed. Where they
+    compare with case, ``Alice`` is somebody else's account and is refused.
     """
 
     def has_permission(self, request, view):
-        """Return whether the address names this caller, and nobody else."""
+        """Return whether the address names this caller's own account."""
         user = request.user
         if not (user and user.is_authenticated):
             return False
-        return getattr(view, "kwargs", {}).get("username") == user.username
+        return view.addressed_account().pk == user.pk
 
 
 class IsStaffOrAbsent(BasePermission):

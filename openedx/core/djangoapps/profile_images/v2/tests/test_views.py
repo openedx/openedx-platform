@@ -521,7 +521,7 @@ class ProfileImageUploadTests(ProfileImageTestCase):
         assert self.has_image(self.owner) is False
 
     def test_a_caller_named_for_the_address_in_case_alone_may_not_set_the_image(self):
-        """The address names one account, and a name that differs in case is another name."""
+        """Another account whose name differs only in case is still another account."""
         self.sign_in_as_a_case_variant_of(self.owner)
         assert_error_envelope(
             self.upload(address=self.url),
@@ -531,19 +531,28 @@ class ProfileImageUploadTests(ProfileImageTestCase):
         assert self.stored_sizes(self.owner.username) == set()
         assert self.has_image(self.owner) is False
 
-    def test_a_name_no_account_holds_is_refused_as_somebody_elses_image(self):
+    def test_the_owner_may_name_their_account_in_another_case_where_names_ignore_case(self):
         """
-        A name nobody holds is not the caller's own, so it is refused rather than reported missing.
+        As v1's ``IsUserInUrl`` allowed. The lookup is patched to match the way MySQL does.
 
-        The refusal a caller meets at a name nobody holds is the one they meet
-        at any other account's address, which is what the published refusals
-        say happens here.
+        The sizes are stored under the account's stored name, which its image addresses use.
         """
+        self.login(self.owner)
+        with mock.patch(
+            "openedx.core.djangoapps.user_api.v2.views.accounts_named", return_value=[self.owner],
+        ):
+            response = self.upload(address=self.image_url(self.owner.username.upper()))
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.content
+        assert self.stored_sizes(self.owner.username) == self.all_sizes(self.owner.username)
+        assert self.has_image(self.owner) is True
+
+    def test_a_name_no_account_holds_is_not_found(self):
+        """The account is looked up before the caller is refused, as a read of it does."""
         self.login(self.owner)
         assert_error_envelope(
             self.upload(address=self.image_url("nobody-at-all")),
-            expected_status=status.HTTP_403_FORBIDDEN,
-            expected_type_slug="authz",
+            expected_status=status.HTTP_404_NOT_FOUND,
+            expected_type_slug="not-found",
         )
         assert self.stored_sizes("nobody-at-all") == set()
 
@@ -788,18 +797,12 @@ class ProfileImageRemovalTests(ProfileImageTestCase):
             expected_type_slug="not-found",
         )
 
-    def test_a_name_no_account_holds_is_refused_as_somebody_elses_image(self):
-        """
-        A name nobody holds is not the caller's own, so it is refused rather than reported missing.
-
-        The refusal a caller meets at a name nobody holds is the one they meet
-        at any other account's address, which is what the published refusals
-        say happens here.
-        """
+    def test_a_name_no_account_holds_is_not_found(self):
+        """The account is looked up before the caller is refused, as a read of it does."""
         assert_error_envelope(
             self.client.delete(self.image_url("nobody-at-all")),
-            expected_status=status.HTTP_403_FORBIDDEN,
-            expected_type_slug="authz",
+            expected_status=status.HTTP_404_NOT_FOUND,
+            expected_type_slug="not-found",
         )
 
 
@@ -809,9 +812,8 @@ class ProfileImageAddressedNameTests(ProfileImageTestCase):
     This address carries the name an account is stored under.
 
     The account collection reads ``me`` as the account of the caller; the
-    addresses beneath an account read the name they carry as it stands, so a
-    caller that sends ``me`` to this one is answered as a caller naming any
-    other account is.
+    addresses beneath an account read the name they carry as it stands, so
+    ``me`` here names an account nobody holds.
     """
 
     def setUp(self):
@@ -822,8 +824,8 @@ class ProfileImageAddressedNameTests(ProfileImageTestCase):
     def test_an_image_is_not_set_at_the_collections_own_name(self):
         assert_error_envelope(
             self.upload(address=self.collection_name_url),
-            expected_status=status.HTTP_403_FORBIDDEN,
-            expected_type_slug="authz",
+            expected_status=status.HTTP_404_NOT_FOUND,
+            expected_type_slug="not-found",
         )
         assert self.stored_sizes(self.owner.username) == set()
         assert self.has_image(self.owner) is False
@@ -832,8 +834,8 @@ class ProfileImageAddressedNameTests(ProfileImageTestCase):
         assert self.upload().status_code == status.HTTP_204_NO_CONTENT
         assert_error_envelope(
             self.client.delete(self.collection_name_url),
-            expected_status=status.HTTP_403_FORBIDDEN,
-            expected_type_slug="authz",
+            expected_status=status.HTTP_404_NOT_FOUND,
+            expected_type_slug="not-found",
         )
         assert self.stored_sizes(self.owner.username) == self.all_sizes(self.owner.username)
         assert self.has_image(self.owner) is True

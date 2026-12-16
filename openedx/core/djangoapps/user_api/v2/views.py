@@ -554,11 +554,8 @@ class _ResponsePresetMixin(MinimalViewMixin):
     The same holds for a field name the response cannot carry, which would
     otherwise select nothing and leave the caller with empty objects.
 
-    Both are settled as the request enters, before the address it names is
-    read or written. Which properties an answer can carry depends on the
-    caller and on the address, so the refusal comes back the same at a name
-    nobody holds as at one somebody does, and nothing is read or changed on
-    the way to it.
+    Both are settled as the request enters, once the caller is admitted and
+    before anything is read for the answer or changed.
     """
 
     #: Presets this view answers to. An empty ``view`` narrows nothing, the way
@@ -966,7 +963,29 @@ class AccountResourceMixin:
     this way from standing open to a caller the resource is closed to. The
     account the address names is resolved here as well, so the record a
     permission settled the request on is the record the work lands on.
+
+    The account is resolved before the permissions run, so the order is 401,
+    then 404, then 403, as on ``GET /accounts/{username}/``. That read already
+    tells any signed-in caller whether a name is held, so refusing first here
+    would hide nothing.
     """
+
+    #: The account the address names, once resolved.
+    _addressed_account = None
+
+    def addressed_username(self):
+        """Return the name the address carries."""
+        return self.kwargs.get("username")
+
+    def resolves_account_first(self):
+        """Whether this operation names an account to resolve before its permissions run."""
+        return self.addressed_username() is not None
+
+    def check_permissions(self, request):
+        """Resolve the addressed account for a signed-in caller, then check the permissions."""
+        if request.user and request.user.is_authenticated and self.resolves_account_first():
+            self.addressed_account()
+        super().check_permissions(request)
 
     def account_resource_permissions(self):
         """Return the classes the account resource admits a caller by."""
@@ -988,7 +1007,16 @@ class AccountResourceMixin:
 
     def addressed_account(self):
         """Return the account this address names, refusing an address that names no one account."""
-        return _user_named(self.kwargs["username"])
+        if self._addressed_account is None:
+            name = self.addressed_username()
+            caller = self.request.user
+            # The account stored under exactly the name is the one addressed,
+            # so a caller naming themselves needs no lookup.
+            if caller.is_authenticated and name == caller.username:
+                self._addressed_account = caller
+            else:
+                self._addressed_account = _user_named(name)
+        return self._addressed_account
 
 
 @extend_schema(tags=[SDK_TAG])
@@ -1116,18 +1144,29 @@ class AccountViewSet(
         """Build the output serializer; a plain ViewSet has no generic machinery to do it."""
         return self.serializer_class(*args, **kwargs)
 
+    def addressed_username(self):
+        """Return the name the address carries, reading ``me`` as the caller's own."""
+        username = self.kwargs.get("username")
+        if username is None:
+            return None
+        return self._addressed_username(self.request, username)
+
+    def resolves_account_first(self):
+        """
+        Resolve the account first on a change only.
+
+        A read admits every signed-in caller to every account, so it has no
+        refusal to order and looks the account up as it answers.
+        """
+        return self.action == "partial_update"
+
     def known_query_params(self):
         """Return the query parameters the action being served reads."""
         names = super().known_query_params()
         if self.action != "list":
-            # One account is answered whole, so neither the selectors that
-            # choose which accounts a page carries nor the parameters that cut
-            # it into pages are read at a member address.
+            # One account is answered whole, so the selectors that choose
+            # which accounts a page carries are not read at a member address.
             names -= set(self.query_serializer_class().fields) - {VIEW_PARAM}
-            names -= {
-                self.pagination_class.page_query_param,
-                self.pagination_class.page_size_query_param,
-            }
         if self.action not in SHAPED_ACCOUNT_ACTIONS:
             names -= set(RESPONSE_SHAPING_PARAMS)
         return names
@@ -1643,14 +1682,23 @@ class NameChangeViewSet(
         # action also refuses a caller whose own account is no longer active.
         permission_classes=[permissions.IsAuthenticated, IsActiveUser, IsStaff],
     )
-    def confirmations(self, request, username):
+    def confirmations(self, request, username):  # pylint: disable=unused-argument
         """Put the name the named user asked for on their profile."""
-        user = _user_named(username)
+        user = self._confirmed_account
         pending = get_pending_name_change(user)
         if pending is None:
             raise NotFound
         self._confirm_change(user, pending)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    #: The account a confirmation names, resolved before the permissions run.
+    _confirmed_account = None
+
+    def check_permissions(self, request):
+        """Resolve the account a confirmation names first, so the order is 401, 404, 403."""
+        if self.action == "confirmations" and request.user and request.user.is_authenticated:
+            self._confirmed_account = _user_named(self.kwargs["username"])
+        super().check_permissions(request)
 
     def _requested_change(self, user, name, rationale):
         """Store the name this user asks for, or return nothing when it is the name they have."""
@@ -1733,9 +1781,9 @@ class IDVerificationStatusView(
             406: RESP_NOT_ACCEPTABLE,
         },
     )
-    def get(self, request, username):
+    def get(self, request, username):  # pylint: disable=unused-argument
         """Return where this user stands on having proved their identity."""
-        standing = IDVerificationService.user_status(_user_named(username))
+        standing = IDVerificationService.user_status(self.addressed_account())
         return Response(self.get_serializer({
             "is_verified": standing.get("status") == APPROVED_STATUS,
             "status": standing.get("status"),
@@ -1803,11 +1851,11 @@ class IDVerificationViewSet(
         """Build the serializer; a plain ViewSet has no generic machinery to do it."""
         return self.serializer_class(*args, **kwargs)
 
-    def list(self, request, username):
+    def list(self, request, username):  # pylint: disable=unused-argument
         """Return a page of this user's attempts, in the order the caller asked for."""
         query = self.query_serializer_class(data=request.query_params)
         query.is_valid(raise_exception=True)
-        attempts = IDVerificationService.verifications_for_user(_user_named(username))
+        attempts = IDVerificationService.verifications_for_user(self.addressed_account())
         ordering = query.validated_data.get("ordering") or VERIFICATION_DEFAULT_SORT
         return self.paginate_iterable(
             request,

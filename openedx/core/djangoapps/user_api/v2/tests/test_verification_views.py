@@ -855,13 +855,13 @@ class VerificationAddressedNameTests(VerificationTestCase):
     other account is.
     """
 
-    def test_a_learner_sending_the_collections_own_name_is_refused(self):
+    def test_a_learner_sending_the_collections_own_name_is_told_no_account_holds_it(self):
         self.login(self.owner)
         for address in (self.status_address("me"), self.list_address("me")):
             assert_error_envelope(
                 self.client.get(address),
-                expected_status=status.HTTP_403_FORBIDDEN,
-                expected_type_slug="authz",
+                expected_status=status.HTTP_404_NOT_FOUND,
+                expected_type_slug="not-found",
             )
 
     def test_a_staff_caller_sending_it_is_told_no_account_holds_that_name(self):
@@ -993,13 +993,9 @@ class VerificationParityTests(VerificationTestCase):
         self.login(self.staff)
         assert self.client.get(self.list_address("nobody-at-all")).status_code == status.HTTP_404_NOT_FOUND
 
-    def test_both_versions_refuse_an_address_that_is_not_exactly_the_callers_name(self):
+    def test_both_versions_answer_a_name_in_another_case_as_the_database_matches_it(self):
         """
-        Neither version answers an account to a caller who addressed it differently.
-
-        The two refuse such a request in different terms, so each is held to
-        the code it answers rather than both to one code, and neither hands
-        back anything of the account that was asked for.
+        Where names compare with case, as in the test database, neither version finds the account.
         """
         self.login(self.owner)
         shouted = self.owner.username.upper()
@@ -1011,7 +1007,28 @@ class VerificationParityTests(VerificationTestCase):
             later = self.client.get(later_address)
             assert earlier.status_code == status.HTTP_404_NOT_FOUND
             assert "verification" not in str(earlier.data)
-            assert_error_envelope(later, expected_status=403, expected_type_slug="authz")
+            assert_error_envelope(later, expected_status=404, expected_type_slug="not-found")
+
+    def test_a_name_in_another_case_reaches_the_callers_own_account_where_names_ignore_case(self):
+        """As v1's ``IsUserInUrl`` allowed. The lookup is patched to match the way MySQL does."""
+        self.login(self.owner)
+        shouted = self.owner.username.upper()
+        with mock.patch(
+            "openedx.core.djangoapps.user_api.v2.views.accounts_named", return_value=[self.owner],
+        ):
+            for address in (self.status_address(shouted), self.list_address(shouted)):
+                with self.subTest(address=address):
+                    assert self.client.get(address).status_code == status.HTTP_200_OK
+
+    def test_a_learner_naming_an_account_nobody_holds_is_told_so_before_being_refused(self):
+        self.login(self.owner)
+        for address in (self.status_address("nobody-at-all"), self.list_address("nobody-at-all")):
+            with self.subTest(address=address):
+                assert_error_envelope(
+                    self.client.get(address),
+                    expected_status=status.HTTP_404_NOT_FOUND,
+                    expected_type_slug="not-found",
+                )
 
     def test_an_anonymous_caller_is_refused_by_both_and_told_so_by_this_one(self):
         earlier = self.client.get(earlier_list_address(self.owner.username))
@@ -1024,12 +1041,13 @@ class VerificationParityTests(VerificationTestCase):
 #: version 1 addresses first. The attempts come from four tables, one per kind
 #: of check, and the page is cut from what they return, so a page costs the
 #: same whatever it carries. A status reads those four tables and then works
-#: out when an accepted proof runs out, which costs more. Both versions read
-#: the same rows over the same fixtures, so each number is the one number
-#: asserted on both addresses: a change on either side is a change in what the
-#: answer costs.
-LIST_QUERIES = EARLIER_LIST_QUERIES = 18
-STATUS_QUERIES = EARLIER_STATUS_QUERIES = 22
+#: out when an accepted proof runs out, which costs more. An owner reading
+#: their own attempts is not looked up again here, so version 2 costs one
+#: read fewer.
+EARLIER_LIST_QUERIES = 18
+EARLIER_STATUS_QUERIES = 22
+LIST_QUERIES = EARLIER_LIST_QUERIES - 1
+STATUS_QUERIES = EARLIER_STATUS_QUERIES - 1
 
 
 @pytest.fixture(name="verified_user")

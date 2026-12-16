@@ -1143,12 +1143,12 @@ class AccountChangeTests(AccountApiV2TestCase):
             response, expected_status=status.HTTP_403_FORBIDDEN, expected_type_slug="authz",
         )
 
-    def test_a_name_no_account_holds_is_refused_before_it_is_looked_up(self):
-        """Only the caller's own account can be changed, so no other name is reached."""
+    def test_a_name_no_account_holds_is_not_found(self):
+        """The account is looked up before the caller is refused, as a read of it does."""
         self.login(self.owner)
         response = self.patch(self.detail_url("nobody"), json.dumps({"bio": "x"}))
         assert_error_envelope(
-            response, expected_status=status.HTTP_403_FORBIDDEN, expected_type_slug="authz",
+            response, expected_status=status.HTTP_404_NOT_FOUND, expected_type_slug="not-found",
         )
 
     def test_an_anonymous_caller_is_unauthenticated(self):
@@ -1571,14 +1571,10 @@ class AccountChangeFailureTests(AccountApiV2TestCase):
 @skip_unless_lms
 class SelectionIsSettledBeforeTheAddressIsReadTests(AccountApiV2TestCase):
     """
-    A selection this endpoint cannot answer is refused before the account is read or written.
+    A selection this endpoint cannot answer is refused before the account is changed.
 
-    Which properties an answer can carry depends on the caller and on the
-    address, so a selection naming a property this caller cannot be given at
-    this address is refused whoever holds the name and whether or not anybody
-    does. The refusal names the selection and nothing else, so it says no more
-    about who holds a name than the refusal that would follow it, and the
-    account the address names is neither read nor changed on the way to it.
+    The account is looked up first, so a name nobody holds is not found
+    whatever the selection, as a read of that address answers.
     """
 
     def setUp(self):
@@ -1610,24 +1606,22 @@ class SelectionIsSettledBeforeTheAddressIsReadTests(AccountApiV2TestCase):
         self.other.profile.refresh_from_db()
         assert self.other.profile.bio is None
 
-    def test_the_same_selection_is_refused_the_same_way_at_a_name_nobody_holds(self):
-        """What comes back names the selection, so it tells nothing about who holds the name."""
-        held = self.patch(
-            f"{self.detail_url('other-caller')}?fields=email", json.dumps({"bio": "a bio"}),
-        )
+    def test_a_name_nobody_holds_is_not_found_before_the_selection_is_checked(self):
         unheld = self.patch(
             f"{self.detail_url('nobody-at-all')}?fields=email", json.dumps({"bio": "a bio"}),
         )
-        assert held.status_code == unheld.status_code == status.HTTP_400_BAD_REQUEST
-        assert held.data["errors"] == unheld.data["errors"]
+        assert_error_envelope(
+            unheld, expected_status=status.HTTP_404_NOT_FOUND, expected_type_slug="not-found",
+        )
 
     def test_a_request_that_names_no_selection_is_answered_by_the_address(self):
         """Without a selection there is nothing to settle, and the address answers as it does."""
-        for address in (self.detail_url("other-caller"), self.detail_url("nobody-at-all")):
+        for address, code, slug in (
+            (self.detail_url("other-caller"), status.HTTP_403_FORBIDDEN, "authz"),
+            (self.detail_url("nobody-at-all"), status.HTTP_404_NOT_FOUND, "not-found"),
+        ):
             response = self.patch(address, json.dumps({"bio": "a bio"}))
-            assert_error_envelope(
-                response, expected_status=status.HTTP_403_FORBIDDEN, expected_type_slug="authz",
-            )
+            assert_error_envelope(response, expected_status=code, expected_type_slug=slug)
 
 
 @skip_unless_lms
@@ -2424,6 +2418,16 @@ class AccountDeactivationTests(AccountApiV2TestCase):
 
     def test_a_name_no_account_holds_is_not_found(self):
         self.login(self.deactivator)
+        response = self.client.post(
+            reverse("user_v2:account_deactivation", kwargs={"username": "nobody"}),
+        )
+        assert_error_envelope(
+            response, expected_status=status.HTTP_404_NOT_FOUND, expected_type_slug="not-found",
+        )
+
+    def test_a_caller_without_the_privilege_naming_nobody_is_told_so_before_being_refused(self):
+        """The order is 401, 404, 403, as on a read of the account."""
+        self.login(self.owner)
         response = self.client.post(
             reverse("user_v2:account_deactivation", kwargs={"username": "nobody"}),
         )

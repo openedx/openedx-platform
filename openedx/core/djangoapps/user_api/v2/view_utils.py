@@ -86,21 +86,36 @@ class StrictQueryParametersMixin:
     #: Names the view reads that none of the declarations below account for.
     extra_query_params = ()
 
+    #: Actions that answer one member. They read no paging, sort or filter
+    #: parameter, and their lookup is not filtered.
+    member_actions = ("retrieve", "update", "partial_update", "destroy")
+
+    def is_member_action(self):
+        """Whether this request addresses one member rather than a list."""
+        return getattr(self, "action", None) in self.member_actions
+
     def known_query_params(self):
         """Return the names of the query parameters this view reads."""
         names = {FORMAT_PARAM, api_settings.URL_FORMAT_OVERRIDE, *self.extra_query_params}
-        pagination_class = getattr(self, "pagination_class", None)
-        if pagination_class is not None:
-            names.update({pagination_class.page_query_param, pagination_class.page_size_query_param})
-        for backend in getattr(self, "filter_backends", ()):
-            names.add(getattr(backend, "ordering_param", None))
-        filterset_class = getattr(self, "filterset_class", None)
-        if filterset_class is not None:
-            names.update(filterset_class.base_filters)
+        if not self.is_member_action():
+            pagination_class = getattr(self, "pagination_class", None)
+            if pagination_class is not None:
+                names.update({pagination_class.page_query_param, pagination_class.page_size_query_param})
+            for backend in getattr(self, "filter_backends", ()):
+                names.add(getattr(backend, "ordering_param", None))
+            filterset_class = getattr(self, "filterset_class", None)
+            if filterset_class is not None:
+                names.update(filterset_class.base_filters)
         query_serializer_class = getattr(self, "query_serializer_class", None)
         if query_serializer_class is not None:
             names.update(query_serializer_class().fields)
         return names - {None}
+
+    def filter_queryset(self, queryset):
+        """Filter a list only; a member is looked up by its address alone."""
+        if self.is_member_action():
+            return queryset
+        return super().filter_queryset(queryset)
 
     def initial(self, request, *args, **kwargs):
         """Check the query string once the caller has been admitted."""

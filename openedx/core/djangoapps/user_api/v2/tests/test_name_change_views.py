@@ -304,6 +304,15 @@ class NameChangeConfirmationTests(NameChangeTestCase):
         assert self.profile_name(self.owner) == "Original Name"
         assert self.pending_name(self.owner) == "Jon Doe"
 
+    def test_a_learner_naming_nobody_is_told_so_before_being_refused(self):
+        """The order is 401, 404, 403, as on a read of the account."""
+        self.login(self.other)
+        assert_error_envelope(
+            self.client.post(self.confirmation_url("nobody-at-all")),
+            expected_status=status.HTTP_404_NOT_FOUND,
+            expected_type_slug="not-found",
+        )
+
     def test_another_learner_may_not_confirm_a_request_either(self):
         self.login(self.other)
         assert_error_envelope(

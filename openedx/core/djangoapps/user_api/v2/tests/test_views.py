@@ -53,6 +53,8 @@ USER_QUERY_PARAMS = (
 )
 PREFERENCE_QUERY_PARAMS = "fields, format, key, ordering, page, page_size, username, view"
 TIME_ZONE_QUERY_PARAMS = "country_code, format, page, page_size"
+#: What a directory entry or a stored preference reads: no paging, sort or filter.
+MEMBER_QUERY_PARAMS = "fields, format, view"
 
 WRITE_VERB = re.compile(r"\s*(?:INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
 
@@ -1233,7 +1235,24 @@ class UnknownQueryParameterTests(UserApiV2TestCase):
     def test_a_directory_entry_refuses_a_parameter_it_does_not_read(self):
         self.send_api_key()
         response = self.client.get(self.user_detail, {"expand": "profile"})
-        self.assert_refused(response, "expand", USER_QUERY_PARAMS)
+        self.assert_refused(response, "expand", MEMBER_QUERY_PARAMS)
+
+    def test_a_directory_entry_refuses_the_list_parameters(self):
+        """A filter on a member address would hide an account that exists, so it is refused."""
+        self.send_api_key()
+        for name, value in (
+            ("is_active", "false"), ("ordering", "username"), ("forum_role", "Moderator"), ("page_size", "5"),
+        ):
+            with self.subTest(name=name):
+                response = self.client.get(self.user_detail, {name: value})
+                self.assert_refused(response, name, MEMBER_QUERY_PARAMS)
+
+    def test_a_stored_preference_refuses_the_list_parameters(self):
+        self.send_api_key()
+        for name, value in (("key", "other"), ("ordering", "key"), ("page", "1")):
+            with self.subTest(name=name):
+                response = self.client.get(self.preference_detail, {name: value})
+                self.assert_refused(response, name, MEMBER_QUERY_PARAMS)
 
     def test_the_preference_list_refuses_a_parameter_it_does_not_read(self):
         self.send_api_key()
@@ -1243,7 +1262,7 @@ class UnknownQueryParameterTests(UserApiV2TestCase):
     def test_a_stored_preference_refuses_a_parameter_it_does_not_read(self):
         self.send_api_key()
         response = self.client.get(self.preference_detail, {"value": "en"})
-        self.assert_refused(response, "value", PREFERENCE_QUERY_PARAMS)
+        self.assert_refused(response, "value", MEMBER_QUERY_PARAMS)
 
     def test_the_time_zone_list_refuses_a_parameter_it_does_not_read(self):
         response = self.client.get(self.time_zone_list, {"country": "FR"})
@@ -1286,7 +1305,7 @@ class UnknownQueryParameterTests(UserApiV2TestCase):
     def test_a_directory_entry_answers_every_parameter_it_reads(self):
         self.send_api_key()
         self.assert_each_is_answered(self.user_detail, [
-            {"view": "minimal"}, {"fields": "username"}, {"format": "json"}, {"ordering": "username"},
+            {"view": "minimal"}, {"fields": "username"}, {"format": "json"},
         ])
 
     def test_the_preference_list_answers_every_parameter_it_reads(self):

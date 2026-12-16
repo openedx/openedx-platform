@@ -169,6 +169,8 @@ class ProfileImageView(
     )
     def post(self, request, username):
         """Store the uploaded image in each size the site renders."""
+        # The stored name, which the account's image addresses are built from.
+        username = self.addressed_account().username
         upload = ProfileImageUploadSerializer(data=request.data)
         upload.is_valid(raise_exception=True)
         uploaded_file = upload.validated_data["file"]
@@ -210,6 +212,7 @@ class ProfileImageView(
     )
     def delete(self, request, username):
         """Remove the stored sizes of the user's image."""
+        username = self.addressed_account().username
         self._record_image(request.user, False)
         image_names = get_profile_image_names(username)
         remove_profile_images(image_names)
