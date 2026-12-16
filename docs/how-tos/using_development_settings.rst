@@ -30,9 +30,19 @@ Prerequisites
 
 Follow the **System Dependencies** and initial **Build Steps** from the
 ``Bare Metal (Advanced)`` section of the `openedx-platform README`_ (Python
-3.12, Node, MySQL, Mongo, Memcached, a virtualenv, ``npm clean-install``, and
-``pip install -r requirements/edx/development.txt``). The steps below replace
-only the "Run the Platform" portion of those instructions.
+3.12, Node, MySQL, Mongo, Memcached, Meilisearch, ``npm clean-install``, and ``make
+requirements``, which runs ``uv sync``).
+The steps below replace only the "Run the
+Platform" portion of those instructions.
+
+Create the virtualenv with Python 3.12 explicitly. ``pyproject.toml`` allows
+``>=3.12``, so ``uv`` otherwise picks the newest Python it can find, and the
+settings do not load on 3.13 (a dependency imports ``imghdr``, which 3.13
+removed)::
+
+  uv venv --python 3.12 .venv
+  make requirements
+  source .venv/bin/activate
 
 Domain names
 ============
@@ -69,7 +79,8 @@ Build frontend assets
 ======================
 
 Build the webpack bundles once (or run the watcher for a live edit/rebuild
-loop)::
+loop). The Sass step runs ``uv run --active``, so do this with the virtualenv
+activated::
 
   npm run build-dev      # one-time build
   # or, for an auto-rebuilding dev loop:
@@ -83,7 +94,7 @@ only so that the webpack stats manifest (``webpack-stats.json``) can be located.
 Run the LMS and CMS
 ===================
 
-First, ensure MySQL, Mongo, and Memcached are running. Then start each service
+First, ensure MySQL, Mongo, Memcached, and Meilisearch are running. Then start each service
 with the ``development`` settings, bound to its ``local.openedx.io`` host:
 
 Start the LMS::
@@ -97,8 +108,9 @@ Start the CMS::
 Set up CMS SSO
 ==============
 
-Studio authenticates against the LMS via OAuth. Create the worker user and
-OAuth application (as in the bare-metal instructions), using the Studio
+Studio authenticates against the LMS via OAuth. ``cms/envs/development.py``
+already holds the client settings (``SOCIAL_AUTH_EDX_OAUTH2_*``); create the
+matching worker user and OAuth application in the LMS once, using the Studio
 ``local.openedx.io`` redirect URI::
 
   python manage.py lms --settings=development manage_user studio_worker studio_worker@example.com --unusable-password
@@ -114,44 +126,122 @@ OAuth application (as in the bare-metal instructions), using the Studio
 Run the MFEs
 ============
 
-Most of the UI now lives in Micro-frontends, which run separately. Each MFE is
-served under ``apps.local.openedx.io`` on its own port. Clone the MFE repo(s)
-you need next to ``openedx-platform``, install dependencies (``npm
-clean-install``), and start each one with its ``dev`` script. That script points
+Most of the UI now lives in Micro-frontends, which run separately from the LMS
+and CMS. Apps that have moved to `frontend-base`_ all run together in one
+*frontend site*, each under its own path. MFEs that have not moved yet still run
+on their own, one port each. The ``development.py`` settings expect:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Frontend
+     - Location
+     - Setting
+   * - Frontend site (all frontend-base apps)
+     - apps.local.openedx.io:8080
+     - ``FRONTEND_SITE_URL``
+   * - frontend-app-authoring
+     - apps.local.openedx.io:2001/authoring
+     - ``COURSE_AUTHORING_MICROFRONTEND_URL``
+   * - frontend-app-ora-grading
+     - apps.local.openedx.io:1993/ora-grading
+     - ``ORA_GRADING_MICROFRONTEND_URL``
+
+At a minimum you will want the frontend site and the Authoring MFE.
+
+The frontend site
+-----------------
+
+`frontend-template-site`_ is a ready-made site with the default set of apps.
+Clone it next to ``openedx-platform``, use the Node version in its ``.nvmrc``,
+install dependencies, and start its dev server, which listens on port 8080::
+
+  npm clean-install
+  npm run dev
+
+The LMS and CMS settings point each app's URL at its path in the site. These
+are Derived from ``FRONTEND_SITE_URL``, so they all follow it if it changes:
+
+.. list-table::
+   :header-rows: 1
+
+   * - App
+     - Path in the site
+     - Setting
+   * - account
+     - ``/account/``
+     - ``ACCOUNT_MICROFRONTEND_URL``
+   * - admin-console
+     - ``/admin-console``
+     - ``ADMIN_CONSOLE_MICROFRONTEND_URL``
+   * - authn
+     - ``/authn``
+     - ``AUTHN_MICROFRONTEND_URL``, ``AUTHN_MICROFRONTEND_DOMAIN``
+   * - catalog
+     - ``/catalog``
+     - ``CATALOG_MICROFRONTEND_URL``
+   * - communications
+     - ``/communications``
+     - ``COMMUNICATIONS_MICROFRONTEND_URL``
+   * - discussions
+     - ``/discussions``
+     - ``DISCUSSIONS_MICROFRONTEND_URL``
+   * - gradebook
+     - ``/gradebook``
+     - ``WRITABLE_GRADEBOOK_URL``
+   * - instructor-dashboard
+     - ``/instructor-dashboard``, ``/ccx-coach``
+     - ``INSTRUCTOR_MICROFRONTEND_URL``, ``CCX_COACH_MICROFRONTEND_URL``
+   * - learner-dashboard
+     - ``/learner-dashboard/``
+     - ``LEARNER_HOME_MICROFRONTEND_URL``
+   * - learning
+     - ``/learning``
+     - ``LEARNING_MICROFRONTEND_URL``
+   * - profile
+     - ``/profile/u/``
+     - ``PROFILE_MICROFRONTEND_URL``
+
+The site's origin is also in the LMS ``CORS_ORIGIN_WHITELIST``,
+``LOGIN_REDIRECT_WHITELIST`` and ``CSRF_TRUSTED_ORIGINS``.
+
+MFEs not yet on frontend-base
+-----------------------------
+
+Clone the MFE repo next to ``openedx-platform``, install dependencies (``npm
+clean-install``), and start it with its ``dev`` script. For Authoring, that
+script serves the MFE at ``apps.local.openedx.io:2001/authoring`` and points
 ``MFE_CONFIG_API_URL`` at the LMS MFE Config API
 (``http://local.openedx.io:8000/api/mfe_config/v1``), so the MFE fetches its
 runtime configuration (LMS/Studio URLs, etc.) from the running LMS::
 
   npm run dev
 
-At a minimum you will want the Authoring, Learning, and Learner Home MFEs. The
-``development.py`` settings already configure URLs for the full default set:
+Changing the settings locally
+-----------------------------
 
-.. list-table::
-   :header-rows: 1
+To change something for your own setup, such as running the frontend site on
+another port, build a settings file on top of ``development.py`` instead of
+editing it. ``lms/envs/private.py`` and ``cms/envs/private.py`` are ignored by
+git. For example, ``lms/envs/private.py``::
 
-   * - MFE
-     - Location
-     - Setting
-   * - frontend-app-learning
-     - apps.local.openedx.io:2000/learning
-     - ``LEARNING_MICROFRONTEND_URL``
-   * - frontend-app-authoring
-     - apps.local.openedx.io:2001/authoring
-     - ``COURSE_AUTHORING_MICROFRONTEND_URL``
-   * - frontend-app-learner-dashboard
-     - apps.local.openedx.io:1996/learner-dashboard
-     - ``LEARNER_HOME_MICROFRONTEND_URL``
-   * - frontend-app-account
-     - apps.local.openedx.io:1997/account
-     - ``ACCOUNT_MICROFRONTEND_URL``
-   * - frontend-app-profile
-     - apps.local.openedx.io:1995/profile
-     - ``PROFILE_MICROFRONTEND_URL``
+  from edx_django_utils.plugins import add_plugins
 
-The remaining default MFE URLs (authn, discussions, communications,
-ora-grading, gradebook, catalog, admin-console) are also set in
-``lms/envs/development.py``; see that file for the complete list and ports.
+  from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
+  from openedx.core.lib.derived import derive_settings
+
+  from .development import *  # noqa: F403
+
+  FRONTEND_SITE_URL = "http://apps.local.openedx.io:3000"
+
+  derive_settings(__name__)
+  add_plugins(__name__, ProjectType.LMS, SettingsType.DEVSTACK)
+
+Then pass ``--settings=private`` instead of ``--settings=development``. The file
+must end with the ``derive_settings`` and ``add_plugins`` calls:
+``development.py`` makes them only when it is the settings module Django was
+given, so that values Derived from settings you override (like every frontend
+site URL above) are computed after your overrides.
 
 Notes and differences from devstack
 ===================================
@@ -159,11 +249,17 @@ Notes and differences from devstack
 * **No broker required.** ``CELERY_ALWAYS_EAGER = True`` runs Celery tasks
   in-process, so you do not need to run a message broker or worker.
 * **MFE configuration is served by the LMS.** The MFE Config API
-  (``/api/mfe_config/v1``) is enabled and populated so MFEs pick up the
-  ``local.openedx.io`` URLs instead of their built-in ``localhost`` defaults.
-* **CORS / CSRF / login redirects** for the default MFE origins are pre-declared
-  in the ``development.py`` files.
+  (``/api/mfe_config/v1``) is enabled and populated so MFEs that read it pick up
+  the ``local.openedx.io`` URLs instead of their built-in ``localhost``
+  defaults.
+* **CORS / CSRF / login redirects** for the frontend site and the MFEs that
+  still run on their own port are pre-declared in the ``development.py`` files.
+* **Separate session cookies.** The LMS and Studio share the
+  ``.local.openedx.io`` cookie domain, so their session cookies are named
+  ``lms_sessionid`` and ``studio_sessionid``.
 
 .. _Tutor's development mode: https://docs.tutor.edly.io/dev.html
-.. _openedx-platform README: https://github.com/openedx/edx-platform/blob/master/README.rst
+.. _openedx-platform README: https://github.com/openedx/openedx-platform/blob/master/README.rst
 .. _Meilisearch: https://www.meilisearch.com/
+.. _frontend-base: https://github.com/openedx/frontend-base
+.. _frontend-template-site: https://github.com/openedx/frontend-template-site

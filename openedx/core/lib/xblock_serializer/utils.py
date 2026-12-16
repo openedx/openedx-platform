@@ -18,7 +18,6 @@ from xmodule.contentstore.django import contentstore
 from xmodule.exceptions import NotFoundError
 from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.util.sandboxing import course_code_library_asset_name
-from xmodule.xml_block import XmlMixin
 
 from .data import StaticFile
 
@@ -186,26 +185,18 @@ def _extract_local_html_path(olx: str) -> str | None:
 @contextmanager
 def override_export_fs(block):
     """
-    Hack that makes some legacy XBlocks which inherit `XmlMixin.add_xml_to_node`
-    instead of the usual `XmlSerialization.add_xml_to_node` serializable to a string.
-    This is needed for the OLX export API.
+    Prepare a block to be serialized as a single OLX node, capturing any extra files in memory.
 
-    Originally, `add_xml_to_node` was `XModuleDescriptor`'s method and was migrated to `XmlMixin`
-    as part of the content core platform refactoring. It differs from `XmlSerialization.add_xml_to_node`
-    in that it relies on `XmlMixin.export_to_file` (or `CustomTagBlock.export_to_file`) method to control
-    whether a block has to be exported as two files (one .olx pointing to one .xml) file, or a single XML node.
+    Yields an in-memory filesystem which stands in for `block.runtime.export_fs`. Blocks write
+    supplementary files there, such as video transcripts.
 
-    For the legacy blocks (`AnnotatableBlock` for instance) `export_to_file` returns `True` by default.
-    The only exception is `CustomTagBlock`, for which this method was originally developed, as customtags don't
-    have to be exported as separate files.
+    If the block has an `export_to_file()` method, it is replaced on this instance with one that
+    returns False. Blocks get that method from `XmlMixin` or from xblocks-core's `LegacyXmlMixin`.
+    Without the replacement, their `add_xml_to_node` would write the definition to a separate .xml
+    file and leave only a pointer tag in the node. Blocks without the method always export inline.
 
-    This method temporarily replaces a block's runtime's `export_fs` system with an in-memory filesystem.
-    Also, it abuses the `XmlMixin.export_to_file` API to prevent the XBlock export code from exporting
-    each block as two files (one .olx pointing to one .xml file).
-
-    Although `XModuleDescriptor` has been removed a long time ago, we have to keep this hack untill the legacy
-    `add_xml_to_node` implementation is removed in favor of `XmlSerialization.add_xml_to_node`, which itself
-    is a hard task involving refactoring of `CourseExportManager`.
+    This affects only `block`. Callers must serialize each child block separately, inside its own
+    `override_export_fs`, instead of letting `block` export its children.
     """
     fs = WrapFS(MemoryFS())
     fs.makedir('course')
@@ -216,13 +207,12 @@ def override_export_fs(block):
     if hasattr(block, 'export_to_file'):
         old_export_to_file = block.export_to_file
         block.export_to_file = lambda: False
-    old_global_export_to_file = XmlMixin.export_to_file
-    XmlMixin.export_to_file = lambda _: False  # So this applies to child blocks that get loaded during export
-    yield fs
-    block.runtime.export_fs = old_export_fs
-    if hasattr(block, 'export_to_file'):
-        block.export_to_file = old_export_to_file
-    XmlMixin.export_to_file = old_global_export_to_file
+    try:
+        yield fs
+    finally:
+        block.runtime.export_fs = old_export_fs
+        if hasattr(block, 'export_to_file'):
+            block.export_to_file = old_export_to_file
 
 
 def openedx_core_def_key_from_modulestore_usage_key(usage_key):

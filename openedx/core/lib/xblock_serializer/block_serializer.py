@@ -129,8 +129,10 @@ class XBlockSerializer:
                 # disable any children:
                 children = block.children
                 block.children = []
-                block.add_xml_to_node(olx_node)
-                block.children = children
+                try:
+                    block.add_xml_to_node(olx_node)
+                finally:
+                    block.children = children
 
             # Now the block may have exported addtional data as files in
             # 'filesystem'. If so, store them:
