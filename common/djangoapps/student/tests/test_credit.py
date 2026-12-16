@@ -235,7 +235,9 @@ class CreditCourseDashboardTest(ModuleStoreTestCase):
         self._make_eligible()
 
         # The user should have the option to purchase credit
-        with patch('lms.djangoapps.learner_home.enrollment_helpers.get_credit_provider_attribute_values') as mock_method:
+        with patch(
+            'lms.djangoapps.learner_home.enrollment_helpers.get_credit_provider_attribute_values'
+        ) as mock_method:
             mock_method.return_value = providers_list
             response = self._load_dashboard()
 
