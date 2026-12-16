@@ -1981,7 +1981,7 @@ wheels = [
 
 [[package]]
 name = "edx-drf-extensions"
-version = "10.11.0"
+version = "10.11.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -1994,9 +1994,9 @@ dependencies = [
     { name = "requests" },
     { name = "semantic-version" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/d3/c19e79bc66879d096c9fc66756eb568f722c7237ee3884a52aedfe3cb9c4/edx_drf_extensions-10.11.0.tar.gz", hash = "sha256:65feeb849576c47a8c506ad827722a4a10e19c0e9b518f8ed749f4e53916851d", size = 90810, upload-time = "2026-11-05T20:58:15.135Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c2/85/ea60fa87f93cceb79cf8c8f29ba263c0bc42fd9cee60c1f7e3469a86ff72/edx_drf_extensions-10.11.1.tar.gz", hash = "sha256:d3d9d7472ed745dde5446394a50fc1a861c30f5ca45831ff9688a73abbd16a0c", size = 91849, upload-time = "2026-12-16T14:15:12.702Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/5a/a4f6836b28c2e64fa6cf0fb936781d1be1ff3b5c30d8ebb1813167a0ae4d/edx_drf_extensions-10.11.0-py3-none-any.whl", hash = "sha256:001e7927096935f4175433568615ab236d8895d2b9a71390ca3de1b3ef7ad57d", size = 92491, upload-time = "2026-11-05T20:58:13.542Z" },
+    { url = "https://files.pythonhosted.org/packages/02/60/482fa1663343d2c2320c456f6de62ecd0e01d6ba073d63d9d9770dfe0789/edx_drf_extensions-10.11.1-py3-none-any.whl", hash = "sha256:2e4342812eb34448da8402511d0e5c9b77c2c8e8b9414667214960d653a9546f", size = 93499, upload-time = "2026-12-16T14:15:11.526Z" },
 ]
 
 [[package]]
@@ -4444,9 +4444,9 @@ dependencies = [
     { name = "rules" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/16/3f/4413d282cb40f2850bb47b31280617387bc09539686fc925b8134b916edc/openedx_core-1.42.0.tar.gz", hash = "sha256:7bd393166d167e52fb86580c81a4f982dc1ce51cbeee96134c6d394d4efd49d1", size = 1254450, upload-time = "2026-12-15T14:46:18.4143Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/16/3f/4413d282cb40f2850bb47b31280617387bc09539686fc925b8134b916edc/openedx_core-1.42.0.tar.gz", hash = "sha256:7bd393166d167e52fb86580c81a4f982dc1ce51cbeee96134c6d394d4efd49d1", size = 1254450, upload-time = "2026-12-15T14:46:18.414Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/88/24/f8ca09354033fc53a50910a8452ab278fb8196e60a932923300adac2d76c/openedx_core-1.42.0-py3-none-any.whl", hash = "sha256:f87a86dd1cdc57b10e903714d4845e483964ade3b2599755028d45d93fd5c6da", size = 500137, upload-time = "2026-12-15T14:46:16.84251Z" },
+    { url = "https://files.pythonhosted.org/packages/88/24/f8ca09354033fc53a50910a8452ab278fb8196e60a932923300adac2d76c/openedx_core-1.42.0-py3-none-any.whl", hash = "sha256:f87a86dd1cdc57b10e903714d4845e483964ade3b2599755028d45d93fd5c6da", size = 500137, upload-time = "2026-12-15T14:46:16.842Z" },
 ]
 
 [[package]]

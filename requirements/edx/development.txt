@@ -527,7 +527,7 @@ edx-django-utils==8.2.1
     #   ora2
     #   super-csv
     #   xblocks-core
-edx-drf-extensions==10.11.0
+edx-drf-extensions==10.11.1
     # via
     #   edx-completion
     #   edx-enterprise
