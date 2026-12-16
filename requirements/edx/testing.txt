@@ -1048,7 +1048,7 @@ openedx-atlas==0.7.0
     #   openedx-forum
 openedx-authz==0.20.0
     # via -r requirements/edx/base.txt
-openedx-calc==4.0.2
+openedx-calc==4.0.4
     # via -r requirements/edx/base.txt
 openedx-django-pyfs==3.8.0
     # via
