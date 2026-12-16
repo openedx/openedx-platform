@@ -64,7 +64,6 @@ function($, _, Backbone, gettext, BasePage,
         initialize: function(options) {
             BasePage.prototype.initialize.call(this, options);
             this.viewClass = options.viewClass || this.defaultViewClass;
-            this.isLibraryPage = this.model.attributes.category === 'library';
             this.isLibraryContentPage = this.model.attributes.category === 'library_content';
             this.isSplitTestContentPage = this.model.attributes.category === 'split_test';
             this.isVerticalContentPage = this.model.attributes.category === 'vertical';
@@ -74,12 +73,10 @@ function($, _, Backbone, gettext, BasePage,
                 model: this.model
             });
             this.nameEditor.render();
-            if (!this.isLibraryPage) {
-                this.accessEditor = new XBlockAccessEditor({
-                    el: this.$('.wrapper-xblock-field')
-                });
-                this.accessEditor.render();
-            }
+            this.accessEditor = new XBlockAccessEditor({
+                el: this.$('.wrapper-xblock-field')
+            });
+            this.accessEditor.render();
             if (this.options.action === 'new') {
                 this.nameEditor.$('.xblock-field-value-edit').click();
             }
@@ -91,42 +88,40 @@ function($, _, Backbone, gettext, BasePage,
             this.messageView.render();
             this.clipboardBroadcastChannel = new BroadcastChannel("studio_clipboard_channel");
             // Display access message on units and split test components
-            if (!this.isLibraryPage) {
-                this.containerAccessView = new ContainerSubviews.ContainerAccess({
-                    el: this.$('.container-access'),
+            this.containerAccessView = new ContainerSubviews.ContainerAccess({
+                el: this.$('.container-access'),
+                model: this.model
+            });
+            this.containerAccessView.render();
+
+            this.xblockPublisher = new ContainerSubviews.Publisher({
+                el: this.$('#publish-unit'),
+                model: this.model,
+                // When "Discard Changes" is clicked, the whole page must be re-rendered.
+                renderPage: this.render,
+                clipboardBroadcastChannel: this.clipboardBroadcastChannel,
+            });
+            this.xblockPublisher.render();
+
+            this.publishHistory = new ContainerSubviews.PublishHistory({
+                el: this.$('#publish-history'),
+                model: this.model
+            });
+            this.publishHistory.render();
+
+            this.viewLiveActions = new ContainerSubviews.ViewLiveButtonController({
+                el: this.$('.nav-actions'),
+                model: this.model
+            });
+            this.viewLiveActions.render();
+
+            if (!this.model.get('is_tagging_feature_disabled')) {
+                this.tagListView = new ContainerSubviews.TagList({
+                    el: this.$('.unit-tags'),
                     model: this.model
                 });
-                this.containerAccessView.render();
-
-                this.xblockPublisher = new ContainerSubviews.Publisher({
-                    el: this.$('#publish-unit'),
-                    model: this.model,
-                    // When "Discard Changes" is clicked, the whole page must be re-rendered.
-                    renderPage: this.render,
-                    clipboardBroadcastChannel: this.clipboardBroadcastChannel,
-                });
-                this.xblockPublisher.render();
-
-                this.publishHistory = new ContainerSubviews.PublishHistory({
-                    el: this.$('#publish-history'),
-                    model: this.model
-                });
-                this.publishHistory.render();
-
-                this.viewLiveActions = new ContainerSubviews.ViewLiveButtonController({
-                    el: this.$('.nav-actions'),
-                    model: this.model
-                });
-                this.viewLiveActions.render();
-
-                if (!this.model.get('is_tagging_feature_disabled')) {
-                    this.tagListView = new ContainerSubviews.TagList({
-                        el: this.$('.unit-tags'),
-                        model: this.model
-                    });
-                    this.tagListView.setupMessageListener();
-                    this.tagListView.render();
-                }
+                this.tagListView.setupMessageListener();
+                this.tagListView.render();
             }
 
             if (this.options.isIframeEmbed) {
@@ -260,7 +255,7 @@ function($, _, Backbone, gettext, BasePage,
                     self.delegateEvents();
 
                     // Show/hide the paste button
-                    if (!self.isLibraryPage && !self.isLibraryContentPage) {
+                    if (!self.isLibraryContentPage) {
                         self.initializePasteButton();
                     }
 
@@ -346,7 +341,7 @@ function($, _, Backbone, gettext, BasePage,
         refreshPasteButton(data) {
             // Do not perform any changes on paste button since they are not
             // rendered on Library or LibraryContent pages
-            if (!this.isLibraryPage && !this.isLibraryContentPage && (!this.options.isIframeEmbed || this.isSplitTestContentPage)) {
+            if (!this.isLibraryContentPage && (!this.options.isIframeEmbed || this.isSplitTestContentPage)) {
                 this.postMessageForHideProcessingNotification();
                 // 'data' is the same data returned by the "get clipboard status" API endpoint
                 // i.e. /api/content-staging/v1/clipboard/

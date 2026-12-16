@@ -97,14 +97,6 @@ class ContainerPageTestCase(StudioPageTestCase, LibraryTestCase):
         self.validate_preview_html(published_child_container, self.container_view)
         self.validate_preview_html(published_child_vertical, self.reorderable_child_view)
 
-    def test_library_page_preview_html(self):
-        """
-        Verify that a library xblock's container (library page) preview returns the expected HTML.
-        """
-        # Add some content to library.
-        self._add_simple_content_block()
-        self.validate_preview_html(self.library, self.container_view, can_reorder=False, can_move=False)
-
     def test_library_content_preview_html(self):
         """
         Verify that a library content block container page preview returns the expected HTML.
