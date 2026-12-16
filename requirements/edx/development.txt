@@ -943,7 +943,7 @@ openedx-atlas==1.0.0
     #   openedx-authz
     #   openedx-forum
     #   openedx-platform
-openedx-authz==5.8.0
+openedx-authz==6.0.0
     # via openedx-platform
 openedx-calc==5.1.1
     # via
