@@ -424,7 +424,7 @@ edx-api-doc-tools==2.1.0
     #   openedx-authz
 edx-auth-backends==4.6.2
     # via -r requirements/edx/kernel.in
-edx-bulk-grades==1.2.0
+edx-bulk-grades==1.2.1
     # via
     #   -r requirements/edx/kernel.in
     #   staff-graded-xblock
