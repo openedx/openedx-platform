@@ -5,7 +5,7 @@ Unit tests for forms in the accounts API
 from unittest.mock import Mock, patch
 
 from django.core.exceptions import ObjectDoesNotExist
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.user_api.accounts.forms import (
@@ -125,6 +125,23 @@ class TestGetExtendedProfileForm(TestCase):
 
         self.assertIsNone(form)  # noqa: PT009
         self.assertEqual(errors, {})  # noqa: PT009
+
+    @override_settings(
+        PROFILE_EXTENSION_FORM=None,
+        REGISTRATION_EXTENSION_FORM="openedx.core.djangoapps.user_api.tests.test_helpers.TestCaseForm",
+    )
+    def test_get_extended_profile_form_deprecated_setting(self):
+        """
+        Test that the deprecated REGISTRATION_EXTENSION_FORM gives no form to validate or save,
+        even when the data would not pass the form's validation
+        """
+        # favorite_movie is required on the form and missing here.
+        extended_profile_fields_data = {"favorite_editor": "vim"}
+
+        form, errors = get_extended_profile_form(extended_profile_fields_data, self.user)
+
+        assert form is None
+        assert not errors
 
     @patch("openedx.core.djangoapps.user_api.accounts.forms.get_extended_profile_model")
     def test_get_extended_profile_form_model_has_no_objects(self, mock_get_model: Mock):
