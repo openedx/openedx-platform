@@ -319,7 +319,13 @@ class TestLinkCheckProvider(CourseTestCase):
             (f"/courses/{previous_course_key}/info", True),
             (f"/courses/{previous_course_key}/courseware", True),
             (f"/courses/{str(previous_course_key).upper()}/page", True),
+            # Links to the previous run's files
+            ("/asset-v1:edX+DemoX+Demo_Course_2023+type@asset+block@handout.pdf", True),
+            ("https://studio.example.com/asset-v1:edX+DemoX+Demo_Course_2023+type@asset+block@a.pdf", True),
+            ("/assets/courseware/v1/abc/asset-v1:edX+DemoX+Demo_Course_2023+type@asset+block/a.pdf", True),
             # Should NOT match
+            ("/asset-v1:edX+DemoX+Demo_Course_2023_v2+type@asset+block@handout.pdf", False),
+            ("/asset-v1:edX+DemoX+Demo_Course_2024+type@asset+block@handout.pdf", False),
             ("/courses/course-v1:edX+DemoX+Demo_Course_2024/info", False),
             ("/static/image.png", False),
             ("/assets/courseware/file.pdf", False),

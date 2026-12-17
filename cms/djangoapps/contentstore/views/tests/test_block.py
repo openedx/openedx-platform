@@ -202,6 +202,28 @@ class GetItemTest(ItemTest):
         resp = self.client.get(reverse_usage_url("xblock_handler", usage_key))
         self.assertEqual(resp.status_code, 200)  # noqa: PT009
 
+    @ddt.data(
+        ("/static/My_Handout.pdf", "/{asset_prefix}/My_Handout.pdf"),
+        ("/asset-v1:o+c+r+type@asset+block@h.pdf", "/asset-v1:o+c+r+type@asset+block@h.pdf"),
+        ("https://example.com/h.pdf", "https://example.com/h.pdf"),
+        (None, None),
+    )
+    @ddt.unpack
+    def test_get_video_handout_url(self, handout, expected_url):
+        """
+        A video's handout comes with the URL to download it from, with a /static/ handout resolved to the course's file.
+        """
+        video = BlockFactory.create(
+            category="video", parent_location=self._create_vertical(), user_id=self.user.id,
+            metadata={"handout": handout},
+        )
+
+        resp = self.client.get(reverse_usage_url("xblock_handler", video.location), HTTP_ACCEPT="application/json")
+
+        asset_prefix = str(self.course.id.make_asset_key("asset", "x")).removesuffix("@x")
+        expected = expected_url and expected_url.format(asset_prefix=asset_prefix)
+        assert json.loads(resp.content.decode("utf-8")).get("handout_url") == expected
+
     def test_container_preview_loads_course_structure_once(self):
         """
         Rendering a container preview reads the course many times, including several times
