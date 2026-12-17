@@ -284,10 +284,14 @@ constraint-dependencies = [
     "astroid==4.0.4",
     "edx-enterprise==9.2.2",
     "djangorestframework<3.18",
-    "openedx-forum<0.6.0",
     "pytest<9.2.0",
     "lti-consumer-xblock==11.5.1",
 ]
+# TEMPORARY, remove before merging: test against https://github.com/openedx/forum/pull/306.
+# Replace this with a release of openedx-forum that includes soft delete.
+[tool.uv.sources]
+openedx-forum = { git = "https://github.com/openedx/forum", rev = "1e28c753ba5e2cd05012b79bdd0b28117bf5227d" }
+
 [tool.edx_lint]
 uv_constraints = [
     # Date: 2025-10-07
@@ -395,11 +399,6 @@ uv_constraints = [
     # item index, which breaks the error response shape of several write endpoints.
     # Issue for unpinning: https://github.com/openedx/openedx-platform/issues/39048
     "djangorestframework<3.18",
-    # Date: 2026-10-28
-    # openedx-forum 0.6.0 adds the ModerationAuditLog model, which has no PII annotation
-    # and fails `make pii_check`. It also isn't cleared on user retirement.
-    # Issue for unpinning: https://github.com/openedx/forum/issues/301
-    "openedx-forum<0.6.0",
     # Date: 2026-11-02
     # pytest 9.2.0 renamed the private FixtureManager._arg2fixturedefs that
     # pylint-pytest reads in its session-finish hook, so pylint crashes with

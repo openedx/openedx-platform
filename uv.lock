@@ -28,7 +28,6 @@ constraints = [
     { name = "mysqlclient", specifier = "!=2.3.1" },
     { name = "numpy", specifier = "<2.0.0" },
     { name = "openedx-core", specifier = "<2" },
-    { name = "openedx-forum", specifier = "<0.6.0" },
     { name = "path", specifier = "<16.12.0" },
     { name = "pip", specifier = "<=26.2.2" },
     { name = "pytest", specifier = "<9.2.0" },
@@ -4572,8 +4571,8 @@ wheels = [
 
 [[package]]
 name = "openedx-forum"
-version = "0.5.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.6.3"
+source = { git = "https://github.com/openedx/forum?rev=1e28c753ba5e2cd05012b79bdd0b28117bf5227d#1e28c753ba5e2cd05012b79bdd0b28117bf5227d" }
 dependencies = [
     { name = "beautifulsoup4" },
     { name = "django" },
@@ -4585,10 +4584,6 @@ dependencies = [
     { name = "pymongo" },
     { name = "requests" },
     { name = "typesense" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/ba/a6/ed88dcd608a819d9c29594e7cf053abe9be6782088f2e152f891a41a4a61/openedx_forum-0.5.0.tar.gz", hash = "sha256:171e2e6bce07cab1df0379b67f193ecee23854d48f9e62593e600c81ddc1e487", size = 233441, upload-time = "2026-10-14T14:24:07.51Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f1/2d/4c716ca91583dc251dc6400ab2c99ee0492938cab8f48fcada06fdc752ca/openedx_forum-0.5.0-py3-none-any.whl", hash = "sha256:7a6afc729f64a20fcabd65d1a564124f52660aa4e34a436413a72b506c79390c", size = 118514, upload-time = "2026-10-14T14:24:05.988Z" },
 ]
 
 [[package]]
@@ -5053,7 +5048,7 @@ requires-dist = [
     { name = "openedx-django-wiki" },
     { name = "openedx-events" },
     { name = "openedx-filters", specifier = ">=3.16.0" },
-    { name = "openedx-forum" },
+    { name = "openedx-forum", git = "https://github.com/openedx/forum?rev=1e28c753ba5e2cd05012b79bdd0b28117bf5227d" },
     { name = "path" },
     { name = "piexif" },
     { name = "pillow" },
