@@ -2612,7 +2612,7 @@ def _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, fi
     files of other runs of the source course are included when the rerun has the file (`file_names`).
 
     In the `data` field (HTML and problem content), quoted links to the source course's files first become
-    portable, as on course import. Then, in every content and settings field, including
+    portable, as on course import, except in about pages. Then, in every content and settings field, including
     nested values such as course update content or PDF textbook chapter URLs, the remaining references to
     the source course's keys become the rerun's keys.
     """
@@ -2632,7 +2632,8 @@ def _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, fi
             continue
         value = getattr(block, name)
         new_value = value
-        if name == 'data' and isinstance(value, str):
+        # About pages are served raw by the courses API, where a /static/ link would not resolve.
+        if name == 'data' and isinstance(value, str) and block.location.block_type != 'about':
             new_value = _point_other_run_files_at_source(value, source_course_key, file_names)
             new_value = rewrite_nonportable_content_links(source_course_key, dest_course_key, new_value)
         new_value = rewrite_value(new_value)

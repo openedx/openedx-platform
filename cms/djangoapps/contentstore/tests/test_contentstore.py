@@ -37,6 +37,7 @@ from common.djangoapps.student import auth
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import CourseCreatorRole, CourseInstructorRole
 from openedx.core.djangoapps.django_comment_common.utils import are_permissions_roles_seeded
+from openedx.core.djangoapps.models.course_details import CourseDetails
 from openedx.core.lib.tempdir import mkdtemp_clean
 from xmodule.contentstore.content import StaticContent
 from xmodule.contentstore.django import contentstore
@@ -1919,6 +1920,8 @@ class RerunCourseTest(ContentStoreTestCase):
             category='video', parent=unit, publish_item=True,
             metadata={'handout': asset, 'html5_sources': [f'https://lms.example.com{asset}']},
         )
+        overview = f'<img src="https://lms.example.com{asset}">'
+        CourseDetails.update_about_item(source_course, 'overview', overview, self.user.id)
         # Publishing a new block publishes its unit, so make the unpublished edit last.
         with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, source_course.id):
             draft_html = self.store.get_item(draft_html.location)
@@ -1943,6 +1946,9 @@ class RerunCourseTest(ContentStoreTestCase):
                 assert (video.handout, video.html5_sources) == (dest_asset, [f'https://lms.example.com{dest_asset}'])
                 titles = sorted(block.display_name for block in html_blocks)
                 assert titles == (['Clean', 'Draft'] if branch.startswith('draft') else ['Clean', 'Edited'])
+        # The courses API returns the overview raw, so it keeps a full link to the rerun's file.
+        overview = CourseDetails.fetch_about_attribute(destination_course_key, 'overview')
+        assert overview == f'<img src="https://lms.example.com{dest_asset}">'
         with self.store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, destination_course_key):
             blocks = self.store.get_items(destination_course_key)
             changed = [block.display_name for block in blocks if self.store.has_changes(block)]
