@@ -16,7 +16,6 @@ import backoff
 import boto3
 import click
 from botocore.exceptions import BotoCoreError, ClientError
-from six import text_type
 
 # Add top-level project path to sys.path before importing scripts code
 sys.path.append(path.abspath(path.join(path.dirname(__file__), '../..')))
@@ -115,7 +114,7 @@ def _upload_to_s3(config, filename, dry_run=False):
             bucket.upload_file(filename, key)
             LOG('Successfully uploaded retirement data to {}'.format(key))  # noqa: UP032
     except Exception as exc:
-        LOG(text_type(exc))
+        LOG(str(exc))
         raise
 
 
@@ -320,7 +319,7 @@ def archive_and_cleanup(config_file, cool_off_days, dry_run, start_date, end_dat
         else:
             LOG('No learners found!')
     except Exception as exc:
-        LOG(text_type(exc))
+        LOG(str(exc))
         raise
 
 
