@@ -947,8 +947,11 @@ def clean_library_transcript_filename(transcript_name):
     ``{"en": "transcript-en.srt"}``, and the file itself lives at
     ``static/<file name>`` in the Component. Older uploads stored the
     ``static/`` prefix in the field as well, so strip it to keep those
-    videos working.
+    videos working. Values that are not strings, like ``None`` from a
+    ``<transcript>`` OLX element without ``src``, are returned unchanged.
     """
+    if not isinstance(transcript_name, str):
+        return transcript_name
     return transcript_name.removeprefix("static/")
 
 
