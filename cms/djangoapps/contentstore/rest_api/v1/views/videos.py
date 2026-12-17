@@ -196,7 +196,13 @@ class VideoDownloadThrottle(UserRateThrottle):
     The download endpoint streams a multi-video zip into the response, which
     keeps a uWSGI worker busy for the duration. Rate-limiting per user keeps
     a single course author from initiating many overlapping streams.
+
+    It has its own scope so that its request history is kept apart from other
+    throttles that keep DRF's default ``user`` scope (and its cache key
+    ``throttle_user_<id>``), which would otherwise count against this limit
+    and trim its history to their own, shorter windows.
     """
+    scope = 'video_download'
     rate = settings.VIDEO_DOWNLOAD_RATE_LIMIT
 
 
