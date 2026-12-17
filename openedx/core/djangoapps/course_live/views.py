@@ -128,8 +128,7 @@ class CourseLiveConfigurationView(APIView):
             # `provider_type` is missing, blank, or names a provider that is not enabled.
             # Reject it here rather than passing None down: the serializers dereference
             # `provider` in `validate_free_tier` and `LtiSerializer.validate_lti_config`,
-            # both of which run before `_update_course_live_instance` reports the unknown
-            # provider, so an unresolved provider surfaced as an AttributeError (HTTP 500)
+            # so an unresolved provider would surface as an AttributeError (HTTP 500)
             # instead of the documented 400.
             if provider_type:
                 raise ValidationError(f'Provider type {provider_type} does not exist')
