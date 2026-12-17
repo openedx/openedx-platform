@@ -4,6 +4,7 @@ Discussion API internal interface
 from __future__ import annotations
 
 import itertools
+import logging
 import re
 from collections import defaultdict
 from datetime import datetime
@@ -18,6 +19,9 @@ from django.db.models import Q
 from django.http import Http404
 from django.urls import reverse
 from edx_django_utils.monitoring import function_trace
+from forum import api as forum_api
+from forum.toggles import is_soft_delete_enabled
+from forum.utils import ForumV2RequestError
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.locator import CourseKey
 from pytz import UTC
@@ -99,6 +103,7 @@ from .forms import CommentActionsForm, ThreadActionsForm, UserOrdering
 from .pagination import DiscussionAPIPagination
 from .permissions import (
     can_delete,
+    can_manage_deleted_content,
     can_take_action_on_spam,
     get_editable_fields,
     get_initializable_comment_fields,
@@ -127,6 +132,8 @@ from .utils import (
     send_signal_after_commit,
     set_attribute,
 )
+
+log = logging.getLogger(__name__)
 
 User = get_user_model()
 
@@ -219,6 +226,9 @@ def _get_thread_and_context(request, thread_id, retrieve_kwargs=None, course_id=
         if retrieve_kwargs.get("flagged_comments") and not context["has_moderation_privilege"]:
             raise ValidationError("Only privileged users can request flagged comments")
 
+        if retrieve_kwargs.get("show_deleted") and not can_manage_deleted_content(request.user, course_key):
+            raise PermissionDenied("Only privileged users can request deleted content")
+
         course_discussion_settings = CourseDiscussionSettings.get(course_key)
         if (
             not context["has_moderation_privilege"] and
@@ -229,7 +239,7 @@ def _get_thread_and_context(request, thread_id, retrieve_kwargs=None, course_id=
             if requester_group_id is not None and cc_thread["group_id"] != requester_group_id:
                 raise ThreadNotFoundError("Thread not found.")
         return cc_thread, context
-    except CommentClientRequestError as err:
+    except (CommentClientRequestError, ForumV2RequestError) as err:
         # params are validated at a higher level, so the only possible request
         # error is if the thread doesn't exist
         raise ThreadNotFoundError("Thread not found.") from err
@@ -247,7 +257,7 @@ def _get_comment_and_context(request, comment_id):
         cc_comment = Comment(id=comment_id).retrieve()
         _, context = _get_thread_and_context(request, cc_comment["thread_id"])
         return cc_comment, context
-    except CommentClientRequestError as err:
+    except (CommentClientRequestError, ForumV2RequestError) as err:
         raise CommentNotFoundError("Comment not found.") from err
 
 
@@ -352,6 +362,9 @@ def get_course(request, course_key, check_tab=True):
         "allow_anonymous_to_peers": course.allow_anonymous_to_peers,
         "user_roles": user_roles,
         "has_bulk_delete_privileges": can_take_action_on_spam(request.user, course_key),
+        "can_restore_deleted_content": (
+            is_soft_delete_enabled(course_key) and can_manage_deleted_content(request.user, course_key)
+        ),
         "has_moderation_privileges": bool(user_roles & {
             FORUM_ROLE_ADMINISTRATOR,
             FORUM_ROLE_MODERATOR,
@@ -1190,7 +1203,7 @@ def get_learner_active_thread_list(request, course_key, query_params):
 
 
 def get_comment_list(request, thread_id, endorsed, page, page_size, flagged=False, requested_fields=None,
-                     merge_question_type_responses=False):
+                     merge_question_type_responses=False, show_deleted=False):
     """
     Return the list of comments in the given thread.
 
@@ -1214,6 +1227,8 @@ def get_comment_list(request, thread_id, endorsed, page, page_size, flagged=Fals
         requested_fields: Indicates which additional fields to return for
         each comment. (i.e. ['profile_image'])
 
+        show_deleted: Include soft-deleted comments. Only for privileged users.
+
     Returns:
 
         A paginated result containing a list of comments; see
@@ -1233,7 +1248,8 @@ def get_comment_list(request, thread_id, endorsed, page, page_size, flagged=Fals
             "response_skip": response_skip,
             "response_limit": page_size,
             "reverse_order": reverse_order,
-            "merge_question_type_responses": merge_question_type_responses
+            "merge_question_type_responses": merge_question_type_responses,
+            "show_deleted": show_deleted,
         }
     )
     # Responses to discussion threads cannot be separated by endorsed, but
@@ -1655,7 +1671,7 @@ def update_comment(request, comment_id, update_data):
     return api_comment
 
 
-def get_thread(request, thread_id, requested_fields=None, course_id=None):
+def get_thread(request, thread_id, requested_fields=None, course_id=None, show_deleted=False):
     """
     Retrieve a thread.
 
@@ -1670,6 +1686,8 @@ def get_thread(request, thread_id, requested_fields=None, course_id=None):
 
         requested_fields: Indicates which additional fields to return for
         thread. (i.e. ['profile_image'])
+
+        show_deleted: Return the thread if it is soft deleted. Only for privileged users.
     """
     # Possible candidate for optimization with caching:
     #   Param with_responses=True required only to add "response_count" to response.
@@ -1679,6 +1697,7 @@ def get_thread(request, thread_id, requested_fields=None, course_id=None):
         retrieve_kwargs={
             "with_responses": True,
             "user_id": str(request.user.id),
+            "show_deleted": show_deleted,
         },
         course_id=course_id,
     )
@@ -1687,7 +1706,7 @@ def get_thread(request, thread_id, requested_fields=None, course_id=None):
     return _serialize_discussion_entities(request, context, [cc_thread], requested_fields, DiscussionEntity.thread)[0]
 
 
-def get_response_comments(request, comment_id, page, page_size, requested_fields=None):
+def get_response_comments(request, comment_id, page, page_size, requested_fields=None, show_deleted=False):
     """
     Return the list of comments for the given thread response.
 
@@ -1705,13 +1724,15 @@ def get_response_comments(request, comment_id, page, page_size, requested_fields
         requested_fields: Indicates which additional fields to return for
         each child comment. (i.e. ['profile_image'])
 
+        show_deleted: Include soft-deleted comments. Only for privileged users.
+
     Returns:
 
         A paginated result containing a list of comments
 
     """
     try:
-        cc_comment = Comment(id=comment_id).retrieve()
+        cc_comment = Comment(id=comment_id).retrieve(show_deleted=show_deleted)
         reverse_order = request.GET.get('reverse_order', False)
         cc_thread, context = _get_thread_and_context(
             request,
@@ -1720,6 +1741,7 @@ def get_response_comments(request, comment_id, page, page_size, requested_fields
                 "with_responses": True,
                 "recursive": True,
                 "reverse_order": reverse_order,
+                "show_deleted": show_deleted,
             }
         )
         if cc_thread["thread_type"] == "question":
@@ -1745,7 +1767,7 @@ def get_response_comments(request, comment_id, page, page_size, requested_fields
         num_pages = (comments_count + page_size - 1) // page_size if comments_count else 1
         paginator = DiscussionAPIPagination(request, page, num_pages, comments_count)
         return paginator.get_paginated_response(results)
-    except CommentClientRequestError as err:
+    except (CommentClientRequestError, ForumV2RequestError) as err:
         raise CommentNotFoundError("Comment not found") from err
 
 
@@ -1835,7 +1857,7 @@ def delete_thread(request, thread_id):
     """
     cc_thread, context = _get_thread_and_context(request, thread_id)
     if can_delete(cc_thread, context):
-        cc_thread.delete()
+        cc_thread.delete(deleted_by=str(request.user.id))
         send_signal_after_commit(
             lambda: thread_deleted.send(sender=None, user=request.user, post=cc_thread)
         )
@@ -1862,13 +1884,112 @@ def delete_comment(request, comment_id):
     """
     cc_comment, context = _get_comment_and_context(request, comment_id)
     if can_delete(cc_comment, context):
-        cc_comment.delete()
+        cc_comment.delete(deleted_by=str(request.user.id))
         send_signal_after_commit(
             lambda: comment_deleted.send(sender=None, user=request.user, post=cc_comment)
         )
         track_comment_deleted_event(request, context["course"], cc_comment)
     else:
         raise PermissionDenied
+
+
+def get_deleted_content(request, course_key, author=None, page=1, page_size=10, requested_fields=None):
+    """
+    Return the soft-deleted threads, responses and comments in a course, most recently deleted first.
+
+    The caller must check that the requester is allowed to see deleted content.
+
+    Arguments:
+
+        request: The django request object used for build_absolute_uri and
+          determining the requesting user.
+
+        course_key: The key of the course to get deleted content for.
+
+        author: Only return content by this user. Their anonymous content is left out.
+
+        page: The page number (1-indexed) to retrieve
+
+        page_size: The number of items to retrieve per page
+
+        requested_fields: Indicates which additional fields to return for
+        each item. (i.e. ['profile_image'])
+
+    Returns:
+
+        A paginated result containing serialized threads and comments. Each item also
+        has a "content_type" ("thread", "response" or "comment"), and responses and
+        comments have the title of their thread as "thread_title".
+    """
+    course = _get_course(course_key, request.user)
+    response = forum_api.get_deleted_contents(
+        course_id=str(course_key),
+        author_id=str(author.id) if author else None,
+        page=page,
+        per_page=page_size,
+    )
+    if not response["collection"] and page != 1:
+        raise PageNotFoundError("Page not found (No results on this page).")
+
+    context = get_context(course, request)
+    results = []
+    for content in response["collection"]:
+        is_thread = content["type"] == "thread"
+        result = _serialize_discussion_entities(
+            request,
+            context,
+            [content],
+            requested_fields,
+            DiscussionEntity.thread if is_thread else DiscussionEntity.comment,
+        )[0]
+        if is_thread:
+            result["content_type"] = "thread"
+        else:
+            result["content_type"] = "comment" if content.get("parent_id") else "response"
+            result["thread_title"] = content["thread_title"]
+        results.append(result)
+
+    paginator = DiscussionAPIPagination(request, page, response["num_pages"], response["count"])
+    return paginator.get_paginated_response(results)
+
+
+def restore_content(request, course_key, content_type, content_id):
+    """
+    Restore a soft-deleted thread, response or comment.
+
+    The caller must check that the requester is allowed to restore content in the course.
+
+    Arguments:
+
+        request: The django request object used for determining the requesting user.
+
+        course_key: The key of the course that the content is in.
+
+        content_type: "thread", "response" or "comment"
+
+        content_id: The ID of the content to restore.
+
+    Raises:
+
+        ThreadNotFoundError, CommentNotFoundError: if there is no such deleted content
+          in the course.
+    """
+    if content_type == "thread":
+        get_course_id, restore, not_found_error = (
+            forum_api.get_course_id_by_thread, forum_api.restore_thread, ThreadNotFoundError
+        )
+    else:
+        get_course_id, restore, not_found_error = (
+            forum_api.get_course_id_by_comment, forum_api.restore_comment, CommentNotFoundError
+        )
+    # The requester's permissions were checked for this course only.
+    if get_course_id(content_id) != str(course_key):
+        raise not_found_error("Deleted content not found.")
+    try:
+        restore(content_id, course_id=str(course_key))
+    except ForumV2RequestError as err:
+        raise not_found_error("Deleted content not found.") from err
+    log.info("User %s restored %s %s in course %s", request.user.id, content_type, content_id, course_key)
 
 
 @function_trace("get_course_discussion_user_stats")
@@ -1901,7 +2022,7 @@ def get_course_discussion_user_stats(
         order_by = order_by or UserOrdering.BY_FLAGS
     else:
         order_by = order_by or UserOrdering.BY_ACTIVITY
-        if order_by == UserOrdering.BY_FLAGS:
+        if order_by in (UserOrdering.BY_FLAGS, UserOrdering.BY_DELETED):
             raise ValidationError({"order_by": "Invalid value"})
 
     params = {
