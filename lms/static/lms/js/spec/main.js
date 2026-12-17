@@ -87,7 +87,6 @@
             'squire': 'common/js/vendor/Squire',
             'domReady': 'xmodule_js/common_static/js/vendor/domReady',
             mathjax: 'https://cdn.jsdelivr.net/npm/mathjax@4.1.2/tex-mml-chtml.js?noext',
-            'youtube': '//www.youtube.com/player_api?noext',
             'js/src/ajax_prefix': 'xmodule_js/common_static/js/src/ajax_prefix',
             'js/instructor_dashboard/student_admin': 'js/instructor_dashboard/student_admin',
             'xmodule_js/common_static/js/test/add_ajax_prefix': 'xmodule_js/common_static/js/test/add_ajax_prefix',
@@ -230,9 +229,6 @@
             },
             'paging-collection': {
                 deps: ['jquery', 'underscore', 'backbone.paginator']
-            },
-            'youtube': {
-                exports: 'YT'
             },
             'Markdown.Converter': {
                 deps: ['mathjax'],

@@ -165,8 +165,7 @@
   // +Licensing - Xblocks
   // ====================
   .xblock-license,
-  .xmodule_display.xmodule_HtmlModule .xblock-license,
-  .xmodule_VideoModule .xblock-license {
+  .xmodule_display.xmodule_HtmlModule .xblock-license {
     @include text-align(right);
 
     @extend %t-title7;
@@ -198,12 +197,6 @@
       font-style: normal;
     }
   }
-
-  // CASE: xblocks video
-  .xmodule_VideoModule .xblock-license {
-    border: 0;
-  }
-
 
   // +Pagination - Xblocks
   .container-paging-header {
