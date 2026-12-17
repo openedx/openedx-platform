@@ -45,6 +45,7 @@ from ..tasks import (
     _filter_by_status,
     _is_studio_url,
     _scan_course_for_links,
+    _update_course_content_link,
     _validate_urls_access_in_batches,
     export_olx,
     extract_content_URLs_from_course,
@@ -52,6 +53,7 @@ from ..tasks import (
     sync_discussion_settings,
     update_special_exams_and_publish,
 )
+from ..utils import replace_course_references
 
 logging = logging.getLogger(__name__)
 
@@ -257,6 +259,7 @@ class MockCourseLinkCheckTask(Task):
 ############## Course Optimizer tests ##############
 
 
+@ddt.ddt
 class CheckBrokenLinksTaskTest(ModuleStoreTestCase):
     """Tests for CheckBrokenLinksTask"""
     def setUp(self):
@@ -408,6 +411,199 @@ class CheckBrokenLinksTaskTest(ModuleStoreTestCase):
 
         _scan_course_for_links(self.test_course.id)
         self.assertEqual(len(expected_blocks), mockextract_content_URLs_from_course.call_count)  # noqa: PT009
+
+    def test_scan_course_includes_video_handout(self):
+        """
+        `_scan_course_for_links` should return the handout of a video, which is not part of the block data.
+        """
+        handout = '/asset-v1:test+course1+run0+type@asset+block@handout.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        video = BlockFactory.create(
+            category='video', parent_location=vertical.location, metadata={'handout': handout}, publish_item=True,
+        )
+
+        urls = _scan_course_for_links(self.test_course.id)
+
+        assert [str(video.location), handout] in urls
+
+    @ddt.data(
+        (
+            '/asset-v1:org+course+run1+type@asset+block@handout.pdf',
+            '/asset-v1:org+course+run2+type@asset+block@handout.pdf',
+        ),
+        (
+            'https://studio.example.com/asset-v1:org+course+run1+type@asset+block@a.pdf',
+            'https://studio.example.com/asset-v1:org+course+run2+type@asset+block@a.pdf',
+        ),
+        ('/courses/course-v1:org+course+run1/jump_to_id/abc', '/courses/course-v1:org+course+run2/jump_to_id/abc'),
+        (
+            '/courses/course-v1:org+course+run1/jump_to/block-v1:org+course+run1+type@html+block@x',
+            '/courses/course-v1:org+course+run2/jump_to/block-v1:org+course+run2+type@html+block@x',
+        ),
+        ('/courses/COURSE-V1:ORG+COURSE+RUN1/info', '/courses/course-v1:org+course+run2/info'),
+        ('/courses/course-v1:org+course+run1?tab=1', '/courses/course-v1:org+course+run2?tab=1'),
+        ('/courses/course-v1:org+course+run1', '/courses/course-v1:org+course+run2'),
+        # Other courses, including runs whose key starts with the old run's, are left alone.
+        (
+            '/asset-v1:org+course+run1_old+type@asset+block@handout.pdf',
+            '/asset-v1:org+course+run1_old+type@asset+block@handout.pdf',
+        ),
+        ('/courses/course-v1:org+course+run10/info', '/courses/course-v1:org+course+run10/info'),
+        # A malformed asset key is left alone.
+        ('/asset-v1:org+course+run1+typo', '/asset-v1:org+course+run1+typo'),
+        ('/asset-v1:other+course+run1+type@asset+block@a.pdf', '/asset-v1:other+course+run1+type@asset+block@a.pdf'),
+    )
+    @ddt.unpack
+    def test_replace_course_references(self, url, expected_url):
+        """
+        Links to the previous run, including links to its blocks and files, are pointed at the new run.
+        """
+        old_key = CourseKey.from_string('course-v1:org+course+run1')
+        new_key = CourseKey.from_string('course-v1:org+course+run2')
+
+        assert replace_course_references(url, old_key, new_key) == expected_url
+
+    def test_update_course_content_link_updates_video_handout(self):
+        """
+        Updating a previous-run link found in a video handout updates and publishes the handout.
+        """
+        old_url = '/asset-v1:org+course+run1+type@asset+block@handout.pdf'
+        new_url = f'/{str(self.test_course.id).replace("course-v1:", "asset-v1:")}+type@asset+block@handout.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        video = BlockFactory.create(
+            category='video', parent_location=vertical.location, metadata={'handout': old_url}, publish_item=True,
+        )
+        user = UserFactory.create()
+
+        _update_course_content_link(str(video.location), old_url, new_url, self.test_course.id, user)
+
+        store = modulestore()
+        assert store.get_item(video.location).handout == new_url
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only):
+            assert store.get_item(video.location).handout == new_url
+
+    def test_update_course_content_link_keeps_unrelated_draft_edits_unpublished(self):
+        """
+        Updating a link in a block with unpublished edits updates its draft and published versions separately,
+        without publishing those edits.
+        """
+        old_url = '/asset-v1:org+course+run1+type@asset+block@handout.pdf'
+        new_url = '/asset-v1:org+course+run2+type@asset+block@handout.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        video = BlockFactory.create(
+            category='video', parent_location=vertical.location, display_name='Published',
+            metadata={'handout': old_url}, publish_item=True,
+        )
+        store = modulestore()
+        user = UserFactory.create()
+        draft = store.get_item(video.location)
+        draft.display_name = 'Draft'
+        store.update_item(draft, user.id)
+
+        _update_course_content_link(str(video.location), old_url, new_url, self.test_course.id, user)
+
+        draft = store.get_item(video.location)
+        assert (draft.handout, draft.display_name) == (new_url, 'Draft')
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only):
+            published = store.get_item(video.location)
+            assert (published.handout, published.display_name) == (new_url, 'Published')
+
+    def test_update_course_content_link_updates_published_link_the_draft_dropped(self):
+        """
+        A link that only the published version still holds is updated there, so learners get the new link.
+        """
+        old_url = '/asset-v1:org+course+run1+type@asset+block@handout.pdf'
+        new_url = '/asset-v1:org+course+run2+type@asset+block@handout.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        video = BlockFactory.create(
+            category='video', parent_location=vertical.location, metadata={'handout': old_url}, publish_item=True,
+        )
+        store = modulestore()
+        user = UserFactory.create()
+        draft = store.get_item(video.location)
+        draft.handout = '/static/other.pdf'
+        store.update_item(draft, user.id)
+
+        _update_course_content_link(str(video.location), old_url, new_url, self.test_course.id, user)
+
+        assert store.get_item(video.location).handout == '/static/other.pdf'
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only):
+            assert store.get_item(video.location).handout == new_url
+
+    def test_update_course_content_link_raises_when_link_not_found(self):
+        """
+        A link that neither version holds is reported as a failure instead of a silent success.
+        """
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        html = BlockFactory.create(
+            category='html', parent_location=vertical.location, data='<p>No link</p>', publish_item=True,
+        )
+
+        with pytest.raises(ValueError, match="was not found in block"):
+            _update_course_content_link(
+                str(html.location), '/asset-v1:org+course+run1+type@asset+block@a.pdf',
+                '/asset-v1:org+course+run2+type@asset+block@a.pdf', self.test_course.id, UserFactory.create(),
+            )
+
+    def test_update_course_content_link_publishes_next_to_new_unpublished_sibling(self):
+        """
+        A new unpublished sibling does not stop the update from being published, and stays unpublished.
+        """
+        old_url = '/asset-v1:org+course+run1+type@asset+block@a.pdf'
+        new_url = '/asset-v1:org+course+run2+type@asset+block@a.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        html = BlockFactory.create(
+            category='html', parent_location=vertical.location, data=f'<a href="{old_url}">a</a>', publish_item=True,
+        )
+        sibling = BlockFactory.create(category='html', parent_location=vertical.location, publish_item=False)
+        store = modulestore()
+        user = UserFactory.create()
+
+        _update_course_content_link(str(html.location), old_url, new_url, self.test_course.id, user)
+
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only):
+            assert new_url in store.get_item(html.location).data
+            assert not store.has_item(sibling.location)
+
+    def test_update_course_content_link_accepts_already_updated_link(self):
+        """
+        A link the draft already holds in its new form is not reported as a failure.
+        """
+        new_url = '/asset-v1:org+course+run2+type@asset+block@a.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        html = BlockFactory.create(
+            category='html', parent_location=vertical.location, data=f'<a href="{new_url}">a</a>',
+        )
+
+        _update_course_content_link(
+            str(html.location), '/asset-v1:org+course+run1+type@asset+block@a.pdf', new_url,
+            self.test_course.id, UserFactory.create(),
+        )
+
+        assert new_url in modulestore().get_item(html.location).data
+
+    def test_update_course_content_link_keeps_unpublished_sibling_delete(self):
+        """
+        Publishing the updated block must not publish a sibling's unpublished delete.
+        """
+        old_url = '/asset-v1:org+course+run1+type@asset+block@a.pdf'
+        new_url = '/asset-v1:org+course+run2+type@asset+block@a.pdf'
+        vertical = BlockFactory.create(category='vertical', parent_location=self.test_course.location)
+        html = BlockFactory.create(
+            category='html', parent_location=vertical.location, data=f'<a href="{old_url}">a</a>',
+        )
+        sibling = BlockFactory.create(category='html', parent_location=vertical.location)
+        store = modulestore()
+        user = UserFactory.create()
+        store.publish(vertical.location, user.id)
+        store.delete_item(sibling.location, user.id)
+
+        _update_course_content_link(str(html.location), old_url, new_url, self.test_course.id, user)
+
+        assert new_url in store.get_item(html.location).data
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only):
+            assert store.has_item(sibling.location)
+            assert new_url in store.get_item(html.location).data
 
     @mock.patch('cms.djangoapps.contentstore.tasks.get_block_info', autospec=True)
     @mock.patch('cms.djangoapps.contentstore.tasks.modulestore', autospec=True)
