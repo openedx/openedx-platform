@@ -165,8 +165,7 @@
   // +Licensing - Xblocks
   // ====================
   .xblock-license,
-  .xmodule_display.xmodule_HtmlModule .xblock-license,
-  .xmodule_VideoModule .xblock-license {
+  .xmodule_display.xmodule_HtmlModule .xblock-license {
     @include text-align(right);
 
     @extend %t-title7;
@@ -198,12 +197,6 @@
       font-style: normal;
     }
   }
-
-  // CASE: xblocks video
-  .xmodule_VideoModule .xblock-license {
-    border: 0;
-  }
-
 
   // +Pagination - Xblocks
   .container-paging-header {
@@ -947,28 +940,6 @@
 // +Case - Special Xblock Type Overrides
 // ====================
 // TO-DO - remove this reset styling from base _xblocks.scss file
-
-// Latex Compiler
-// make room for the launch compiler button
-.wrapper-comp-editor.latex-problem {
-  margin-top: ($baseline*2.5);
-}
-
-// sadly this button is outside the wrapper for the latex-problem so we can't get more specific with the class rule - ugh
-.launch-latex-compiler {
-  position: absolute;
-  width: 100%;
-  top: 0;
-  background-color: $white;
-  padding: $baseline/2 0 $baseline/2 $baseline;
-  border-bottom: 1px solid $gray-l2;
-}
-
-//  hides latex compiler button if settings mode is-active - double ugh
-div.wrapper-comp-editor.is-inactive ~ div.launch-latex-compiler {
-  display: none;
-}
-
 
 .wrapper-xblock {
   .discussion-preview {

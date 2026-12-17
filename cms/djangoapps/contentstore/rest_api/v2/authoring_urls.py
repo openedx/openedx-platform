@@ -4,7 +4,9 @@ from django.urls import path
 
 from cms.djangoapps.contentstore.rest_api.v2.views.certificates import CourseCertificateSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.course_outline import CourseOutlineViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.course_settings import CourseSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.help_urls import HelpUrlsView
+from cms.djangoapps.contentstore.rest_api.v2.views.rerun_defaults import CourseRerunDefaultsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.textbooks import CourseTextbooksViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.video_settings import CourseVideoSettingsViewSet
 
@@ -31,5 +33,15 @@ urlpatterns = [
         "courses/<course_key:course_key>/certificate_settings/",
         CourseCertificateSettingsViewSet.as_view({"get": "retrieve"}),
         name="course_certificate_settings",
+    ),
+    path(
+        "courses/<course_key:course_key>/rerun_defaults/",
+        CourseRerunDefaultsViewSet.as_view({"get": "retrieve"}),
+        name="course_rerun_defaults",
+    ),
+    path(
+        "courses/<course_key:course_key>/settings/",
+        CourseSettingsViewSet.as_view({"get": "retrieve"}),
+        name="course_settings",
     ),
 ]
