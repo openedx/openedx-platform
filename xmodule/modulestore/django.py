@@ -261,6 +261,13 @@ def load_function(path):
     return function
 
 
+def get_xblock_mixins():
+    """
+    The mixins that every modulestore runtime mixes into its XBlock classes.
+    """
+    return getattr(settings, 'XBLOCK_MIXINS', ())
+
+
 def create_modulestore_instance(
         engine,
         content_store,
@@ -324,7 +331,7 @@ def create_modulestore_instance(
         contentstore=content_store,
         metadata_inheritance_cache_subsystem=metadata_inheritance_cache,
         request_cache=request_cache,
-        xblock_mixins=getattr(settings, 'XBLOCK_MIXINS', ()),
+        xblock_mixins=get_xblock_mixins(),
         xblock_field_data_wrappers=xblock_field_data_wrappers,
         disabled_xblock_types=fetch_disabled_xblock_types,
         doc_store_config=doc_store_config,

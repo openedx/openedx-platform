@@ -7,9 +7,9 @@ certifi==2026.11.20
     # via requests
 charset-normalizer==3.5.3
     # via requests
-idna==3.21
+idna==3.22
     # via requests
 requests==2.34.2
     # via edx-platform-xblock-scripts
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests

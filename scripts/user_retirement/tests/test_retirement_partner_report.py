@@ -11,7 +11,6 @@ from datetime import date
 from unittest.mock import DEFAULT, patch
 
 from click.testing import CliRunner
-from six import PY2, itervalues
 
 from scripts.user_retirement.retirement_partner_report import (
     DEFAULT_FIELD_HEADINGS,
@@ -116,9 +115,6 @@ def _call_script(expect_success=True, expected_num_rows=10, config_orgs=None, ex
                 config_org_vals = flatten_partner_list(config_orgs.values())
 
             # Normalize the unicode as the script does
-            if PY2:
-                config_org_vals = [org.decode('utf-8') for org in config_org_vals]
-
             config_org_vals = [unicodedata.normalize('NFKC', org) for org in config_org_vals]
 
             for org in config_org_vals:
@@ -237,7 +233,7 @@ def test_successful_report(*args, **kwargs):
 
     mock_get_access_token.return_value = ('THIS_IS_A_JWT', None)
     mock_create_comments.return_value = None
-    fake_partners = list(itervalues(FAKE_ORGS))
+    fake_partners = list(FAKE_ORGS.values())
     # Generate the list_permissions return value.
     # The first few have POCs.
     mock_list_permissions.return_value = {
@@ -315,7 +311,7 @@ def test_successful_report_org_config(*args, **kwargs):
     fake_custom_orgs = {
         'orgCustom': ['firstBlah']
     }
-    fake_partners = list(itervalues(fake_custom_orgs))
+    fake_partners = list(fake_custom_orgs.values())
     mock_list_permissions.return_value = {
         'folder' + partner: [
             {'emailAddress': 'some.contact@example.com'},  # The POC.
@@ -658,7 +654,7 @@ def test_cleanup_error(*args, **kwargs):
     mock_driveapi.return_value = None
     mock_walk_files.return_value = [{'name': partner, 'id': 'folder' + partner} for partner in
                                     flatten_partner_list(FAKE_ORGS.values())]
-    fake_partners = list(itervalues(FAKE_ORGS))
+    fake_partners = list(FAKE_ORGS.values())
     # Generate the list_permissions return value.
     mock_list_permissions.return_value = {
         'folder' + partner: [

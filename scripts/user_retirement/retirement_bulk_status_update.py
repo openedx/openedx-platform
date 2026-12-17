@@ -10,7 +10,6 @@ from functools import partial
 from os import path
 
 import click
-from six import text_type
 
 # Add top-level project path to sys.path before importing scripts code
 sys.path.append(path.abspath(path.join(path.dirname(__file__), '../..')))
@@ -137,7 +136,7 @@ def update_statuses(config_file, initial_state, new_state, start_date, end_date,
 
         LOG('Bulk update complete')
     except Exception as exc:
-        print(text_type(exc))
+        print(str(exc))
         raise
 
 

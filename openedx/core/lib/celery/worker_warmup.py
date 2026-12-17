@@ -8,8 +8,9 @@ that run tasks. It forks a new one whenever it replaces one (``--max-tasks-per-c
 main process, just before the pool starts, the place to do two things:
 
 * Warm up: load what each pool process would otherwise load for itself (the URL reverse-lookup
-  table, and the modulestore classes along with every installed XBlock class). The steps are in
-  ``openedx/core/lib/warmup.py``, which the web workers run too.
+  table, and the modulestore classes along with every installed XBlock class, mixed with each
+  runtime's mixins). The steps are in ``openedx/core/lib/warmup.py``, which the web workers
+  run too.
 * Freeze the startup heap: startup leaves roughly 650,000 long-lived objects behind. With
   default settings, every full collection in every pool process walks all of them again, and
   writes to each one as it does. Each write to a page the pool process still shares with the
@@ -28,7 +29,7 @@ import logging
 
 from django.conf import settings
 
-from openedx.core.lib.warmup import import_stores, load_urls
+from openedx.core.lib.warmup import import_stores, load_urls, mix_xblock_classes
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ def warm_up_worker_and_freeze_gc(**kwargs):  # pylint: disable=unused-argument
         log.info("CELERY_WORKER_WARM_UP_AND_FREEZE_GC is off: skipping the worker warm-up and GC freeze.")
         return
 
-    for step in (load_urls, import_stores):
+    for step in (load_urls, import_stores, mix_xblock_classes):
         try:
             step()
         except Exception:  # pylint: disable=broad-exception-caught
