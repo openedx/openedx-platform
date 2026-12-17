@@ -2,8 +2,11 @@
 Unit tests for helpers.py.
 """
 
+from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import quote
+
+import ddt
 
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-import-order
@@ -11,6 +14,7 @@ from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-impor
     LibraryFactory,
 )
 
+from ... import helpers
 from ...helpers import xblock_embed_lms_url, xblock_lms_url, xblock_studio_url, xblock_type_display_name
 
 
@@ -132,3 +136,28 @@ class HelpersTestCase(CourseTestCase):
         split_test = BlockFactory.create(parent_location=vertical.location, category="split_test")
         self.assertEqual(xblock_type_display_name(split_test), 'Content Experiment')  # noqa: PT009
         self.assertEqual(xblock_type_display_name('split_test'), 'Content Experiment')  # noqa: PT009
+
+
+@ddt.ddt
+class ImportTranscriptsTestCase(TestCase):
+    """
+    Unit tests for importing a library video's transcripts into VAL when it is copied into a course.
+    """
+
+    @ddt.data(
+        "transcript-en.srt",
+        # Value stored by library transcript uploads before openedx-platform#39367 was fixed.
+        "static/transcript-en.srt",
+    )
+    @patch.object(helpers, "create_or_update_video_transcript")
+    @patch.object(helpers.content_staging_api, "get_staged_content_static_file_data")
+    def test_library_transcript_is_imported(self, transcripts_value, mock_get_file_data, mock_create_transcript):
+        mock_get_file_data.return_value = b"1\n00:00:00,000 --> 00:00:01,000\nHello\n"
+        block = Mock(transcripts={"en": transcripts_value}, edx_video_id="video-id")
+        static_files = [Mock(filename="static/transcript-en.srt")]
+
+        helpers._import_transcripts(block, staged_content_id=1, static_files=static_files)  # pylint: disable=protected-access
+
+        mock_create_transcript.assert_called_once()
+        assert mock_create_transcript.call_args.kwargs["video_id"] == "video-id"
+        assert mock_create_transcript.call_args.kwargs["language_code"] == "en"

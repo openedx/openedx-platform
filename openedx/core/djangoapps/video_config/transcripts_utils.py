@@ -939,6 +939,19 @@ def build_components_import_path(usage_key, file_path):
     return f"components/{usage_key.block_type}/{usage_key.block_id}/{file_path}"
 
 
+def clean_library_transcript_filename(transcript_name):
+    """
+    Return the bare file name of a library video transcript.
+
+    A library video's ``transcripts`` field holds bare file names, like
+    ``{"en": "transcript-en.srt"}``, and the file itself lives at
+    ``static/<file name>`` in the Component. Older uploads stored the
+    ``static/`` prefix in the field as well, so strip it to keep those
+    videos working.
+    """
+    return transcript_name.removeprefix("static/")
+
+
 def get_transcript_from_openedx_content(video_block, language, output_format, transcripts_info):
     """
     Get video transcript from the openedx_content API.
@@ -1001,7 +1014,7 @@ def get_transcript_from_openedx_content(video_block, language, output_format, tr
             "was soft-deleted."
         )
 
-    file_path = pathlib.Path(f"static/{transcripts[language]}")
+    file_path = pathlib.Path(f"static/{clean_library_transcript_filename(transcripts[language])}")
     if file_path.suffix != '.srt':
         # We want to standardize on .srt
         raise NotFoundError(
