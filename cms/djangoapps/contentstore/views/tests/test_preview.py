@@ -26,6 +26,7 @@ from xmodule.modulestore.tests.django_utils import (
 )
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 from xmodule.modulestore.tests.test_asides import AsideTestType
+from xmodule.util.builtin_assets import add_webpack_js_to_fragment
 
 from ..preview import _prepare_runtime_for_preview, get_preview_fragment
 
@@ -119,6 +120,31 @@ class GetPreviewHtmlTestCase(ModuleStoreTestCase):
 
         self.assertNotRegex(html, r"data-block-type=[\"\']test_aside[\"\']")  # noqa: PT009
         self.assertNotRegex(html, "Aside rendered")  # noqa: PT009
+
+    def test_studio_wrapper_factories_are_fragment_resources(self):
+        """
+        The webpack factories that the Studio wrapper's inline scripts call are fragment resources,
+        which Studio loads before it inserts the HTML. The HTML must not load them with its own
+        <script src>: jQuery loads a cross-origin src (assets on a CDN) asynchronously, so the
+        inline call right after it ran first and failed with "TagCountFactory is not defined".
+        """
+        course = CourseFactory.create()
+        block = BlockFactory.create(parent_location=course.location, category="html")
+        request = RequestFactory().get('/dummy-url')
+        request.user = UserFactory()
+        request.session = {}
+
+        with mock.patch(
+            'cms.djangoapps.contentstore.views.preview.add_webpack_js_to_fragment', wraps=add_webpack_js_to_fragment
+        ) as add_webpack_js:
+            fragment = get_preview_fragment(request, block, {'reorderable_items': set(), 'read_only': True})
+
+        added_bundles = {call.args[1] for call in add_webpack_js.call_args_list}
+        assert {'js/factories/xblock_validation', 'js/factories/tag_count'} <= added_bundles
+        assert 'TagCountFactory(' in fragment.content
+        # In tests every webpack bundle is the FakeWebpackLoader's test.bundle.js.
+        assert 'test.bundle.js' not in fragment.content
+        assert 'test.bundle.js' in ''.join(resource.data for resource in fragment.resources)
 
     @mock.patch('xmodule.conditional_block.ConditionalBlock.is_condition_satisfied')
     def test_preview_conditional_block_children_context(self, mock_is_condition_satisfied):
