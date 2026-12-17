@@ -296,6 +296,35 @@ class ImportRequiredTestCases(ContentStoreTestCase):
         html_block = self.store.get_item(html_block_location)
         self.assertIn('/jump_to_id/nonportable_link', html_block.data)  # noqa: PT009
 
+    def test_import_points_about_page_links_at_course(self):
+        """
+        About pages keep full links on import, pointing at the imported course: the courses API returns the
+        overview as stored, where a /static/ link would not resolve.
+        """
+        content_store = contentstore()
+        source_course = CourseFactory.create(default_store=ModuleStoreEnum.Type.split)
+        source = str(source_course.id)[len('course-v1:'):]
+        page = f'/courses/course-v1:{source}/jump_to/block-v1:{source}+type@html+block@x'
+        overview = (
+            f'<img src="https://{settings.LMS_BASE}/asset-v1:{source}+type@asset+block@card.png">'
+            f'<a href="{page}">page</a><a href="/courses/course-v1:{source}2/about">other run</a>'
+        )
+        CourseDetails.update_about_item(source_course, 'overview', overview, self.user.id)
+        root_dir = path(mkdtemp_clean())
+        export_course_to_xml(self.store, content_store, source_course.id, root_dir, 'test_export')
+        dest_key = self.store.make_course_key('edX', 'about_import', 'run')
+
+        import_course_from_xml(
+            self.store, self.user.id, root_dir, ['test_export'], static_content_store=content_store,
+            target_id=dest_key, create_if_not_present=True,
+        )
+
+        dest = str(dest_key)[len('course-v1:'):]
+        assert CourseDetails.fetch_about_attribute(dest_key, 'overview') == (
+            f'<img src="https://{settings.LMS_BASE}/asset-v1:{dest}+type@asset+block@card.png">'
+            f'<a href="{page.replace(source, dest)}">page</a><a href="/courses/course-v1:{source}2/about">other run</a>'
+        )
+
     def verify_content_existence(self, store, root_dir, course_id, dirname, category_name, filename_suffix=''):  # pylint: disable=missing-function-docstring
         filesystem = OSFS(root_dir / 'test_export')
         self.assertTrue(filesystem.exists(dirname))  # noqa: PT009
