@@ -34,14 +34,7 @@
     requirejs.config({
         baseUrl: '/base/',
         paths: {
-            moment: 'common_static/common/js/vendor/moment-with-locales',
-            draggabilly: 'common_static/js/vendor/draggabilly',
             'edx-ui-toolkit': 'common_static/edx-ui-toolkit'
-        },
-        shim: {
-            moment: {
-                exports: 'moment'
-            }
         }
     });
 }).call(this, RequireJS.requirejs, RequireJS.define);
