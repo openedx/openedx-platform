@@ -1,5 +1,6 @@
 """Tests for the v2 accounts, user directory, stored preferences and time zones."""
 
+import json
 from datetime import UTC, datetime
 from unittest import mock
 
@@ -122,6 +123,64 @@ class AccountReadTests(APITestCase):
         response = self.client.get(f"{self.url}me/", {"view": "everything"})
         assert response.status_code == 400
         assert "view" in response.json()["errors"]
+
+
+@skip_unless_lms
+class AccountUpdateTests(APITestCase):
+    """Behaviour of PATCH /api/user/v2/accounts/{username}/."""
+
+    url = "/api/user/v2/accounts/"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.owner, cls.other = (UserFactory(username=f"patch_{letter}", password=PASSWORD) for letter in "ab")
+
+    def setUp(self):
+        super().setUp()
+        self.client.login(username=self.owner.username, password=PASSWORD)
+
+    def patch_json(self, url, body):
+        """Issue a PATCH carrying ``body`` as a JSON merge patch."""
+        return self.client.patch(url, data=json.dumps(body), content_type="application/merge-patch+json")
+
+    def test_updates_the_callers_own_account_and_returns_it(self):
+        response = self.patch_json(f"{self.url}me/", {"goals": "learn"})
+        assert response.status_code == 200
+        assert response.json()["goals"] == "learn"
+        assert self.client.get(f"{self.url}me/").json()["goals"] == "learn"
+
+    def test_requires_the_merge_patch_content_type(self):
+        response = self.client.patch(f"{self.url}me/", data='{"goals": "x"}', content_type="application/json")
+        assert response.status_code == 415
+
+    def test_refuses_an_account_the_caller_does_not_own_as_v1_does(self):
+        for name in (self.other.username, "ghost"):
+            v1 = self.client.patch(
+                f"{V1_ACCOUNTS}/{name}", data='{"goals": "x"}', content_type="application/merge-patch+json",
+            )
+            v2 = self.patch_json(f"{self.url}{name}/", {"goals": "x"})
+            assert v2.status_code == v1.status_code == 403
+
+    def test_a_property_that_cannot_be_changed_is_refused_per_field(self):
+        response = self.patch_json(f"{self.url}me/", {"username": "someone_new"})
+        assert response.status_code == 400
+        assert "username" in response.json()["errors"]
+
+    def test_an_invalid_value_is_refused_per_field(self):
+        response = self.patch_json(f"{self.url}me/", {"gender": "unicorn"})
+        assert response.status_code == 400
+        assert "gender" in response.json()["errors"]
+
+    def test_a_body_that_is_not_an_object_is_refused(self):
+        response = self.patch_json(f"{self.url}me/", ["goals"])
+        assert response.status_code == 400
+
+    @override_settings(EMAIL_CHANGE_RATE_LIMIT="1/m")
+    def test_the_email_change_is_rate_limited(self):
+        with mock.patch("openedx.core.djangoapps.user_api.v2.views.is_ratelimited", return_value=True):
+            response = self.patch_json(f"{self.url}me/", {"email": "new@example.com"})
+        assert response.status_code == 429
 
 
 @override_settings(EDX_API_KEY=TEST_API_KEY)
@@ -302,6 +361,7 @@ class CountryTimeZoneListTests(APITestCase):
         assert ids == {
             "v2_accounts_list",
             "v2_accounts_retrieve",
+            "v2_accounts_partial_update",
             "v2_time_zones_list",
             "v2_users_list",
             "v2_users_retrieve",
