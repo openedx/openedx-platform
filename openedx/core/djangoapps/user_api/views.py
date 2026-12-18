@@ -133,6 +133,13 @@ class UpdateEmailOptInPreference(APIView):
 
 class CountryTimeZoneListView(generics.ListAPIView):
     """
+    **Deprecation**
+
+        Superseded by ``GET /api/user/v2/time_zones/``, at this address and at
+        the legacy ``/user_api/v1/preferences/time_zones/``. Removal is
+        tracked in the User API v1 entries on
+        https://github.com/openedx/openedx-platform/issues/39128.
+
     **Use Cases**
 
         Retrieves a list of all time zones, by default, or common time zones for country, if given
