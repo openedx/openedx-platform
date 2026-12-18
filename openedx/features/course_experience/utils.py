@@ -13,6 +13,24 @@ from openedx.core.lib.cache_utils import request_cached
 from openedx.features.course_experience import RELATIVE_DATES_DISABLE_RESET_FLAG, RELATIVE_DATES_FLAG
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 
+# get_course_outline_block_tree() asks get_blocks() for only these fields on the blocks
+# inside units. The outline doesn't show those blocks, and there are usually many more
+# of them than of the blocks it shows, so serializing all of their fields would make
+# the tree slower to build and the navigation sidebar's cached copy of it larger.
+#
+# These must include every field that is read from the blocks inside units:
+# * recurse_mark_scored() and recurse_num_graded_problems() below read has_score,
+#   weight, graded and type.
+# * CourseBlockSerializer.get_vertical_icon_class() reads type and icon_class.
+# * CourseNavigationBlocksView.mark_complete_recursive() reads type.
+# * Everything that walks the tree reads children.
+# get_blocks() always includes id (read by mark_complete_recursive()), lms_web_url
+# (read by get_start_block()) and, when there is one, authorization_denial_reason
+# (read by recurse_mark_auth_denial()). The tests in
+# lms/djangoapps/course_home_api/outline/tests/test_unit_content_fields.py fail if the
+# outline code reads any other requested field from the blocks inside units.
+OUTLINE_UNIT_CONTENT_FIELDS = ['children', 'graded', 'has_score', 'icon_class', 'type', 'weight']
+
 
 @request_cached()
 def get_course_outline_block_tree(request, course_id, user=None, allow_start_dates_in_future=False):  # pylint: disable=too-many-statements
@@ -119,6 +137,7 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
         ],
         allow_start_dates_in_future=allow_start_dates_in_future,
         only_lms_web_url=True,
+        unit_content_fields=OUTLINE_UNIT_CONTENT_FIELDS,
     )
 
     course_outline_root_block = all_blocks['blocks'].get(all_blocks['root'], None)
