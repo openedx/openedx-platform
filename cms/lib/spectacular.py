@@ -47,6 +47,7 @@ SUPERSEDED_PATHS = (
     "/api/user/v1/preferences/time_zones/",  # → /api/user/v2/time_zones/
     "/api/user/v1/me",
     "/api/user/v1/accounts",
+    "/api/user/v1/accounts/{username}",
     # The user directory and stored preferences, retired without replacement:
     # they were built for the forum digest notifier, archived in 2020.
     "/api/user/v1/users/",
