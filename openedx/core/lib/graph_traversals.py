@@ -266,6 +266,11 @@ def _traverse_generic(
     # were in fact yielded.
     yield_results = {}  # dict(node:boolean)
 
+    # The start node is always the first node taken off the stack. Track
+    # that instead of comparing every node with start_node, since
+    # comparing nodes such as usage keys can be expensive.
+    is_start_node = True
+
     # While there are more nodes on the stack...
     while stack:
 
@@ -275,8 +280,11 @@ def _traverse_generic(
         # If we're doing a topological traversal, then make sure all
         # the node's parents have been visited. If they haven't,
         # then skip the node for now; we'll encounter it again later
-        # through another one of its parents.
-        if get_parents and current_node != start_node:
+        # through another one of its parents. The start node's parents
+        # are never checked.
+        if is_start_node:
+            is_start_node = False
+        elif get_parents:
             parents = get_parents(current_node)
 
             # If all of the parents have not yet been visited, continue.
