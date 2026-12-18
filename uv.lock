@@ -4476,7 +4476,7 @@ wheels = [
 
 [[package]]
 name = "openedx-core"
-version = "1.43.0"
+version = "1.44.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -4491,9 +4491,9 @@ dependencies = [
     { name = "rules" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b5/2a/8b6a8b504db5e1722e935565221260390723f4a0843b8a4f61a1665e4d57/openedx_core-1.43.0.tar.gz", hash = "sha256:e90de2770a5cfe926dcb2ce443ed6732886d92ea2e6a3d181f9ede256e91136b", size = 1262901, upload-time = "2026-12-17T16:52:31.264Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/53/8ae430f054ccb7cd467ca57d6acfae64c7ef1d36d360f2b0e814f6f1089a/openedx_core-1.44.0.tar.gz", hash = "sha256:568ebed918019e93f0fc149dc58af84e6d45d2bfbd11db25aaca24e59188501e", size = 1266428, upload-time = "2026-12-18T22:15:11.7Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/44/e380f23a77410fa9c074b48830f856306f26eb39858f4c805780545f37fb/openedx_core-1.43.0-py3-none-any.whl", hash = "sha256:26f7814040ca6a48fcd5593264e0f0412e5c5dbdaf4a374c2e0a19d48e55b0c5", size = 501536, upload-time = "2026-12-17T16:52:29.777Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/e1/5ee2ec8826ead4cb734f786b5e3ab1e376f743294877742d6cc9bd4d05b5/openedx_core-1.44.0-py3-none-any.whl", hash = "sha256:09420fd131806b783c3d012bf0834ff0cbb653525ee1760c30839c79d1de9f28", size = 504364, upload-time = "2026-12-18T22:15:10.215Z" },
 ]
 
 [[package]]
