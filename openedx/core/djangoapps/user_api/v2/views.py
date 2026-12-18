@@ -11,13 +11,15 @@ from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthenticat
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
-from rest_framework import generics, mixins, permissions, viewsets
+from rest_framework import generics, mixins, permissions, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from common.djangoapps.student.models import is_email_retired
+from common.djangoapps.student.models_api import confirm_name_change, do_name_change_request, get_pending_name_change
 from common.djangoapps.track import segment
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
@@ -42,6 +44,7 @@ from .serializers import (
     AccountSerializer,
     EmailSearchResultSerializer,
     EmailSearchSerializer,
+    NameChangeSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
     UserDirectorySerializer,
@@ -307,6 +310,72 @@ class EmailSearchViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         search.is_valid(raise_exception=True)
         found = User.objects.filter(email__in=search.validated_data["emails"]).order_by("username")
         return Response(self.get_serializer(found, many=True).data)
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Request a profile name change",
+        description=(
+            "Records the full name the caller wants on their profile. The profile keeps its "
+            "current name until a member of staff confirms the request, and a caller who "
+            "already has a request outstanding replaces it with this one."
+        ),
+        request=NameChangeSerializer,
+        responses={201: NameChangeSerializer},
+    ),
+    confirmations=extend_schema(
+        summary="Confirm a requested profile name change",
+        description=(
+            "Puts the name this user asked for on their profile, keeping the name it carried "
+            "until now in the profile's history. Admitted to staff callers only. Answers 404 "
+            "when the user has no change pending."
+        ),
+        request=None,
+        responses={204: None},
+    ),
+)
+class NameChangeViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    Requests to put a different full name on a user's profile.
+
+    A user asks for the name they want; the profile keeps its current name
+    until a member of staff confirms the request, as on v1.
+    """
+
+    permission_classes = (permissions.IsAuthenticated,)
+    serializer_class = NameChangeSerializer
+    lookup_field = "username"
+    # The router's default lookup pattern excludes dots, which usernames allow.
+    lookup_value_regex = settings.USERNAME_REGEX_PARTIAL
+
+    def create(self, request):
+        """Record the name the caller wants on their profile."""
+        requested = self.get_serializer(data=request.data)
+        requested.is_valid(raise_exception=True)
+        name = requested.validated_data["name"]
+        rationale = f"Name change requested through account API by {request.user.username}"
+        pending = do_name_change_request(request.user, name, rationale)[0]
+        if pending is None:
+            raise ValidationError({"name": ["The profile already carries this name."]})
+        return Response(self.get_serializer({"name": pending.new_name}).data, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=(permissions.IsAuthenticated, permissions.IsAdminUser),
+    )
+    def confirmations(self, request, username=None):
+        """Put the name this user asked for on their profile."""
+        try:
+            user = User.objects.get(username=username)
+        except User.DoesNotExist as error:
+            raise NotFound("No account holds this username.") from error
+        pending = get_pending_name_change(user)
+        if pending is None:
+            raise NotFound("The user has no name change pending.")
+        confirm_name_change(user, pending)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema(

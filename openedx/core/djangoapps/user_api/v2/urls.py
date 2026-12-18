@@ -9,6 +9,7 @@ from .views import (
     AccountViewSet,
     CountryTimeZoneListView,
     EmailSearchViewSet,
+    NameChangeViewSet,
     UserPreferenceViewSet,
     UserViewSet,
 )
@@ -18,6 +19,7 @@ app_name = "user_v2"
 router = SimpleRouter()
 router.register("accounts", AccountViewSet, basename="account")
 router.register("email_searches", EmailSearchViewSet, basename="email-search")
+router.register("name_changes", NameChangeViewSet, basename="name-change")
 router.register("users", UserViewSet, basename="user")
 router.register("user_preferences", UserPreferenceViewSet, basename="user-preference")
 
