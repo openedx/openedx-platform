@@ -1,6 +1,7 @@
 """
 Outline Tab Views
 """
+import functools
 from datetime import datetime, timezone
 from functools import cached_property
 
@@ -640,7 +641,7 @@ class CourseNavigationBlocksView(RetrieveAPIView):
         2. If the block is completable, it should be directly marked as completed - regardless of its children.
         """
         return {
-            block_type for (block_type, block_cls) in XBlock.load_classes()
+            block_type for (block_type, block_cls) in get_installed_xblock_classes()
             if XBlockCompletionMode.get_mode(block_cls) == XBlockCompletionMode.AGGREGATOR
         }
 
@@ -653,12 +654,25 @@ class CourseNavigationBlocksView(RetrieveAPIView):
         that belong to XBlockCompletionMode.AGGREGATOR, because they can also be marked as complete.
         """
         return {
-            block_type for (block_type, block_cls) in XBlock.load_classes()
+            block_type for (block_type, block_cls) in get_installed_xblock_classes()
             if XBlockCompletionMode.get_mode(block_cls) in (
                 XBlockCompletionMode.COMPLETABLE,
                 XBlockCompletionMode.AGGREGATOR
             )
         }
+
+
+@functools.cache
+def get_installed_xblock_classes() -> tuple[tuple[str, type[XBlock]], ...]:
+    """
+    Return the (block_type, class) pairs that ``XBlock.load_classes()`` yields, loading them once per process.
+
+    ``XBlock.load_classes()`` reads the entry points of every installed Python distribution, which takes
+    several milliseconds. The installed XBlocks don't change while the process runs, so we don't need to
+    do this on every request. Callers should still read each class's completion mode when they need it,
+    because some classes (such as ``ItemBankMixin``) compute it from Django settings.
+    """
+    return tuple(XBlock.load_classes())
 
 
 @api_view(['POST'])

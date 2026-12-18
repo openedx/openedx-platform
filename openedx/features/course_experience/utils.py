@@ -95,7 +95,6 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
         request,
         course_usage_key,
         user=user,
-        nav_depth=3,
         requested_fields=[
             'children',
             'contains_gated_content',
@@ -119,6 +118,7 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
             'icon_class',
         ],
         allow_start_dates_in_future=allow_start_dates_in_future,
+        only_lms_web_url=True,
     )
 
     course_outline_root_block = all_blocks['blocks'].get(all_blocks['root'], None)
