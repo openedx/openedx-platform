@@ -69,8 +69,6 @@ from common.djangoapps.student.roles import (
     CourseStaffRole,
     GlobalStaff,
     OrgStaffRole,
-    UserBasedRole,
-    strict_role_checking,
 )
 from common.djangoapps.util.json_request import JsonResponse, JsonResponseBadRequest, expect_json
 from common.djangoapps.util.string_utils import _has_non_ascii_characters
@@ -602,59 +600,6 @@ def _accessible_courses_iter_for_tests(request):
 
     in_process_course_actions = get_in_process_course_actions(request)
     return courses, in_process_course_actions
-
-
-def _accessible_courses_list_from_groups(request):
-    """
-    List all courses available to the logged in user by reversing access group names
-    """
-    def filter_ccx(course_access):
-        """ CCXs cannot be edited in Studio and should not be shown in this dashboard """
-        return not isinstance(course_access.course_id, CCXLocator)
-
-    instructor_courses = UserBasedRole(request.user, CourseInstructorRole.ROLE).courses_with_role()
-    with strict_role_checking():
-        staff_courses = UserBasedRole(request.user, CourseStaffRole.ROLE).courses_with_role()
-
-    all_courses = list(filter(filter_ccx, instructor_courses | staff_courses))
-    courses_list = []
-    course_keys = {}
-
-    user_global_orgs = set()
-    for course_access in all_courses:
-        if course_access.course_id is not None:
-            course_keys[course_access.course_id] = course_access.course_id
-        elif course_access.org:
-            user_global_orgs.add(course_access.org)
-        else:
-            raise AccessListFallback
-
-    if user_global_orgs:
-        # Getting courses from user global orgs
-        overviews = CourseOverview.get_all_courses(orgs=list(user_global_orgs))
-        overviews_course_keys = {overview.id: overview.id for overview in overviews}
-        course_keys.update(overviews_course_keys)
-
-    course_keys = list(course_keys.values())
-
-    if course_keys:
-        courses_list = CourseOverview.get_all_courses(filter_={'id__in': course_keys})
-    else:
-        # If no course keys are found for the current user, then return without filtering
-        # or ordering the courses list.
-        return courses_list, []
-
-    search_query, order, active_only, archived_only, org = get_query_params_if_present(request)
-    courses_list = get_filtered_and_ordered_courses(
-        courses_list,
-        active_only,
-        archived_only,
-        search_query,
-        order,
-        org,
-    )
-
-    return courses_list, []
 
 
 def get_courses_by_status(

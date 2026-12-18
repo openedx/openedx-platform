@@ -19,9 +19,7 @@ from openedx_authz.authz import COURSE_DATA_RESEARCHER, COURSE_EDITOR, COURSE_ST
 from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient
 from cms.djangoapps.contentstore.utils import delete_course
 from cms.djangoapps.contentstore.views.course import (
-    AccessListFallback,
     _accessible_courses_iter_for_tests,
-    _accessible_courses_list_from_groups,
     _accessible_courses_summary_iter,
     get_courses_accessible_to_user,
 )
@@ -34,7 +32,6 @@ from common.djangoapps.student.roles import (
     GlobalStaff,
     OrgInstructorRole,
     OrgStaffRole,
-    UserBasedRole,
 )
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core import toggles as core_toggles
@@ -116,16 +113,6 @@ class TestCourseListing(ModuleStoreTestCase):
         courses_summary_list, __ = _accessible_courses_summary_iter(self.request)
         self.assertEqual(len(list(courses_summary_list)), 1)  # noqa: PT009
 
-        # get courses by reversing group name formats
-        courses_list_by_groups, __ = _accessible_courses_list_from_groups(self.request)
-        self.assertEqual(len(courses_list_by_groups), 1)  # noqa: PT009
-
-        # check both course lists have same courses
-        course_keys_in_course_list = [course.id for course in courses_list]
-        course_keys_in_courses_list_by_groups = [course.id for course in courses_list_by_groups]
-
-        self.assertEqual(course_keys_in_course_list, course_keys_in_courses_list_by_groups)  # noqa: PT009
-
     def test_courses_list_with_ccx_courses(self):
         """
         Tests that CCX courses are filtered in course listing.
@@ -137,25 +124,6 @@ class TestCourseListing(ModuleStoreTestCase):
         # Create a ccx course key and add assign access roles to user.
         ccx_course_key = CCXLocator.from_course_locator(course.id, '1')
         self._add_role_access_to_user(self.user, ccx_course_key)
-
-        # Test that CCX courses are filtered out.
-        courses_list, __ = _accessible_courses_list_from_groups(self.request)
-        self.assertEqual(len(courses_list), 1)  # noqa: PT009
-        self.assertNotIn(  # noqa: PT009
-            ccx_course_key,
-            [course.id for course in courses_list]
-        )
-
-        # Get all courses which user has access.
-        instructor_courses = UserBasedRole(self.user, CourseInstructorRole.ROLE).courses_with_role()
-        staff_courses = UserBasedRole(self.user, CourseStaffRole.ROLE).courses_with_role()
-        all_courses = (instructor_courses | staff_courses)
-
-        # Verify that CCX course exists in access but filtered by `_accessible_courses_list_from_groups`.
-        self.assertIn(  # noqa: PT009
-            ccx_course_key,
-            [access.course_id for access in all_courses]
-        )
 
         # Verify that CCX courses are filtered out while iterating over all courses
         mocked_ccx_course = Mock(id=ccx_course_key)
@@ -289,14 +257,6 @@ class TestCourseListing(ModuleStoreTestCase):
         self.assertTrue(all(isinstance(course, CourseOverview) for course in courses_summary_list))  # noqa: PT009
         self.assertEqual(len(courses_summary_list), 1)  # noqa: PT009
 
-        # get courses by reversing group name formats
-        courses_list_by_groups, __ = _accessible_courses_list_from_groups(self.request)
-        self.assertEqual(len(courses_list_by_groups), 1)  # noqa: PT009
-
-        course_keys_in_course_list = [course.id for course in courses_list]
-        course_keys_in_courses_list_by_groups = [course.id for course in courses_list_by_groups]
-        # check course lists have same courses
-        self.assertEqual(course_keys_in_course_list, course_keys_in_courses_list_by_groups)  # noqa: PT009
         # now delete this course and re-add user to instructor group of this course
         delete_course(course_key, self.user.id)
         course.delete()
@@ -309,20 +269,16 @@ class TestCourseListing(ModuleStoreTestCase):
         # Get course summaries by iterating all courses
         courses_summary_iter, __ = _accessible_courses_summary_iter(self.request)
 
-        # Get courses by reversing group name formats
-        courses_list_by_groups, __ = _accessible_courses_list_from_groups(self.request)
-
         # Test that course list returns no course
         self.assertEqual(  # noqa: PT009
-            [len(list(courses_iter)), len(courses_list_by_groups), len(list(courses_summary_iter))],
-            [0, 0, 0]
+            [len(list(courses_iter)), len(list(courses_summary_iter))],
+            [0, 0]
         )
 
     def test_course_listing_performance(self):
         """
-        Create large number of courses and give access of some of these courses to the user and
-        compare the time to fetch accessible courses for the user through traversing all courses and
-        reversing django groups
+        Create a large number of courses, grant access to some of them to the user, and verify
+        the accessible courses are listed with a bounded number of queries.
         """
         # create list of random course numbers which will be accessible to the user
         user_course_ids = random.sample(list(range(TOTAL_COURSES_COUNT)), USER_COURSES_COUNT)
@@ -346,34 +302,8 @@ class TestCourseListing(ModuleStoreTestCase):
         courses_iter, __ = _accessible_courses_iter_for_tests(self.request)
         self.assertEqual(len(list(courses_iter)), USER_COURSES_COUNT)  # noqa: PT009
 
-        # get courses by reversing django groups
-        courses_list, __ = _accessible_courses_list_from_groups(self.request)
-        self.assertEqual(len(courses_list), USER_COURSES_COUNT)  # noqa: PT009
-
-        # again get courses by reversing django groups
-        courses_list, __ = _accessible_courses_list_from_groups(self.request)
-        self.assertEqual(len(courses_list), USER_COURSES_COUNT)  # noqa: PT009
-
-        with self.assertNumQueries(2, table_ignorelist=QUERY_COUNT_TABLE_IGNORELIST):
-            _accessible_courses_list_from_groups(self.request)
-
         with self.assertNumQueries(2, table_ignorelist=QUERY_COUNT_TABLE_IGNORELIST):
             _accessible_courses_iter_for_tests(self.request)
-
-    def test_course_listing_errored_deleted_courses(self):
-        """
-        Create good courses, courses that won't load, and deleted courses which still have
-        roles. Test course listing.
-        """
-        course_location = CourseLocator('testOrg', 'testCourse', 'RunBabyRun')
-        self._create_course_with_access_groups(course_location, self.user)
-
-        course_location = CourseLocator('doomedCourse', 'testCourse', 'RunBabyRun')
-        course = self._create_course_with_access_groups(course_location, self.user)
-        course.delete()
-
-        courses_list, __ = _accessible_courses_list_from_groups(self.request)
-        self.assertEqual(len(courses_list), 1, courses_list)  # noqa: PT009
 
     @ddt.data(OrgStaffRole('AwesomeOrg'), OrgInstructorRole('AwesomeOrg'))
     def test_course_listing_org_permissions(self, role):
@@ -406,17 +336,6 @@ class TestCourseListing(ModuleStoreTestCase):
         # course count is returned
         self.assertEqual(len(list(courses_list)), 2)  # noqa: PT009
         self.assertTrue(all(isinstance(course, CourseOverview) for course in courses_list))  # noqa: PT009
-
-    @ddt.data(OrgStaffRole(), OrgInstructorRole())
-    def test_course_listing_org_permissions_exception(self, role):
-        """
-        Create roles with no course_id neither org to make sure AccessListFallback is raised for
-        platform-wide permissions
-        """
-        role.add_users(self.user)
-
-        with self.assertRaises(AccessListFallback):  # noqa: PT027
-            _accessible_courses_list_from_groups(self.request)
 
     def test_course_listing_with_actions_in_progress(self):
         sourse_course_key = CourseLocator('source-Org', 'source-Course', 'source-Run')
