@@ -2857,19 +2857,37 @@ RATELIMIT_RATE = '120/m'
 GENERAL_RECOMMENDATION = {}
 
 ############## Settings for Microfrontends  #########################
-# If running a Gradebook container locally,
-# modify lms/envs/private.py to give it a non-null value
-WRITABLE_GRADEBOOK_URL = None
+# The URLs of apps served by the frontend site default to their path on it; see FRONTEND_SITE_URL
+# in openedx/envs/common.py.
+
+# .. setting_name: WRITABLE_GRADEBOOK_URL
+# .. setting_default: FRONTEND_SITE_URL + "/gradebook", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based gradebook.
+WRITABLE_GRADEBOOK_URL = frontend_site_url("/gradebook")  # noqa: F405
 # .. setting_name: PROFILE_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/profile/u/", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based profile page.
 # .. setting_warning: Also set site's ENABLE_PROFILE_MICROFRONTEND and
 #     learner_profile.redirect_to_microfrontend waffle flag
-PROFILE_MICROFRONTEND_URL = None
+PROFILE_MICROFRONTEND_URL = frontend_site_url("/profile/u/")  # noqa: F405
 ORDER_HISTORY_MICROFRONTEND_URL = None
 
-AUTHN_MICROFRONTEND_URL = None
-AUTHN_MICROFRONTEND_DOMAIN = None
+# .. setting_name: AUTHN_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/authn", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based login and registration pages.
+AUTHN_MICROFRONTEND_URL = frontend_site_url("/authn")  # noqa: F405
+# .. setting_name: AUTHN_MICROFRONTEND_DOMAIN
+# .. setting_default: AUTHN_MICROFRONTEND_URL without its scheme, or None when
+#     AUTHN_MICROFRONTEND_URL is not set
+# .. setting_description: AUTHN_MICROFRONTEND_URL without the scheme, used to build the links in
+#     password reset and account recovery emails.
+# AUTHN_MICROFRONTEND_URL is defined above this setting, so it already has its final value when
+# this one is derived.
+AUTHN_MICROFRONTEND_DOMAIN = Derived(
+    lambda settings: (
+        settings.AUTHN_MICROFRONTEND_URL.split("://", 1)[-1] if settings.AUTHN_MICROFRONTEND_URL else None
+    )
+)
 PROGRAM_CONSOLE_MICROFRONTEND_URL = None
 # .. setting_name: ORA_GRADING_MICROFRONTEND_URL
 # .. setting_default: None
@@ -2889,24 +2907,22 @@ ORA_MICROFRONTEND_URL = None
 # .. setting_default: None
 # .. setting_description: Base URL of the exams dashboard micro-frontend for instructors.
 EXAMS_DASHBOARD_MICROFRONTEND_URL = None
-# .. setting_name: CATALOG_MICROFRONTEND_URL
-# .. setting_default: None
-# .. setting_description: Base URL of the micro-frontend-based course catalog page.
-CATALOG_MICROFRONTEND_URL = None
 # .. setting_name: INSTRUCTOR_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/instructor-dashboard", or None when FRONTEND_SITE_URL
+#   is not set
 # .. setting_description: Base URL of the micro-frontend-based instructor app.
-INSTRUCTOR_MICROFRONTEND_URL = None
+INSTRUCTOR_MICROFRONTEND_URL = frontend_site_url("/instructor-dashboard")  # noqa: F405
 # .. setting_name: CCX_COACH_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/ccx-coach", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based CCX Coach app. The CCX Coach
 #   experience is served by the Instructor Dashboard MFE; the CCX Coach v2 API uses this to
 #   build absolute tab URLs returned in the course metadata payload.
-CCX_COACH_MICROFRONTEND_URL = None
+CCX_COACH_MICROFRONTEND_URL = frontend_site_url("/ccx-coach")  # noqa: F405
 # .. setting_name: COMMUNICATIONS_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/communications", or None when FRONTEND_SITE_URL is
+#   not set
 # .. setting_description: Base URL of the micro-frontend-based communications app.
-COMMUNICATIONS_MICROFRONTEND_URL = None
+COMMUNICATIONS_MICROFRONTEND_URL = frontend_site_url("/communications")  # noqa: F405
 # .. setting_name: DISCUSSION_SPAM_URLS
 # .. setting_default: []
 # .. setting_description: Urls to filter from discussion content to avoid spam
