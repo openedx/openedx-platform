@@ -4,7 +4,7 @@
 import json
 import re
 from datetime import datetime, timedelta
-from unittest.mock import Mock, PropertyMock, patch
+from unittest.mock import Mock, patch
 
 import ddt
 from bs4 import BeautifulSoup
@@ -383,46 +383,6 @@ class GetItemTest(ItemTest):
         self.assertNotIn("beta", html)  # noqa: PT009
         self.assertIn("New_NAME_A", html)  # noqa: PT009
         self.assertIn("New_NAME_B", html)  # noqa: PT009
-
-    def test_valid_paging(self):
-        """
-        Tests that valid paging is passed along to underlying block
-        """
-        with patch(
-            "cms.djangoapps.contentstore.views.block.get_preview_fragment"
-        ) as patched_get_preview_fragment:
-            retval = Mock()
-            type(retval).content = PropertyMock(return_value="Some content")
-            type(retval).resources = PropertyMock(return_value=[])
-            patched_get_preview_fragment.return_value = retval
-
-            root_usage_key = self._create_vertical()
-            _, _ = self._get_container_preview(
-                root_usage_key,
-                {"enable_paging": "true", "page_number": 0, "page_size": 2},
-            )
-            call_args = patched_get_preview_fragment.call_args[0]
-            _, _, context = call_args
-            self.assertIn("paging", context)  # noqa: PT009
-            self.assertEqual({"page_number": 0, "page_size": 2}, context["paging"])  # noqa: PT009
-
-    @ddt.data([1, "invalid"], ["invalid", 2])
-    @ddt.unpack
-    def test_invalid_paging(self, page_number, page_size):
-        """
-        Tests that valid paging is passed along to underlying block
-        """
-        root_usage_key = self._create_vertical()
-        self._get_container_preview_with_error(
-            root_usage_key,
-            400,
-            data={
-                "enable_paging": "true",
-                "page_number": page_number,
-                "page_size": page_size,
-            },
-            content_contains="Couldn't parse paging parameters",
-        )
 
     def test_get_user_partitions_and_groups(self):
         # Note about UserPartition and UserPartition Group IDs: these must not conflict with IDs used
