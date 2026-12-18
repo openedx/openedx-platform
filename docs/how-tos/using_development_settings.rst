@@ -159,8 +159,9 @@ install dependencies, and start its dev server, which listens on port 8080::
   npm clean-install
   npm run dev
 
-The LMS and CMS settings point each app's URL at its path in the site. These
-are Derived from ``FRONTEND_SITE_URL``, so they all follow it if it changes:
+``development.py`` sets ``FRONTEND_SITE_URL`` to the site's origin, and each
+app's URL setting defaults to the app's path on it, so they all follow it if it
+changes. Setting an app's URL directly overrides its default:
 
 .. list-table::
    :header-rows: 1

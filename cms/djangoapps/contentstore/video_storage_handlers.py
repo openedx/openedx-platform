@@ -285,6 +285,29 @@ def _video_download_url_policy():
     }
 
 
+def get_refused_video_download_urls(course_key_string, urls):
+    """
+    Return the URLs in ``urls`` that the video download may not fetch, in order.
+
+    A URL is allowed only if it is one of the course's encoded-video URLs
+    (SSRF protection) and points at an address the server may fetch
+    (``validate_safe_url``). Course staff can put any URL into VAL through
+    course import, so the allowlist alone is not enough.
+    """
+    allowed_urls = get_course_video_download_urls(course_key_string)
+    policy = _video_download_url_policy()
+    refused = []
+    for url in urls:
+        if url not in allowed_urls:
+            refused.append(url)
+            continue
+        try:
+            validate_safe_url(url, **policy)
+        except UnsafeURLError:
+            refused.append(url)
+    return refused
+
+
 class _ZipStreamBuffer(io.RawIOBase):
     """
     File-like sink for ``zipfile.ZipFile`` output that lets the writer drain
@@ -376,18 +399,9 @@ def create_video_zip(course_key_string, files):
     timeout and per-user frequency by the ``VideoDownloadThrottle`` on the
     view; no explicit batch-size limit is enforced here.
     """
-    # Only allow fetching URLs that belong to this course's videos. Anything
-    # else (internal services, cloud metadata endpoints, arbitrary hosts) is a
-    # potential SSRF target and is rejected before any request is made.
-    allowed_urls = get_course_video_download_urls(course_key_string)
-    policy = _video_download_url_policy()
-    for file in files:
-        if file['url'] not in allowed_urls:
-            raise ValidationError(f"Invalid video download url: {file['url']}")
-        try:
-            validate_safe_url(file['url'], **policy)
-        except UnsafeURLError as error:
-            raise ValidationError(f"Invalid video download url: {file['url']}") from error
+    refused = get_refused_video_download_urls(course_key_string, [file['url'] for file in files])
+    if refused:
+        raise ValidationError(f"Invalid video download url: {refused[0]}")
 
     response = StreamingHttpResponse(
         _stream_video_zip(files),

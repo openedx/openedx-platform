@@ -19,6 +19,7 @@ from PIL import Image
 from pytz import UTC
 from rest_framework.test import APIClient
 
+from cms.djangoapps.contentstore.asset_storage_handlers import _get_asset_usage_path
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from cms.djangoapps.contentstore.utils import reverse_course_url
 from cms.djangoapps.contentstore.views import assets
@@ -30,7 +31,7 @@ from xmodule.contentstore.django import contentstore  # pylint: disable=wrong-im
 from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 from xmodule.modulestore.tests.django_utils import TEST_DATA_SPLIT_MODULESTORE
-from xmodule.modulestore.tests.factories import CourseFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 from xmodule.modulestore.xml_importer import import_course_from_xml  # pylint: disable=wrong-import-order
 
 TEST_DATA_DIR = settings.COMMON_TEST_DATA_ROOT
@@ -94,6 +95,22 @@ class BasicAssetsTestCase(AssetsTestCase):
         location = course_key.make_asset_key('asset', 'my_file_name.jpg')
         path = StaticContent.get_static_path_from_location(location)
         self.assertEqual(path, '/static/my_file_name.jpg')  # noqa: PT009
+
+    def test_video_handout_usage(self):
+        """
+        A video uses a file whether its handout holds the file's asset key or its portable /static/ path.
+        """
+        asset_key = self.course.id.make_asset_key('asset', 'handout.pdf')
+        vertical = BlockFactory.create(category='vertical', parent=BlockFactory.create(
+            category='sequential', parent=BlockFactory.create(category='chapter', parent=self.course),
+        ))
+        for name, handout in (('by_key', f'/{asset_key}'), ('by_path', '/static/handout.pdf'),
+                              ('other', '/static/other.pdf')):
+            BlockFactory.create(category='video', parent=vertical, display_name=name, metadata={'handout': handout})
+
+        usages = _get_asset_usage_path(self.course.id, [{'asset_key': asset_key}])[str(asset_key)]
+
+        assert sorted(usage['display_location'].rsplit(' / ', 1)[1] for usage in usages) == ['by_key', 'by_path']
 
     def test_pdf_asset(self):
         module_store = modulestore()
