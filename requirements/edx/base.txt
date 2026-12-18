@@ -868,7 +868,7 @@ openedx-filters==3.16.0
     #   openedx-authz
     #   openedx-platform
     #   ora2
-openedx-forum==0.5.0
+openedx-forum==0.6.3
     # via openedx-platform
 opentelemetry-api==1.46.1
     # via google-api-core
