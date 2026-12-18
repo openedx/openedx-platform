@@ -1,10 +1,14 @@
 1. Offline content generation for mobile OeX app
-=============================================
+================================================
 
 Status
 ------
 
-Accepted
+Superseded
+
+Superseded by `ADR-003`_, which keeps its product decisions.
+
+.. _ADR-003: 003-offline-content-generation-architecture.rst
 
 Context
 -------
@@ -71,6 +75,7 @@ Extend the Course Home mobile API endpoint, and add a new version of the API (ur
 to return information about offline content available for download for supported blocks
 
 .. code-block:: json
+
     {
         ...
         "offline_download": {
