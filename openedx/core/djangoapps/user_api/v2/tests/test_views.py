@@ -1,16 +1,18 @@
-"""Tests for the v2 accounts, email search, name changes, verifications and time zones."""
+"""Tests for the v2 accounts, email search, name changes, verifications, profile image and time zones."""
 
 import json
 from unittest import mock
 
 import ddt
 import yaml
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
 from common.djangoapps.student.tests.factories import UserFactory
 from lms.djangoapps.verify_student.models import ManualVerification
+from openedx.core.djangoapps.profile_images.tests.helpers import make_image_file
 from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 
@@ -396,6 +398,56 @@ class IDVerificationTests(APITestCase):
         assert (body["count"], body["results"]) == (0, [])
 
 
+@skip_unless_lms
+class ProfileImageTests(APITestCase):
+    """Behaviour of POST and DELETE /api/user/v2/accounts/{username}/profile_image/."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.owner = UserFactory(username="image_owner", password=PASSWORD)
+        cls.other = UserFactory(username="image_other", password=PASSWORD)
+        cls.staff = UserFactory(username="image_staff", password=PASSWORD, is_staff=True)
+
+    def setUp(self):
+        super().setUp()
+        self.client.login(username=self.owner.username, password=PASSWORD)
+
+    def url(self, username):
+        """Address of the user's profile image."""
+        return f"/api/user/v2/accounts/{username}/profile_image/"
+
+    def test_requires_a_signed_in_caller(self):
+        self.client.logout()
+        assert self.client.post(self.url("me")).status_code == 401
+        assert self.client.delete(self.url("me")).status_code == 401
+
+    def test_stores_and_removes_the_callers_own_image(self):
+        with make_image_file() as image:
+            assert self.client.post(self.url("me"), {"file": image}, format="multipart").status_code == 204
+        assert self.client.get("/api/user/v2/accounts/me/").json()["profile_image"]["has_image"] is True
+        assert self.client.delete(self.url(self.owner.username)).status_code == 204
+        assert self.client.get("/api/user/v2/accounts/me/").json()["profile_image"]["has_image"] is False
+
+    def test_somebody_elses_image_cannot_be_changed(self):
+        """Not even by staff, as on v1."""
+        assert self.client.post(self.url(self.other.username)).status_code == 403
+        assert self.client.delete(self.url(self.other.username)).status_code == 403
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        assert self.client.delete(self.url(self.other.username)).status_code == 403
+
+    def test_an_upload_without_a_file_is_refused(self):
+        response = self.client.post(self.url("me"), {}, format="multipart")
+        assert response.status_code == 400
+        assert "file" in response.json()["errors"]
+
+    def test_an_unreadable_image_is_refused(self):
+        upload = SimpleUploadedFile("image.png", b"not an image" * 100, content_type="image/png")
+        response = self.client.post(self.url("me"), {"file": upload}, format="multipart")
+        assert response.status_code == 400
+        assert "file" in response.json()["errors"]
+
+
 @ddt.ddt
 @skip_unless_lms
 class CountryTimeZoneListTests(APITestCase):
@@ -465,6 +517,8 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_name_changes_confirmations_create",
             "v2_accounts_verification_status_retrieve",
             "v2_accounts_verifications_list",
+            "v2_accounts_profile_image_create",
+            "v2_accounts_profile_image_destroy",
             "v2_time_zones_list",
         }
         assert not any(path.startswith("/api/user/v1/") for path in document["paths"])

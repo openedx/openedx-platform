@@ -54,6 +54,7 @@ SUPERSEDED_PATHS = (
     "/api/user/v1/accounts/name_change/{username}/confirm/",
     "/api/user/v1/accounts/{username}/verification_status/",
     "/api/user/v1/accounts/{username}/verifications/",
+    "/api/user/v1/accounts/{username}/image",
     # The user directory and stored preferences, retired without replacement:
     # they were built for the forum digest notifier, archived in 2020.
     "/api/user/v1/users/",
