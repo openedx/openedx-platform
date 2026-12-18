@@ -1,5 +1,6 @@
 """Tests for the LMS drf-spectacular hooks and schema class."""
 
+from types import SimpleNamespace
 from unittest import mock
 
 from django.test import SimpleTestCase
@@ -13,8 +14,11 @@ from rest_framework.settings import api_settings
 from lms.lib.spectacular import LmsAutoSchema, lms_api_filter, lms_mark_legacy_paths_deprecated
 
 
-def _endpoint(route):
-    return (route, route, "GET", None)
+def _endpoint(route, module=None):
+    callback = None
+    if module is not None:
+        callback = SimpleNamespace(cls=type("FakeView", (), {"__module__": module}))
+    return (route, route, "GET", callback)
 
 
 def _schema(*routes):
@@ -49,6 +53,15 @@ class LmsApiFilterTest(SimpleTestCase):
             "/api/cohorts/v1/courses/{course_key_string}/cohorts/{cohort_id}",
             "/api/cohorts/v1/courses/{course_key_string}/cohorts/{cohort_id}/users/{username}",
         ]
+
+    def test_a_user_address_is_published_only_from_a_v2_package(self):
+        """Other apps also serve under /api/user/, so the view's package decides."""
+        kept = lms_api_filter([
+            _endpoint("/api/user/v2/time_zones/", "openedx.core.djangoapps.user_api.v2.views"),
+            _endpoint("/api/user/v2/account/registration/", "openedx.core.djangoapps.user_authn.views.register"),
+            _endpoint("/api/user/v1/preferences/time_zones/", "openedx.core.djangoapps.user_api.views"),
+        ])
+        assert [path for path, *_ in kept] == ["/api/user/v2/time_zones/"]
 
 
 class LmsMarkLegacyPathsDeprecatedTest(SimpleTestCase):
@@ -88,6 +101,15 @@ class LmsMarkLegacyPathsDeprecatedTest(SimpleTestCase):
             "/api/cohorts/v1/courses/{course_key_string}/cohorts/{cohort_id}/users/{username}",
             "/api/cohorts/v1/settings/{course_key_string}",
         ]
+
+    def test_superseded_user_routes_are_deprecated(self):
+        """The superseded user addresses are marked where a document publishes them; v2 is not."""
+        result = lms_mark_legacy_paths_deprecated(_schema(
+            "/api/user/v1/preferences/time_zones/",
+            "/api/user/v2/time_zones/",
+        ), None, None, False)
+        assert result["paths"]["/api/user/v1/preferences/time_zones/"]["get"]["deprecated"] is True
+        assert "deprecated" not in result["paths"]["/api/user/v2/time_zones/"]["get"]
 
     def test_paths_are_left_as_full_urls(self):
         """Paths are not trimmed, so every key resolves against LMS_ROOT_URL."""
