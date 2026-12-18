@@ -12,6 +12,7 @@ from .views import (
     IDVerificationListView,
     IDVerificationStatusView,
     NameChangeViewSet,
+    ProfileImageView,
     UserPreferenceViewSet,
     UserViewSet,
 )
@@ -41,6 +42,11 @@ urlpatterns = [
         rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/verifications/$",
         IDVerificationListView.as_view(),
         name="verification_list",
+    ),
+    re_path(
+        rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/profile_image/$",
+        ProfileImageView.as_view(),
+        name="profile_image",
     ),
     *router.urls,
 ]

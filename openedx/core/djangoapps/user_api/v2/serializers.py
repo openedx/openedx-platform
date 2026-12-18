@@ -328,6 +328,14 @@ class VerificationSerializer(serializers.Serializer):  # pylint: disable=abstrac
         return None
 
 
+class ProfileImageUploadSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """The image an upload carries."""
+
+    file = serializers.ImageField(
+        help_text="The image to store, which the site renders in each of its profile image sizes.",
+    )
+
+
 class AccountDetailQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """Query parameter every account read accepts."""
 
