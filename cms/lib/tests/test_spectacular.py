@@ -101,6 +101,8 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/contentstore/v1/course_settings/{course_id}",
             "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
             "/api/contentstore/v1/videos/{course_id}/download",
+            "/api/user/v1/me",
+            "/api/user/v1/accounts",
             "/api/user/v1/users/",
             "/api/user/v1/users/{id}/",
             "/api/user/v1/user_prefs/",

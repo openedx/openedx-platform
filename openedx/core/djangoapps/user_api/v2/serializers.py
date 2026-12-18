@@ -60,6 +60,186 @@ class UserPreferenceRecordSerializer(serializers.ModelSerializer):
         fields = ("username", "key", "value")
 
 
+class AccountProfileImageSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Where a user's profile image can be fetched, in each size the site renders."""
+
+    has_image = serializers.BooleanField(
+        help_text="Whether the user has uploaded an image. The URLs below are a default image when it is false.",
+    )
+    image_url_full = serializers.URLField(required=False, help_text="Address of the image at its largest size.")
+    image_url_large = serializers.URLField(required=False, help_text="Address of the image at its large size.")
+    image_url_medium = serializers.URLField(required=False, help_text="Address of the image at its medium size.")
+    image_url_small = serializers.URLField(required=False, help_text="Address of the image at its smallest size.")
+
+
+class AccountLanguageSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """A language the user has told the site they speak."""
+
+    code = serializers.CharField(help_text="Language code, for example ``en`` or ``pt-br``.")
+
+
+class AccountSocialLinkSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """A link to one of the user's profiles on another site."""
+
+    platform = serializers.CharField(help_text="Name of the site, for example ``facebook`` or ``linkedin``.")
+    social_link = serializers.CharField(allow_blank=True, help_text="Address of the user's profile on that site.")
+
+
+class AccountExtendedFieldSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """One of the extra profile fields this site collects."""
+
+    field_name = serializers.CharField(help_text="Name the site configured the field under.")
+    field_value = serializers.JSONField(
+        help_text="Value the user gave, in the shape the site stores it in; an empty string when unanswered.",
+    )
+
+
+class AccountSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """
+    A user's account and profile.
+
+    An account's owner and staff receive every property below; anyone else
+    receives the ones the owner shares, which is why all but ``username``,
+    ``profile_image`` and ``account_privacy`` are marked optional here.
+    """
+
+    username = serializers.CharField(help_text="Unique name the user is addressed by.")
+    profile_image = AccountProfileImageSerializer(
+        allow_null=True,
+        help_text="Where the user's profile image can be fetched, null for an account without a profile.",
+    )
+    account_privacy = serializers.CharField(
+        help_text=(
+            "How much of this account other learners may see: `all_users`, `private`, or `custom` "
+            "when the owner chose field by field."
+        ),
+    )
+    email = serializers.EmailField(required=False, help_text="Address the site writes to the user at.")
+    id = serializers.IntegerField(
+        required=False,
+        help_text="Numeric identifier of the user. Addresses in this API use the username instead.",
+    )
+    name = serializers.CharField(
+        required=False, allow_null=True, help_text="Full name the user gave, as it appears on certificates.",
+    )
+    bio = serializers.CharField(required=False, allow_null=True, help_text="Short self-description.")
+    country = serializers.CharField(
+        required=False, allow_null=True, help_text="Two-letter ISO 3166-1 alpha-2 code of the user's country.",
+    )
+    state = serializers.CharField(
+        required=False, allow_null=True, help_text="Code of the state or territory, recorded for the United States.",
+    )
+    date_joined = serializers.DateTimeField(required=False, help_text="When the account was created.")
+    last_login = serializers.DateTimeField(
+        required=False, allow_null=True, help_text="When the user last signed in, null if they never have.",
+    )
+    is_active = serializers.BooleanField(
+        required=False, help_text="Whether the user has confirmed their email address.",
+    )
+    gender = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Gender the user selected: `m`, `f`, `o`, or null when unanswered.",
+    )
+    year_of_birth = serializers.IntegerField(
+        required=False, allow_null=True, help_text="Year the user was born, null when unanswered.",
+    )
+    level_of_education = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "Highest level of education the user selected: `p` for a doctorate, `m` for a master's "
+            "or professional degree, `b` for a bachelor's degree, `a` for an associate degree, `hs` "
+            "for secondary school, `jhs` for middle school, `el` for primary school, `none`, or "
+            "`other`. Null when unanswered."
+        ),
+    )
+    goals = serializers.CharField(
+        required=False, allow_null=True, help_text="What the user said they want from the site.",
+    )
+    mailing_address = serializers.CharField(required=False, allow_null=True, help_text="Postal address the user gave.")
+    phone_number = serializers.CharField(
+        required=False, allow_null=True, help_text="Digits, optionally led by a `+`, or null when unanswered.",
+    )
+    language_proficiencies = AccountLanguageSerializer(
+        many=True,
+        required=False,
+        allow_null=True,
+        help_text="Languages the user speaks, null for an account without a profile.",
+    )
+    social_links = AccountSocialLinkSerializer(
+        many=True,
+        required=False,
+        allow_null=True,
+        help_text="The user's profiles on other sites, null for an account without a profile.",
+    )
+    extended_profile = AccountExtendedFieldSerializer(
+        many=True,
+        required=False,
+        allow_null=True,
+        help_text="The extra profile fields this site collects, null for an account without a profile.",
+    )
+    requires_parental_consent = serializers.BooleanField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "Whether the user is too young to share a profile without a guardian's consent, null "
+            "for an account without a profile."
+        ),
+    )
+    pending_name_change = serializers.CharField(
+        required=False, allow_null=True, help_text="Name the user has asked to change to, null when none is pending.",
+    )
+    verified_name = serializers.CharField(
+        required=False, allow_null=True, help_text="Name verified against the user's photo identification.",
+    )
+    secondary_email = serializers.EmailField(
+        required=False, allow_null=True, help_text="Recovery address, present only where the site collects one.",
+    )
+    secondary_email_enabled = serializers.BooleanField(
+        required=False,
+        allow_null=True,
+        help_text="Whether this site collects a recovery address, null where it collects none.",
+    )
+    course_certificates = serializers.DictField(
+        required=False,
+        allow_null=True,
+        help_text="Always null here; certificates are served by the certificates API.",
+    )
+    time_zone = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Always null here; the time-zone preference is served by the preferences API.",
+    )
+
+
+class AccountDetailQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Query parameter every account read accepts."""
+
+    view = serializers.ChoiceField(
+        choices=("shared",),
+        required=False,
+        help_text="Send `shared` to receive only the properties each account's owner shares with everyone.",
+    )
+
+
+class AccountQuerySerializer(AccountDetailQuerySerializer):  # pylint: disable=abstract-method
+    """Query parameters the account list reads."""
+
+    username = serializers.CharField(
+        required=False,
+        help_text="Comma-separated usernames. A name no account holds is left out of the page.",
+    )
+    email = serializers.EmailField(
+        required=False,
+        help_text="Email address to select an account by. Answered to staff callers only.",
+    )
+    lms_user_id = serializers.IntegerField(
+        required=False,
+        help_text="Numeric identifier to select an account by. Answered to staff callers only.",
+    )
+
+
 class TimeZoneSerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """A time zone and its display form."""
 

@@ -1,6 +1,7 @@
-"""Tests for the v2 user directory, stored preferences and time zones."""
+"""Tests for the v2 accounts, user directory, stored preferences and time zones."""
 
 from datetime import UTC, datetime
+from unittest import mock
 
 import ddt
 import yaml
@@ -18,8 +19,109 @@ from openedx.core.lib.api.test_utils import TEST_API_KEY
 
 PAGE_KEYS = {"next", "previous", "count", "num_pages", "current_page", "start", "results"}
 V1_URL = "/api/user/v1/preferences/time_zones/"
+V1_ACCOUNTS = "/api/user/v1/accounts"
 COURSE_KEY = "course-v1:edX+DemoX+Demo"
 PASSWORD = "password"
+
+
+@skip_unless_lms
+class AccountReadTests(APITestCase):
+    """Behaviour of GET /api/user/v2/accounts/ and its member address."""
+
+    url = "/api/user/v2/accounts/"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.reader, cls.other = (UserFactory(username=f"account_{letter}", password=PASSWORD) for letter in "ab")
+        cls.staff = UserFactory(username="account_staff", password=PASSWORD, is_staff=True)
+
+    def setUp(self):
+        super().setUp()
+        self.client.login(username=self.reader.username, password=PASSWORD)
+
+    def login_staff(self):
+        """Continue as the staff user."""
+        self.client.login(username=self.staff.username, password=PASSWORD)
+
+    def test_requires_a_signed_in_caller(self):
+        self.client.logout()
+        assert self.client.get(self.url).status_code == 401
+        assert self.client.get(f"{self.url}me/").status_code == 401
+
+    def test_me_is_the_callers_own_account(self):
+        v1_body = self.client.get(f"{V1_ACCOUNTS}/{self.reader.username}").json()
+        assert self.client.get(f"{self.url}me/").json() == v1_body
+        assert v1_body["email"] == self.reader.email
+
+    def test_the_default_page_is_the_callers_own_account(self):
+        body = self.client.get(self.url).json()
+        assert set(body) == PAGE_KEYS
+        assert body["count"] == 1
+        assert body["results"] == self.client.get(V1_ACCOUNTS, {"username": self.reader.username}).json()
+
+    def test_selects_by_username_ordered_by_username(self):
+        names = f"{self.other.username},{self.reader.username}"
+        rows = self.client.get(self.url, {"username": names}).json()["results"]
+        v1_rows = self.client.get(V1_ACCOUNTS, {"username": names}).json()
+        assert [row["username"] for row in rows] == ["account_a", "account_b"]
+        assert sorted(rows, key=lambda row: row["username"]) == sorted(v1_rows, key=lambda row: row["username"])
+
+    def test_another_account_shows_what_its_owner_shares(self):
+        v2_row = self.client.get(f"{self.url}{self.other.username}/").json()
+        assert v2_row == self.client.get(f"{V1_ACCOUNTS}/{self.other.username}").json()
+
+    def test_a_name_nobody_holds_is_left_out_of_the_page(self):
+        """Where v1 answers 404, the page omits the name, so its count stays exact."""
+        body = self.client.get(self.url, {"username": f"{self.reader.username},ghost"}).json()
+        assert body["count"] == 1
+        empty = self.client.get(self.url, {"username": "ghost"}).json()
+        assert (empty["count"], empty["results"]) == (0, [])
+
+    def test_an_unknown_username_is_not_found(self):
+        response = self.client.get(f"{self.url}ghost/")
+        assert response.status_code == 404
+        assert response.json()["status"] == 404
+
+    def test_contact_selectors_are_refused_to_non_staff(self):
+        assert self.client.get(self.url, {"email": self.other.email}).status_code == 403
+        assert self.client.get(self.url, {"lms_user_id": self.other.id}).status_code == 403
+
+    def test_selects_by_email_as_staff(self):
+        self.login_staff()
+        rows = self.client.get(self.url, {"email": self.other.email}).json()["results"]
+        assert rows == self.client.get(V1_ACCOUNTS, {"email": self.other.email}).json()
+
+    def test_an_email_nobody_holds_gives_an_empty_page(self):
+        """Where v1 answers 404, the page is empty."""
+        self.login_staff()
+        body = self.client.get(self.url, {"email": "nobody@example.com"}).json()
+        assert (body["count"], body["results"]) == (0, [])
+
+    def test_a_retired_email_is_refused(self):
+        self.login_staff()
+        with mock.patch("openedx.core.djangoapps.user_api.v2.views.is_email_retired", return_value=True):
+            response = self.client.get(self.url, {"email": "gone@example.com"})
+        assert response.status_code == 404
+        assert "retired account" in response.content.decode()
+
+    def test_selects_by_lms_user_id_as_staff(self):
+        self.login_staff()
+        rows = self.client.get(self.url, {"lms_user_id": self.other.id}).json()["results"]
+        assert [row["username"] for row in rows] == [self.other.username]
+        response = self.client.get(self.url, {"lms_user_id": "not-a-number"})
+        assert response.status_code == 400
+        assert "lms_user_id" in response.json()["errors"]
+
+    def test_the_shared_view_matches_v1(self):
+        v2_body = self.client.get(f"{self.url}me/", {"view": "shared"}).json()
+        assert v2_body == self.client.get(f"{V1_ACCOUNTS}/{self.reader.username}", {"view": "shared"}).json()
+
+    def test_an_unknown_view_is_refused(self):
+        """v1 silently ignores an unknown view; v2 refuses it."""
+        response = self.client.get(f"{self.url}me/", {"view": "everything"})
+        assert response.status_code == 400
+        assert "view" in response.json()["errors"]
 
 
 @override_settings(EDX_API_KEY=TEST_API_KEY)
@@ -197,5 +299,12 @@ class CountryTimeZoneListTests(APITestCase):
             for path, item in document["paths"].items() if path.startswith("/api/user/v2/")
             for operation in item.values()
         }
-        assert ids == {"v2_time_zones_list", "v2_users_list", "v2_users_retrieve", "v2_user_preferences_list"}
+        assert ids == {
+            "v2_accounts_list",
+            "v2_accounts_retrieve",
+            "v2_time_zones_list",
+            "v2_users_list",
+            "v2_users_retrieve",
+            "v2_user_preferences_list",
+        }
         assert not any(path.startswith("/api/user/v1/") for path in document["paths"])
