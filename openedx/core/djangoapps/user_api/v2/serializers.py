@@ -213,6 +213,35 @@ class AccountSerializer(serializers.Serializer):  # pylint: disable=abstract-met
     )
 
 
+#: Most addresses one email search may name, keeping the answer bounded.
+EMAIL_SEARCH_MAX_ADDRESSES = 100
+
+
+class EmailSearchSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """The addresses an account search is asked to resolve."""
+
+    emails = serializers.ListField(
+        child=serializers.CharField(allow_blank=True),
+        max_length=EMAIL_SEARCH_MAX_ADDRESSES,
+        help_text=(
+            f"Email addresses to look up, at most {EMAIL_SEARCH_MAX_ADDRESSES} of them. "
+            "An address no account holds is left out of the results."
+        ),
+    )
+
+
+class EmailSearchResultSerializer(serializers.ModelSerializer):
+    """The account holding one of the addresses searched for."""
+
+    email = serializers.EmailField(read_only=True, help_text="Registered email address of the user.")
+    id = serializers.IntegerField(read_only=True, help_text="Numeric identifier of the user.")
+    username = serializers.CharField(read_only=True, help_text="Unique name the user is addressed by.")
+
+    class Meta:
+        model = User
+        fields = ("email", "id", "username")
+
+
 class AccountDetailQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """Query parameter every account read accepts."""
 
