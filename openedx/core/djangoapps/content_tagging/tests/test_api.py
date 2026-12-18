@@ -638,6 +638,50 @@ class TestExportImportTags(TaggedCourseMixin):
         assert object_tag.taxonomy is None
         assert object_tag.export_id == '1-taxonomy-1-1'
 
+    def test_set_exported_object_tags_applies_only_the_differences(self) -> None:
+        # Before (fixture): test sequential has Tag 1.1 and Tag 1.2 in taxonomy 1, and Tag 2.1 in taxonomy 2.
+        sequential_key = UsageKey.from_string(
+            "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+        )
+        kept_pk = ObjectTag.objects.get(object_id=str(sequential_key), _value="Tag 1.1").pk
+
+        api.set_exported_object_tags(sequential_key, {"1-taxonomy-1": ["Tag 1.1"], "2-taxonomy-2": ["Tag 2.2"]})
+
+        object_tags = list(api.get_object_tags(str(sequential_key)))
+        assert [(t.taxonomy_id, t.value) for t in object_tags] == [
+            (self.taxonomy_1.id, "Tag 1.1"),
+            (self.taxonomy_2.id, "Tag 2.2"),
+        ]
+        assert ObjectTag.objects.get(object_id=str(sequential_key), _value="Tag 1.1").pk == kept_pk
+
+    def test_set_exported_object_tags_creates_a_placeholder_for_an_unknown_taxonomy(self) -> None:
+        course_id = str(self.course.id)
+
+        api.set_exported_object_tags(self.course.id, {"1-taxonomy-1": ["Tag 1.1"], "unknown-taxonomy": ["X"]})
+
+        assert [t.value for t in api.get_object_tags(course_id)] == ["Tag 1.1"]
+        placeholder = ObjectTag.objects.get(object_id=course_id, _export_id="unknown-taxonomy")
+        assert placeholder.taxonomy is None
+        assert placeholder.value == "X"
+
+    def test_set_exported_object_tags_skips_an_archived_taxonomy(self) -> None:
+        course_id = str(self.course.id)
+        Taxonomy.objects.filter(pk=self.taxonomy_2.pk).update(archived=True)
+
+        api.set_exported_object_tags(self.course.id, {"1-taxonomy-1": ["Tag 1.1"], "2-taxonomy-2": ["Tag 2.1"]})
+
+        assert [t.value for t in api.get_object_tags(course_id)] == ["Tag 1.1"]
+        assert not ObjectTag.objects.filter(object_id=course_id, taxonomy=self.taxonomy_2).exists()
+        assert not ObjectTag.objects.filter(object_id=course_id, _export_id="2-taxonomy-2").exists()
+
+    def test_set_exported_object_tags_with_no_tags_clears_the_object(self) -> None:
+        # Before (fixture): test sequential has object tags in taxonomy 1 and taxonomy 2.
+        sequential_id = "block-v1:orgA+test_course+test_run+type@sequential+block@test_sequential"
+
+        api.set_exported_object_tags(UsageKey.from_string(sequential_id), {"1-taxonomy-1": [], "2-taxonomy-2": []})
+
+        assert not list(api.get_object_tags(sequential_id))
+
     def _get_object_tag_ids_of_course_by_object_id_taxonomy_id_and_value(self):
         """
         Returns the id of every ObjectTag of the course and of its blocks, keyed by (object id, taxonomy id, value).

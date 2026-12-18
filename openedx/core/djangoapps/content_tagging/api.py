@@ -168,10 +168,22 @@ def _get_object_ids_of_course_with_object_tags(course_key: CourseKey) -> set[str
     if str(course_key).startswith("course-v1:"):
         # The "+type@" delimiter keeps the prefix from matching a sibling run such as "run2".
         block_prefix = str(course_key).replace("course-v1:", "block-v1:", 1) + "+type@"
-        clause |= Q(object_id__startswith=block_prefix)
+        # A range, not `startswith`: Django sends `startswith` to MySQL as LIKE BINARY, which cannot use the index
+        # on object_id as a range and reads all of it. "A" is the character after "@", and object_id compares by
+        # code point, so this range holds exactly the object ids that start with the prefix.
+        clause |= Q(object_id__gte=block_prefix, object_id__lt=block_prefix[:-1] + "A")
     # There is no API method in oel_tagging.api that does this yet, so for now we have to build the ORM query
     # directly.
     return set(ObjectTag.objects.filter(clause).values_list("object_id", flat=True))
+
+
+def _get_object_ids_with_object_tags(object_ids: Iterable[str]) -> set[str]:
+    """
+    Returns the given object ids that have at least one object tag, archived object tags included.
+    """
+    # There is no API method in oel_tagging.api that does this yet, so for now we have to build the ORM query
+    # directly.
+    return set(ObjectTag.objects.filter(object_id__in=list(object_ids)).values_list("object_id", flat=True))
 
 
 def _delete_object_tags_of_each_object(object_ids: Iterable[str]) -> int:
@@ -551,6 +563,8 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
         skipped_by_taxonomy.update(_count_tag_values_of_archived_taxonomies(exported_tags, taxonomy_by_export_id))
 
     # Blocks created after the export are not in the file, and the file is the full tag state of the course.
+    # This also removes the object tags of blocks that the export never lists because they are outside the course
+    # tree, such as static tabs, the about blocks, and the course's root block (as opposed to the course key).
     object_ids_of_existing_object_tags = _get_object_ids_of_course_with_object_tags(course_key)
     _delete_object_tags_of_each_object(object_ids_of_existing_object_tags - object_ids_in_export)
 

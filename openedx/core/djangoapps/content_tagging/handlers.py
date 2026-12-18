@@ -17,7 +17,11 @@ from xmodule.modulestore.django import SignalHandler, modulestore
 from xmodule.modulestore.exceptions import ItemNotFoundError
 
 from . import api
-from .api import _delete_object_tags_of_each_object, _get_object_ids_of_course_with_object_tags
+from .api import (
+    _delete_object_tags_of_each_object,
+    _get_object_ids_of_course_with_object_tags,
+    _get_object_ids_with_object_tags,
+)
 from .types import ContentKey
 
 log = logging.getLogger(__name__)
@@ -84,11 +88,14 @@ def delete_object_tags_of_descendant_blocks(**kwargs):
             block = stack.pop()
             descendant_block_ids.append(str(block.usage_key))
             stack.extend(block.get_children())
-        deleted_count = _delete_object_tags_of_each_object(descendant_block_ids)
+        # Most blocks have no object tags. One query finds the ones that do, so that the cleanup below only opens
+        # a savepoint for those.
+        tagged_block_ids = _get_object_ids_with_object_tags(descendant_block_ids)
+        deleted_count = _delete_object_tags_of_each_object(tagged_block_ids)
         log.info(
-            "Deleted the object tags of %d of %d descendant blocks of deleted block %s",
+            "Deleted the object tags of %d of %d tagged descendant blocks of deleted block %s",
             deleted_count,
-            len(descendant_block_ids),
+            len(tagged_block_ids),
             usage_key,
         )
     except ItemNotFoundError:
