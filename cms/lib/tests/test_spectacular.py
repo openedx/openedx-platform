@@ -110,6 +110,7 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/user/v1/accounts/name_change/{username}/confirm/",
             "/api/user/v1/accounts/{username}/verification_status/",
             "/api/user/v1/accounts/{username}/verifications/",
+            "/api/user/v1/accounts/{username}/image",
             "/api/user/v1/users/",
             "/api/user/v1/users/{id}/",
             "/api/user/v1/user_prefs/",

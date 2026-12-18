@@ -1,5 +1,10 @@
 """Views for version 2 of the User API."""
 
+import itertools
+import logging
+from contextlib import closing
+from datetime import UTC, datetime
+
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.db import transaction
@@ -15,6 +20,7 @@ from rest_framework import generics, mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.filters import OrderingFilter
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -22,8 +28,16 @@ from common.djangoapps.student.models import is_email_retired
 from common.djangoapps.student.models_api import confirm_name_change, do_name_change_request, get_pending_name_change
 from common.djangoapps.track import segment
 from lms.djangoapps.verify_student.services import IDVerificationService
+from openedx.core.djangoapps.profile_images.exceptions import ImageValidationError
+from openedx.core.djangoapps.profile_images.images import (
+    IMAGE_TYPES,
+    create_profile_images,
+    remove_profile_images,
+    validate_uploaded_image,
+)
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
+from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_names, set_has_profile_image
 from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
 from openedx.core.djangoapps.user_api.errors import (
     AccountUpdateError,
@@ -34,7 +48,7 @@ from openedx.core.djangoapps.user_api.errors import (
 from openedx.core.djangoapps.user_api.models import UserPreference
 from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones
 from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
-from openedx.core.lib.api.parsers import MergePatchParser
+from openedx.core.lib.api.parsers import MergePatchParser, TypedFileUploadParser
 from openedx.core.lib.api.permissions import ApiKeyHeaderPermission
 
 from .filters import UserFilterSet, UserPreferenceFilterSet
@@ -46,6 +60,7 @@ from .serializers import (
     EmailSearchResultSerializer,
     EmailSearchSerializer,
     NameChangeSerializer,
+    ProfileImageUploadSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
     UserDirectorySerializer,
@@ -53,6 +68,8 @@ from .serializers import (
     VerificationSerializer,
     VerificationStatusSerializer,
 )
+
+log = logging.getLogger(__name__)
 
 #: Sentence shared by the operations that only answer to the site's API key.
 API_KEY_ADMISSION = "Answered only to a request carrying the site's API key in the `X-Edx-Api-Key` header."
@@ -453,6 +470,78 @@ class IDVerificationListView(StandardizedErrorMixin, _AddressedUserMixin, generi
         user = self.addressed_user(self.request, self.kwargs["username"])
         attempts = IDVerificationService.verifications_for_user(user)
         return sorted(attempts, key=lambda attempt: attempt.updated_at, reverse=True)
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    post=extend_schema(
+        summary="Set the profile image",
+        description=(
+            "Stores the sent image as this account's profile image, in every size the site "
+            "renders; `me` addresses the caller's own, and only the image's owner may change it. "
+            "The image travels as a multipart form part named `file`, or as the whole body in "
+            "its own media type, as on v1."
+        ),
+        request={"multipart/form-data": ProfileImageUploadSerializer},
+        responses={204: None},
+    ),
+    delete=extend_schema(
+        summary="Remove the profile image",
+        description=(
+            "Removes this account's profile image in every stored size; `me` addresses the "
+            "caller's own, and only the image's owner may remove it."
+        ),
+        request=None,
+        responses={204: None},
+    ),
+)
+class ProfileImageView(StandardizedErrorMixin, APIView):
+    """
+    The profile image of one account, which only its owner may change.
+
+    Staff may not change somebody else's image either, as on v1.
+    """
+
+    parser_classes = (MultiPartParser, FormParser, TypedFileUploadParser)
+    authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
+    permission_classes = (permissions.IsAuthenticated,)
+    #: Media types an image may be uploaded in, read by TypedFileUploadParser.
+    upload_media_types = set(itertools.chain(*(image_type.mimetypes for image_type in IMAGE_TYPES.values())))
+
+    def post(self, request, username):
+        """Store the sent image as this account's profile image."""
+        username = self._owned_username(request, username)
+        if "file" not in request.FILES:
+            raise ValidationError({"file": ["No file provided for profile image"]})
+        uploaded_file = request.FILES["file"]
+        with closing(uploaded_file):
+            try:
+                validate_uploaded_image(uploaded_file)
+            except ImageValidationError as error:
+                raise ValidationError({"file": [error.user_message]}) from error
+            names = get_profile_image_names(username)
+            create_profile_images(uploaded_file, names)
+            set_has_profile_image(username, True, datetime.now(UTC))
+        log.info("Generated and uploaded images %s for user %s", list(names.values()), request.user.id)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def delete(self, request, username):
+        """Remove this account's profile image in every stored size."""
+        username = self._owned_username(request, username)
+        set_has_profile_image(username, False)
+        names = get_profile_image_names(username)
+        remove_profile_images(names)
+        log.info("Deleted images %s for user %s", list(names.values()), request.user.id)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @staticmethod
+    def _owned_username(request, username):
+        """Resolve ``me`` and refuse an image that is not the caller's own."""
+        if username == OWN_ACCOUNT_NAME:
+            username = request.user.username
+        if username.lower() != request.user.username.lower():
+            raise PermissionDenied("Only the image's owner may change it.")
+        return username
 
 
 @extend_schema(
