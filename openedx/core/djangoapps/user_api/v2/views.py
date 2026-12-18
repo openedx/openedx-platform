@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 from common.djangoapps.student.models import is_email_retired
 from common.djangoapps.student.models_api import confirm_name_change, do_name_change_request, get_pending_name_change
 from common.djangoapps.track import segment
+from lms.djangoapps.verify_student.services import IDVerificationService
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
 from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
@@ -49,6 +50,8 @@ from .serializers import (
     TimeZoneSerializer,
     UserDirectorySerializer,
     UserPreferenceRecordSerializer,
+    VerificationSerializer,
+    VerificationStatusSerializer,
 )
 
 #: Sentence shared by the operations that only answer to the site's API key.
@@ -376,6 +379,80 @@ class NameChangeViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
             raise NotFound("The user has no name change pending.")
         confirm_name_change(user, pending)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class _AddressedUserMixin:
+    """Resolves the username in an account sub-address: ``me`` for the caller, anyone for staff."""
+
+    def addressed_user(self, request, username):
+        """Return the user the address names, refusing a caller who is neither them nor staff."""
+        if username == OWN_ACCOUNT_NAME:
+            username = request.user.username
+        if username != request.user.username and not request.user.is_staff:
+            raise PermissionDenied("Only the user and staff may read this.")
+        try:
+            return User.objects.get(username=username)
+        except User.DoesNotExist as error:
+            raise NotFound("No account holds this username.") from error
+
+
+@extend_schema(
+    tags=["user", "openedx-platform-sdk"],
+    summary="Get the identity verification status",
+    description=(
+        "Returns where this user stands on having proved their identity; `me` addresses the "
+        "caller's own. A user may read their own status, and a staff caller anyone's. A user "
+        "who has been through no check stands at `none`."
+    ),
+    responses=VerificationStatusSerializer,
+)
+class IDVerificationStatusView(StandardizedErrorMixin, _AddressedUserMixin, APIView):
+    """
+    Whether a user has proved their identity, as one summary.
+
+    Every account has a summary; one belonging to a user who has been through
+    no check says `none`, where v1 answered 404.
+    """
+
+    permission_classes = (permissions.IsAuthenticated,)
+
+    def get(self, request, username):
+        """Return where this user stands on having proved their identity."""
+        standing = IDVerificationService.user_status(self.addressed_user(request, username))
+        return Response(VerificationStatusSerializer({
+            "is_verified": standing.get("status") == "approved",
+            "status": standing.get("status"),
+            "expiration_datetime": standing.get("verification_expiry", ""),
+        }).data)
+
+
+@extend_schema(
+    tags=["user", "openedx-platform-sdk"],
+    summary="List identity verification attempts",
+    description=(
+        "Returns a page of the attempts this user has made at proving their identity, the most "
+        "recently changed first; `me` addresses the caller's own. A user may read their own "
+        "attempts, and a staff caller anyone's. A user who has been through no check has an "
+        "empty page."
+    ),
+)
+class IDVerificationListView(StandardizedErrorMixin, _AddressedUserMixin, generics.ListAPIView):
+    """
+    The attempts one user has made at proving their identity.
+
+    A user never checked has an empty page, where v1 answered 404; the address
+    is absent only when the user it names is.
+    """
+
+    permission_classes = (permissions.IsAuthenticated,)
+    serializer_class = VerificationSerializer
+    pagination_class = DefaultPagination
+
+    def get_queryset(self):
+        """Return this user's attempts, the most recently changed first."""
+        user = self.addressed_user(self.request, self.kwargs["username"])
+        attempts = IDVerificationService.verifications_for_user(user)
+        return sorted(attempts, key=lambda attempt: attempt.updated_at, reverse=True)
 
 
 @extend_schema(

@@ -13,6 +13,7 @@ from opaque_keys.edx.keys import CourseKey
 from rest_framework.test import APITestCase
 
 from common.djangoapps.student.tests.factories import UserFactory
+from lms.djangoapps.verify_student.models import ManualVerification
 from openedx.core.djangoapps.django_comment_common.models import Role
 from openedx.core.djangoapps.user_api.models import UserPreference
 from openedx.core.djangolib.testing.utils import skip_unless_lms
@@ -328,6 +329,73 @@ class NameChangeTests(APITestCase):
         assert self.confirm("ghost").status_code == 404
 
 
+@skip_unless_lms
+class IDVerificationTests(APITestCase):
+    """Behaviour of the v2 verification status and verification list."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.verified = UserFactory(username="verify_a", password=PASSWORD)
+        cls.unverified = UserFactory(username="verify_b", password=PASSWORD)
+        cls.staff = UserFactory(username="verify_staff", password=PASSWORD, is_staff=True)
+        ManualVerification.objects.create(
+            user=cls.verified, status="approved", name=cls.verified.profile.name, reason="testing",
+        )
+
+    def status_url(self, username):
+        """Address of the user's verification summary."""
+        return f"/api/user/v2/accounts/{username}/verification_status/"
+
+    def list_url(self, username):
+        """Address of the user's verification attempts."""
+        return f"/api/user/v2/accounts/{username}/verifications/"
+
+    def test_requires_a_signed_in_caller(self):
+        assert self.client.get(self.status_url("me")).status_code == 401
+        assert self.client.get(self.list_url("me")).status_code == 401
+
+    def test_the_summary_matches_v1(self):
+        self.client.login(username=self.verified.username, password=PASSWORD)
+        v1 = self.client.get(f"/api/user/v1/accounts/{self.verified.username}/verification_status/").json()
+        v2 = self.client.get(self.status_url("me")).json()
+        assert v2 == v1
+        assert v2["status"] == "approved"
+
+    def test_a_user_never_checked_has_a_none_summary(self):
+        """v1 answers 404 for a user never checked; v2 answers the summary."""
+        self.client.login(username=self.unverified.username, password=PASSWORD)
+        body = self.client.get(self.status_url("me")).json()
+        assert (body["status"], body["is_verified"]) == ("none", False)
+
+    def test_another_users_records_are_staff_only(self):
+        self.client.login(username=self.unverified.username, password=PASSWORD)
+        assert self.client.get(self.status_url(self.verified.username)).status_code == 403
+        assert self.client.get(self.list_url(self.verified.username)).status_code == 403
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        assert self.client.get(self.status_url(self.verified.username)).status_code == 200
+        assert self.client.get(self.list_url(self.verified.username)).status_code == 200
+
+    def test_a_name_nobody_holds_is_not_found(self):
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        assert self.client.get(self.status_url("ghost")).status_code == 404
+        assert self.client.get(self.list_url("ghost")).status_code == 404
+
+    def test_rows_match_v1_in_the_page_envelope(self):
+        self.client.login(username=self.verified.username, password=PASSWORD)
+        v1_rows = self.client.get(f"/api/user/v1/accounts/{self.verified.username}/verifications/").json()
+        body = self.client.get(self.list_url("me")).json()
+        assert set(body) == PAGE_KEYS
+        assert body["results"] == v1_rows
+        assert body["results"][0]["type"] == "Manual"
+
+    def test_a_user_never_checked_has_an_empty_page(self):
+        """v1 answers 404 for a user never checked; v2 answers an empty page."""
+        self.client.login(username=self.unverified.username, password=PASSWORD)
+        body = self.client.get(self.list_url("me")).json()
+        assert (body["count"], body["results"]) == (0, [])
+
+
 @override_settings(EDX_API_KEY=TEST_API_KEY)
 class DirectoryTestBase(APITestCase):
     """Three users with profiles, preferences and one forum role, read by API key."""
@@ -511,6 +579,8 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_email_searches_create",
             "v2_name_changes_create",
             "v2_name_changes_confirmations_create",
+            "v2_accounts_verification_status_retrieve",
+            "v2_accounts_verifications_list",
             "v2_time_zones_list",
             "v2_users_list",
             "v2_users_retrieve",
