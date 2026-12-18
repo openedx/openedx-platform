@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pymongo
 from ccx_keys.locator import CCXLocator
+from django.conf import settings
 from django.core.cache import InvalidCacheBackendError, caches
 from django.db.models import F
 from django.db.models.functions import Lower
@@ -30,7 +31,7 @@ from common.djangoapps.split_modulestore_django.models import SplitModulestoreCo
 from openedx.core.lib.cache_utils import request_cached
 from xmodule.exceptions import HeartbeatFailure
 from xmodule.modulestore import BlockData
-from xmodule.modulestore.split_mongo import BlockKey
+from xmodule.modulestore.split_mongo import BlockKey, flat_structure
 from xmodule.mongo_utils import connect_to_mongodb, create_collection_index
 
 log = logging.getLogger(__name__)
@@ -200,6 +201,9 @@ class CourseStructureCache:
     Wrapper around django cache object to cache course structure objects.
     The course structures are pickled and compressed when cached.
 
+    With SPLIT_MONGO_FLAT_STRUCTURE_CACHE on, they're stored in the flat format of
+    flat_structure instead (under their own keys), which doesn't rebuild every block on a cache hit.
+
     If the 'course_structure_cache' doesn't exist, then don't do anything for
     for set and get.
     """
@@ -210,53 +214,73 @@ class CourseStructureCache:
             self.cache = get_cache('course_structure_cache')
         except InvalidCacheBackendError:
             pass
+        self.use_flat_format = getattr(settings, 'SPLIT_MONGO_FLAT_STRUCTURE_CACHE', False)
+
+    def _cache_key(self, key):
+        """Flat values live under their own keys, so code that only knows the pickle format never reads them."""
+        return f"{flat_structure.CACHE_KEY_PREFIX}{key}" if self.use_flat_format else key
 
     def get(self, key, course_context=None):
-        """Pull the compressed, pickled struct data from cache and deserialize."""
+        """Pull the compressed struct data from cache and deserialize."""
         if self.cache is None:
             return None
 
         with TIMER.timer("CourseStructureCache.get", course_context) as tagger:
+            cache_key = self._cache_key(key)
             try:
-                compressed_pickled_data = self.cache.get(key)
-                tagger.tag(from_cache=str(compressed_pickled_data is not None).lower())
+                compressed_data = self.cache.get(cache_key)
+                tagger.tag(from_cache=str(compressed_data is not None).lower())
 
-                if compressed_pickled_data is None:
+                if compressed_data is None:
                     # Always log cache misses, because they are unexpected
                     tagger.sample_rate = 1
                     return None
 
-                tagger.measure('compressed_size', len(compressed_pickled_data))
+                tagger.measure('compressed_size', len(compressed_data))
 
-                pickled_data = zlib.decompress(compressed_pickled_data)
+                if flat_structure.is_flat_value(compressed_data):
+                    structure = flat_structure.loads(compressed_data)
+                    tagger.measure('uncompressed_size', structure['blocks'].nbytes)
+                    return structure
+
+                pickled_data = zlib.decompress(compressed_data)
                 tagger.measure('uncompressed_size', len(pickled_data))
 
                 return pickle.loads(pickled_data, encoding='latin-1')
             except Exception:  # pylint: disable=broad-except
                 # The cached data is corrupt in some way, get rid of it.
                 log.warning("CourseStructureCache: Bad data in cache for %s", course_context)
-                self.cache.delete(key)
+                self.cache.delete(cache_key)
                 return None
 
     def set(self, key, structure, course_context=None):
-        """Given a structure, will pickle, compress, and write to cache."""
+        """Given a structure, will serialize, compress, and write to cache."""
         if self.cache is None:
             return None
 
         with TIMER.timer("CourseStructureCache.set", course_context) as tagger:
-            pickled_data = pickle.dumps(structure, 4)  # Protocol can't be incremented until cache is cleared
-            tagger.measure('uncompressed_size', len(pickled_data))
+            compressed_data = None
+            if self.use_flat_format:
+                try:
+                    compressed_data = flat_structure.dumps(structure)
+                except Exception as error:  # pylint: disable=broad-except
+                    # Store this one in the pickle format (under the flat key) instead.
+                    log.warning("CourseStructureCache: can't use the flat format for %s: %s", course_context, error)
 
-            # 1 = Fastest (slightly larger results)
-            compressed_pickled_data = zlib.compress(pickled_data, 1)
-            data_size = len(compressed_pickled_data)
+            if compressed_data is None:
+                pickled_data = pickle.dumps(structure, 4)  # Protocol can't be incremented until cache is cleared
+                tagger.measure('uncompressed_size', len(pickled_data))
+
+                # 1 = Fastest (slightly larger results)
+                compressed_data = zlib.compress(pickled_data, 1)
+            data_size = len(compressed_data)
             tagger.measure('compressed_size', data_size)
 
             # We rely on the course structure cache default timeout, which should be
             # high by default (~ a few days).
             total_bytes_in_one_mb = 1024 * 1024
             if data_size < total_bytes_in_one_mb * 2:  # Only data with a size smaller than 2MB will be cached
-                self.cache.set(key, compressed_pickled_data)
+                self.cache.set(self._cache_key(key), compressed_data)
             else:
                 chunk_size_in_mbs = round(data_size / total_bytes_in_one_mb, 2)
 
