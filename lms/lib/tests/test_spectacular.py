@@ -11,7 +11,12 @@ from rest_framework import serializers, viewsets
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
 
-from lms.lib.spectacular import LmsAutoSchema, lms_api_filter, lms_mark_legacy_paths_deprecated
+from lms.lib.spectacular import (
+    SUPERSEDED_USER_PATHS,
+    LmsAutoSchema,
+    lms_api_filter,
+    lms_mark_legacy_paths_deprecated,
+)
 
 
 def _endpoint(route, module=None):
@@ -105,11 +110,14 @@ class LmsMarkLegacyPathsDeprecatedTest(SimpleTestCase):
     def test_superseded_user_routes_are_deprecated(self):
         """The superseded user addresses are marked where a document publishes them; v2 is not."""
         result = lms_mark_legacy_paths_deprecated(_schema(
-            "/api/user/v1/preferences/time_zones/",
+            *SUPERSEDED_USER_PATHS,
             "/api/user/v2/time_zones/",
+            "/api/user/v2/users/",
         ), None, None, False)
-        assert result["paths"]["/api/user/v1/preferences/time_zones/"]["get"]["deprecated"] is True
+        for route in SUPERSEDED_USER_PATHS:
+            assert result["paths"][route]["get"]["deprecated"] is True, route
         assert "deprecated" not in result["paths"]["/api/user/v2/time_zones/"]["get"]
+        assert "deprecated" not in result["paths"]["/api/user/v2/users/"]["get"]
 
     def test_paths_are_left_as_full_urls(self):
         """Paths are not trimmed, so every key resolves against LMS_ROOT_URL."""

@@ -101,6 +101,12 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/contentstore/v1/course_settings/{course_id}",
             "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
             "/api/contentstore/v1/videos/{course_id}/download",
+            "/api/user/v1/users/",
+            "/api/user/v1/users/{id}/",
+            "/api/user/v1/user_prefs/",
+            "/api/user/v1/user_prefs/{id}/",
+            "/api/user/v1/preferences/{pref_key}/users/",
+            "/api/user/v1/forum_roles/{name}/users/",
             "/api/user/v1/preferences/time_zones/",
         }
         assert len(SUPERSEDED_PATHS) == len(set(SUPERSEDED_PATHS))
