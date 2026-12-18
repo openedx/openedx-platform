@@ -18,8 +18,6 @@ class CalendarSyncToggleTool(CourseTool):
     The Calendar Sync toggle tool.
     """
     http_method = HttpMethod.POST
-    link_title = _('Calendar Sync')
-    toggle_data = {'toggle_data': ''}
 
     @classmethod
     def analytics_id(cls):
@@ -37,22 +35,23 @@ class CalendarSyncToggleTool(CourseTool):
         if not (CALENDAR_SYNC_FLAG.is_enabled(course_key) and RELATIVE_DATES_FLAG.is_enabled(course_key)):
             return False
 
-        if CourseEnrollment.is_enrolled(request.user, course_key):
-            if UserCalendarSyncConfig.is_enabled_for_course(request.user, course_key):
-                cls.link_title = _('Unsubscribe from calendar updates')
-                cls.toggle_data['toggle_data'] = UNSUBSCRIBE
-            else:
-                cls.link_title = _('Subscribe to calendar updates')
-                cls.toggle_data['toggle_data'] = SUBSCRIBE
-            return True
-        return False
+        return CourseEnrollment.is_enrolled(request.user, course_key)
 
     @classmethod
     def title(cls):  # pylint: disable=arguments-differ
         """
         Returns the title of this tool.
         """
-        return cls.link_title
+        return _('Calendar Sync')
+
+    @classmethod
+    def title_for(cls, request, course_key):
+        """
+        Returns the title of this tool for the request's user.
+        """
+        if UserCalendarSyncConfig.is_enabled_for_course(request.user, course_key):
+            return _('Unsubscribe from calendar updates')
+        return _('Subscribe to calendar updates')
 
     @classmethod
     def icon_classes(cls):  # pylint: disable=arguments-differ
@@ -69,8 +68,9 @@ class CalendarSyncToggleTool(CourseTool):
         return reverse('openedx.calendar_sync', args=[course_key])
 
     @classmethod
-    def data(cls):
+    def data(cls, request, course_key):  # pylint: disable=arguments-differ
         """
         Additional data to send with a form submission
         """
-        return cls.toggle_data
+        subscribed = UserCalendarSyncConfig.is_enabled_for_course(request.user, course_key)
+        return {'toggle_data': UNSUBSCRIBE if subscribed else SUBSCRIBE}
