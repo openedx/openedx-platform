@@ -3,7 +3,7 @@ Unit tests for HomeCoursesViewSet (v4).
 """
 
 from collections import OrderedDict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import ddt
@@ -19,7 +19,9 @@ from cms.djangoapps.contentstore.rest_api.v4.views.home import (
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase, routed_actions
 from cms.djangoapps.contentstore.utils import reverse_course_url
 from cms.lib.spectacular import CmsAutoSchema
-from common.djangoapps.student.roles import CourseStaffRole
+from common.djangoapps.student.roles import CourseStaffRole, OrgStaffRole
+from common.djangoapps.student.tests.factories import UserFactory
+from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangoapps.content.course_overviews.tests.factories import (
     CourseOverviewFactory,
 )
@@ -373,3 +375,186 @@ class TestHomeCoursesViewSetUrlStructure(APITestCase):
         with patch(_MOCK_GET_COURSE_CONTEXT_V2, return_value=([], [])):
             response = self.client.get(reverse("authoring_v4:course_list"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
+
+
+class TestHomeCoursesViewSetPicker(CourseTestCase):
+    """Tests for the ?picker=true Studio course picker contract on v4 home."""
+
+    def setUp(self):
+        super().setUp()
+        self.api_v4_url = reverse("cms.djangoapps.contentstore:v4:home-courses-list")
+        self.non_staff_client, self.non_staff_user = self.create_non_staff_authed_user_client()
+
+    def _create_course(self, org, number, run, display_name, created=None, end=None):
+        key = self.store.make_course_key(org, number, run)
+        CourseOverviewFactory.create(
+            id=key,
+            org=org,
+            display_name=display_name,
+            end=end,
+        )
+        if created is not None:
+            CourseOverview.objects.filter(pk=key).update(created=created)
+        return key
+
+    def test_picker_filters_pages_and_reports_all_visible_orgs(self):
+        alpha = self._create_course("alpha-org", "alpha-one", "run-one", "Alpha One")
+        self._create_course("alpha-org", "alpha-two", "run-two", "Alpha Two")
+        self._create_course("beta-org", "beta-one", "run-one", "Beta One")
+
+        first_page = self.client.get(
+            self.api_v4_url,
+            {
+                "picker": "true",
+                "org": "ALPHA-ORG",
+                "search": "Alpha",
+                "ordering": "display_name",
+                "page": "1",
+                "page_size": "1",
+            },
+        )
+        second_page = self.client.get(
+            self.api_v4_url,
+            {
+                "picker": "true",
+                "org": "ALPHA-ORG",
+                "search": "Alpha",
+                "ordering": "display_name",
+                "page": "2",
+                "page_size": "1",
+            },
+        )
+
+        assert first_page.status_code == status.HTTP_200_OK
+        assert first_page.data["count"] == 2
+        assert first_page.data["num_pages"] == 2
+        assert first_page.data["results"]["visible_orgs"] == ["alpha-org", "beta-org"]
+        assert first_page.data["results"]["courses"][0]["course_key"] == str(alpha)
+        assert second_page.data["results"]["visible_orgs"] == ["alpha-org", "beta-org"]
+        assert second_page.data["results"]["courses"][0]["course_key"] == (
+            str(self.store.make_course_key("alpha-org", "alpha-two", "run-two"))
+        )
+        assert {
+            "course_key",
+            "org",
+            "number",
+            "run",
+            "display_name",
+            "is_active",
+            "created",
+        } <= set(first_page.data["results"]["courses"][0])
+
+    def test_picker_dedupes_orgs_case_insensitively_and_filters_case_insensitively(self):
+        first = self._create_course("MixedOrg", "one", "run", "Mixed One")
+        second = self._create_course("mixedorg", "two", "run", "Mixed Two")
+
+        response = self.client.get(
+            self.api_v4_url,
+            {"picker": "true", "org": "mixedorg"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["count"] == 2
+        assert response.data["results"]["visible_orgs"] == ["MixedOrg"]
+        assert {row["course_key"] for row in response.data["results"]["courses"]} == {
+            str(first),
+            str(second),
+        }
+
+    def test_picker_search_covers_display_name_raw_run_and_key(self):
+        key = self._create_course("search-org", "SEARCH-101", "RawRun2026", "Display Label")
+        other = self._create_course("other-org", "OTHER-101", "OtherRun", "Other Label")
+        self._create_course("other-org", "SEARCH-202", "OtherRun2", "Unrelated")
+
+        for search in ("Display Label", "RawRun2026", str(key)):
+            response = self.client.get(self.api_v4_url, {"picker": "true", "search": search})
+            assert response.status_code == status.HTTP_200_OK
+            assert [row["course_key"] for row in response.data["results"]["courses"]] == [str(key)]
+
+        response = self.client.get(self.api_v4_url, {"picker": "true", "search": "Other Label"})
+        assert [row["course_key"] for row in response.data["results"]["courses"]] == [str(other)]
+
+    def test_picker_default_created_order_breaks_ties_by_key(self):
+        same_time = datetime(2026, 1, 2, tzinfo=UTC)
+        dated_b = self._create_course("order-org", "b", "run", "B", created=same_time)
+        dated_a = self._create_course("order-org", "a", "run", "A", created=same_time)
+        earlier = self._create_course(
+            "order-org", "c", "run", "C", created=datetime(2026, 1, 1, tzinfo=UTC)
+        )
+
+        response = self.client.get(self.api_v4_url, {"picker": "true"})
+
+        assert [row["course_key"] for row in response.data["results"]["courses"]] == [
+            str(earlier),
+            str(dated_a),
+            str(dated_b),
+        ]
+
+        response = self.client.get(
+            self.api_v4_url, {"picker": "true", "ordering": "-display_name"}
+        )
+        assert [row["display_name"] for row in response.data["results"]["courses"]] == [
+            "C",
+            "B",
+            "A",
+        ]
+        response = self.client.get(self.api_v4_url, {"picker": "true", "ordering": "-created"})
+        assert [row["display_name"] for row in response.data["results"]["courses"]] == [
+            "A",
+            "B",
+            "C",
+        ]
+
+    def test_picker_exact_key_checks_readability(self):
+        visible = self._create_course("visible-org", "visible", "run", "Visible", created=None)
+        hidden = self._create_course("hidden-org", "hidden", "run", "Hidden", created=None)
+        CourseStaffRole(visible).add_users(self.non_staff_user)
+
+        readable = self.non_staff_client.get(
+            self.api_v4_url, {"picker": "true", "course_key": str(visible)}
+        )
+        unreadable = self.non_staff_client.get(
+            self.api_v4_url, {"picker": "true", "course_key": str(hidden)}
+        )
+        assert readable.status_code == status.HTTP_200_OK
+        assert [row["course_key"] for row in readable.data["results"]["courses"]] == [str(visible)]
+        assert readable.data["results"]["visible_orgs"] == ["visible-org"]
+        empty_responses = [unreadable]
+        for bad_key in ("course-v1:no+such+course", "not-a-course-key"):
+            empty_responses.append(
+                self.non_staff_client.get(
+                    self.api_v4_url, {"picker": "true", "course_key": bad_key}
+                )
+            )
+        for response in empty_responses:
+            assert response.status_code == status.HTTP_200_OK
+            assert response.data["count"] == 0
+            assert response.data["results"]["courses"] == []
+            assert response.data["results"]["visible_orgs"] == ["visible-org"]
+
+    def test_inactive_accounts_are_refused_in_picker_mode(self):
+        for is_staff in (False, True):
+            user = UserFactory.create(is_active=False, is_staff=is_staff)
+            client = APIClient()
+            client.force_authenticate(user=user)
+            response = client.get(self.api_v4_url, {"picker": "true"})
+            assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_picker_fallback_candidates_still_require_course_read_access(self):
+        self._create_course("leak-org", "leak", "run", "Leak", created=None)
+        OrgStaffRole().add_users(self.non_staff_user)
+
+        response = self.non_staff_client.get(self.api_v4_url, {"picker": "true", "page_size": "1"})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["count"] == 0
+        assert response.data["results"]["courses"] == []
+        assert response.data["results"]["visible_orgs"] == []
+
+    def test_ordinary_home_response_has_no_picker_fields_and_keeps_inactive_access(self):
+        user = UserFactory.create(is_active=False, is_staff=True)
+        client = APIClient()
+        client.force_authenticate(user=user)
+        response = client.get(self.api_v4_url)
+        assert response.status_code == status.HTTP_200_OK
+        assert "visible_orgs" not in response.data["results"]
