@@ -8,7 +8,9 @@ from cms.djangoapps.contentstore.rest_api.v2.views.course_settings import Course
 from cms.djangoapps.contentstore.rest_api.v2.views.help_urls import HelpUrlsView
 from cms.djangoapps.contentstore.rest_api.v2.views.rerun_defaults import CourseRerunDefaultsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.textbooks import CourseTextbooksViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.video_archives import CourseVideoArchiveView
 from cms.djangoapps.contentstore.rest_api.v2.views.video_settings import CourseVideoSettingsViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.video_usages import CourseVideoUsageViewSet
 
 app_name = "authoring_v2"
 
@@ -43,5 +45,15 @@ urlpatterns = [
         "courses/<course_key:course_key>/settings/",
         CourseSettingsViewSet.as_view({"get": "retrieve"}),
         name="course_settings",
+    ),
+    path(
+        "courses/<course_key:course_key>/video_usages/<str:edx_video_id>/",
+        CourseVideoUsageViewSet.as_view({"get": "retrieve"}),
+        name="course_video_usage_detail",
+    ),
+    path(
+        "courses/<course_key:course_key>/videos_archive/",
+        CourseVideoArchiveView.as_view(),
+        name="course_videos_archive",
     ),
 ]

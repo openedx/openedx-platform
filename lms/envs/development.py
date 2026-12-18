@@ -125,34 +125,11 @@ SESSION_COOKIE_NAME = 'lms_sessionid'
 # MFE Development URLs
 # Apps built on frontend-base are all served by one frontend site, each under its own path. In
 # development that is the site's dev server (e.g. frontend-template-site's `npm run dev`) at
-# apps.local.openedx.io:8080. The paths are the routes each app registers with the site.
-#
-# Settings that point at the site are Derived from FRONTEND_SITE_URL, so a settings file built on
-# this one only has to change FRONTEND_SITE_URL (see "Derive any derived settings" at the bottom
-# of this file). It is the site's origin: scheme, host and port, no path or trailing slash.
+# apps.local.openedx.io:8080. The URL of every app the site serves defaults to its path on
+# FRONTEND_SITE_URL (see openedx/envs/common.py and lms/envs/common.py), as do the site's entries
+# in the allow-lists above, so a settings file built on this one only has to change
+# FRONTEND_SITE_URL (see "Derive any derived settings" at the bottom of this file).
 FRONTEND_SITE_URL = "http://apps.local.openedx.io:8080"
-ACCOUNT_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/account/")
-ADMIN_CONSOLE_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/admin-console")
-AUTHN_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/authn")
-# Host (no scheme) used to build password-reset / account-recovery email links when the authn MFE
-# is enabled (ENABLE_AUTHN_MICROFRONTEND). Paired with AUTHN_MICROFRONTEND_URL above.
-AUTHN_MICROFRONTEND_DOMAIN = Derived(
-    lambda settings: f"{settings.FRONTEND_SITE_URL.split('://', 1)[-1]}/authn"
-)
-CATALOG_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/catalog")
-# The CCX Coach experience lives in the instructor-dashboard app. Setting this also switches CCX
-# courses from the legacy coach dashboard to the app (see lms/djangoapps/ccx/toggles.py).
-CCX_COACH_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/ccx-coach")
-COMMUNICATIONS_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/communications")
-DISCUSSIONS_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/discussions")
-INSTRUCTOR_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/instructor-dashboard")
-# This one needs a trailing slash to load correctly right now.
-LEARNER_HOME_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learner-dashboard/")
-# This one explicitly needs to not have a trailing slash because of how it's used to make other
-# urls.
-LEARNING_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/learning")
-PROFILE_MICROFRONTEND_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/profile/u/")
-WRITABLE_GRADEBOOK_URL = Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}/gradebook")
 
 # MFEs not yet on frontend-base still run their own dev server, one port each.
 ORA_GRADING_MICROFRONTEND_URL = "http://apps.local.openedx.io:1993/ora-grading"
