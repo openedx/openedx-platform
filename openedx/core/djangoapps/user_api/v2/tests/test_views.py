@@ -265,6 +265,69 @@ class AccountDeactivationTests(APITestCase):
         assert self.client.post(self.url("ghost")).status_code == 404
 
 
+@skip_unless_lms
+class NameChangeTests(APITestCase):
+    """Behaviour of POST /api/user/v2/name_changes/ and its confirmation."""
+
+    url = "/api/user/v2/name_changes/"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.user = UserFactory(username="rename_user", password=PASSWORD)
+        cls.staff = UserFactory(username="rename_staff", password=PASSWORD, is_staff=True)
+
+    def setUp(self):
+        super().setUp()
+        self.client.login(username=self.user.username, password=PASSWORD)
+
+    def request_change(self, name):
+        """Ask for ``name`` as the signed-in user."""
+        return self.client.post(self.url, {"name": name}, format="json")
+
+    def confirm(self, username):
+        """Confirm the user's pending change."""
+        return self.client.post(f"{self.url}{username}/confirmations/")
+
+    def test_requires_a_signed_in_caller(self):
+        self.client.logout()
+        assert self.request_change("New Name").status_code == 401
+
+    def test_records_the_requested_name_without_changing_the_profile(self):
+        response = self.request_change("New Name")
+        assert response.status_code == 201
+        assert response.json() == {"name": "New Name"}
+        account = self.client.get("/api/user/v2/accounts/me/").json()
+        assert account["pending_name_change"] == "New Name"
+        assert account["name"] != "New Name"
+
+    def test_the_name_the_profile_already_carries_is_refused(self):
+        response = self.request_change(self.user.profile.name)
+        assert response.status_code == 400
+        assert "name" in response.json()["errors"]
+
+    def test_markup_and_addresses_are_refused_as_on_v1(self):
+        for name in ("<b>Name</b>", "http://example.com"):
+            v1 = self.client.post("/api/user/v1/accounts/name_change/", {"name": name}, format="json")
+            assert self.request_change(name).status_code == v1.status_code == 400
+
+    def test_confirmation_is_refused_to_non_staff(self):
+        self.request_change("New Name")
+        assert self.confirm(self.user.username).status_code == 403
+
+    def test_confirmation_puts_the_name_on_the_profile(self):
+        self.request_change("New Name")
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        assert self.confirm(self.user.username).status_code == 204
+        self.user.profile.refresh_from_db()
+        assert self.user.profile.name == "New Name"
+
+    def test_confirmation_without_a_pending_change_is_not_found(self):
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        assert self.confirm(self.user.username).status_code == 404
+        assert self.confirm("ghost").status_code == 404
+
+
 @override_settings(EDX_API_KEY=TEST_API_KEY)
 class DirectoryTestBase(APITestCase):
     """Three users with profiles, preferences and one forum role, read by API key."""
@@ -446,6 +509,8 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_accounts_partial_update",
             "v2_accounts_deactivation_create",
             "v2_email_searches_create",
+            "v2_name_changes_create",
+            "v2_name_changes_confirmations_create",
             "v2_time_zones_list",
             "v2_users_list",
             "v2_users_retrieve",
