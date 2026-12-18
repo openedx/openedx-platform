@@ -44,6 +44,8 @@ SUPERSEDED_PATHS = (
     "/api/contentstore/v1/videos/{course_id}/download",
     # The user API, which this service mounts as the LMS does; the LMS serves
     # the replacements.
+    "/api/user/v1/me",
+    "/api/user/v1/accounts",
     "/api/user/v1/users/",
     "/api/user/v1/users/{id}/",
     "/api/user/v1/user_prefs/",

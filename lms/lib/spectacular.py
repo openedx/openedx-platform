@@ -35,6 +35,8 @@ SCHEMA_PATH_PATTERNS = (
 # them deprecated. Their removal window is recorded on
 # https://github.com/openedx/openedx-platform/issues/39128.
 SUPERSEDED_USER_PATHS = (
+    "/api/user/v1/me",                             # → /api/user/v2/accounts/me/
+    "/api/user/v1/accounts",                       # → /api/user/v2/accounts/
     "/api/user/v1/users/",                         # → /api/user/v2/users/
     "/api/user/v1/users/{id}/",                    # → /api/user/v2/users/{username}/
     "/api/user/v1/user_prefs/",                    # → /api/user/v2/user_preferences/
