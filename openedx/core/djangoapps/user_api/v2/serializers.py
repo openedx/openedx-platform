@@ -4,6 +4,8 @@ from django.contrib.auth.models import User  # pylint: disable=imported-auth-use
 from django_countries.serializer_fields import CountryField
 from rest_framework import serializers
 
+from openedx.core.djangoapps.user_authn.views.registration_form import contains_html, contains_url
+
 
 class AccountProfileImageSerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """Where a user's profile image can be fetched, in each size the site renders."""
@@ -185,6 +187,23 @@ class EmailSearchResultSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ("email", "id", "username")
+
+
+class NameChangeSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """A request to put a different full name on a user's profile."""
+
+    name = serializers.CharField(
+        max_length=255,
+        help_text="Full name to put on the profile once the request is confirmed.",
+    )
+
+    def validate_name(self, name):
+        """Refuse a name carrying markup or a web address, as v1 does."""
+        if contains_html(name):
+            raise serializers.ValidationError("Name cannot contain the following characters: < >")
+        if contains_url(name):
+            raise serializers.ValidationError("Name cannot contain a URL")
+        return name
 
 
 class AccountDetailQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method
