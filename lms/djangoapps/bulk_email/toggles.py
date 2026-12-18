@@ -11,10 +11,9 @@ from edx_toggles.toggles import SettingToggle
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2020-10-01
 # .. toggle_tickets: OSPR-4957
-
-
-def is_email_use_course_id_from_for_bulk_enabled():
-    return SettingToggle("EMAIL_USE_COURSE_ID_FROM_FOR_BULK", default=False).is_enabled()
+EMAIL_USE_COURSE_ID_FROM_FOR_BULK = SettingToggle(
+    "EMAIL_USE_COURSE_ID_FROM_FOR_BULK", default=False, module_name=__name__
+)
 
 # .. toggle_name: BULK_EMAIL_SEND_USING_EDX_ACE
 # .. toggle_implementation: DjangoSetting
@@ -23,7 +22,14 @@ def is_email_use_course_id_from_for_bulk_enabled():
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2022-02-10
 # .. toggle_tickets: https://github.com/openedx/build-test-release-wg/issues/100
+BULK_EMAIL_SEND_USING_EDX_ACE = SettingToggle(
+    "BULK_EMAIL_SEND_USING_EDX_ACE", default=False, module_name=__name__
+)
+
+
+def is_email_use_course_id_from_for_bulk_enabled():
+    return EMAIL_USE_COURSE_ID_FROM_FOR_BULK.is_enabled()
 
 
 def is_bulk_email_edx_ace_enabled():
-    return SettingToggle("BULK_EMAIL_SEND_USING_EDX_ACE", default=False).is_enabled()
+    return BULK_EMAIL_SEND_USING_EDX_ACE.is_enabled()
