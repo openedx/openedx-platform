@@ -9,6 +9,8 @@ from .views import (
     AccountViewSet,
     CountryTimeZoneListView,
     EmailSearchViewSet,
+    IDVerificationListView,
+    IDVerificationStatusView,
     NameChangeViewSet,
     UserPreferenceViewSet,
     UserViewSet,
@@ -29,6 +31,16 @@ urlpatterns = [
         rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/deactivation/$",
         AccountDeactivationView.as_view(),
         name="account_deactivation",
+    ),
+    re_path(
+        rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/verification_status/$",
+        IDVerificationStatusView.as_view(),
+        name="verification_status",
+    ),
+    re_path(
+        rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/verifications/$",
+        IDVerificationListView.as_view(),
+        name="verification_list",
     ),
     *router.urls,
 ]

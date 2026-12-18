@@ -4,6 +4,7 @@ from django.contrib.auth.models import User  # pylint: disable=imported-auth-use
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
+from lms.djangoapps.verify_student.models import ManualVerification, SoftwareSecurePhotoVerification
 from openedx.core.djangoapps.user_api.models import UserPreference
 from openedx.core.djangoapps.user_authn.views.registration_form import contains_html, contains_url
 
@@ -258,6 +259,73 @@ class NameChangeSerializer(serializers.Serializer):  # pylint: disable=abstract-
         if contains_url(name):
             raise serializers.ValidationError("Name cannot contain a URL")
         return name
+
+
+class VerificationStatusSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Where a user stands on having proved their identity."""
+
+    is_verified = serializers.BooleanField(
+        help_text="Whether an accepted proof of identity is on record and has not expired.",
+    )
+    status = serializers.CharField(
+        help_text=(
+            "`none` until a proof has been sent in, `approved` once one has been accepted, "
+            "`pending` while one is being looked at, `must_reverify` once one has been turned "
+            "down, and `expired` once an accepted proof has run out."
+        ),
+    )
+    expiration_datetime = serializers.CharField(
+        allow_blank=True,
+        help_text=(
+            "Calendar day the accepted proof runs out, written as `MM/DD/YYYY`. It is empty "
+            "until that day is near enough for the user to be asked to verify again."
+        ),
+    )
+
+
+class VerificationSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """One attempt a user has made at proving their identity."""
+
+    type = serializers.SerializerMethodField(
+        help_text=(
+            "How the identity was checked: `Software Secure` for a photo check, `Manual` for one "
+            "recorded by hand, and `SSO` for one recorded when the user signed in elsewhere."
+        ),
+    )
+    status = serializers.CharField(help_text="Where this attempt stands, for example `approved` or `denied`.")
+    expiration_datetime = serializers.DateTimeField(
+        allow_null=True,
+        help_text="Moment this attempt stops counting as proof, null for one that never expires.",
+    )
+    message = serializers.SerializerMethodField(
+        help_text="Why the attempt was turned down, or the reason it was recorded by hand. Empty otherwise.",
+    )
+    updated_at = serializers.DateTimeField(help_text="When this attempt last changed.")
+    receipt_id = serializers.SerializerMethodField(
+        help_text="Identifier the photo verification service filed this attempt under, null for other kinds.",
+    )
+
+    def get_type(self, obj) -> str:
+        """Return how the identity was checked."""
+        if isinstance(obj, SoftwareSecurePhotoVerification):
+            return "Software Secure"
+        if isinstance(obj, ManualVerification):
+            return "Manual"
+        return "SSO"
+
+    def get_message(self, obj) -> str:
+        """Return what was said about this attempt."""
+        if isinstance(obj, SoftwareSecurePhotoVerification):
+            return obj.error_msg
+        if isinstance(obj, ManualVerification):
+            return obj.reason
+        return ""
+
+    def get_receipt_id(self, obj) -> str | None:
+        """Return the identifier the photo verification service filed this attempt under."""
+        if isinstance(obj, SoftwareSecurePhotoVerification):
+            return obj.receipt_id
+        return None
 
 
 class AccountDetailQuerySerializer(serializers.Serializer):  # pylint: disable=abstract-method

@@ -42,6 +42,8 @@ SUPERSEDED_USER_PATHS = (
     "/api/user/v1/accounts/{username}/deactivate/",  # → /api/user/v2/accounts/{username}/deactivation/
     "/api/user/v1/accounts/name_change/",            # → /api/user/v2/name_changes/
     "/api/user/v1/accounts/name_change/{username}/confirm/",  # → /api/user/v2/name_changes/{username}/confirmations/
+    "/api/user/v1/accounts/{username}/verification_status/",  # → /api/user/v2/accounts/{username}/verification_status/
+    "/api/user/v1/accounts/{username}/verifications/",        # → /api/user/v2/accounts/{username}/verifications/
     "/api/user/v1/users/",                         # → /api/user/v2/users/
     "/api/user/v1/users/{id}/",                    # → /api/user/v2/users/{username}/
     "/api/user/v1/user_prefs/",                    # → /api/user/v2/user_preferences/
