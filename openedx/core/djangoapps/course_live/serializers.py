@@ -143,7 +143,7 @@ class CourseLiveConfigurationSerializer(serializers.ModelSerializer):
         """
         lti_config = validated_data.pop('lti_configuration', None)
         instance = CourseLiveConfiguration()
-        instance = self._update_course_live_instance(instance, validated_data)
+        instance = self._update_course_live_instance(instance)
         if not validated_data.get('free_tier', False):
             instance = self._update_lti(instance, lti_config)
         else:
@@ -156,7 +156,7 @@ class CourseLiveConfigurationSerializer(serializers.ModelSerializer):
         Update and save an existing instance
         """
         lti_config = validated_data.pop('lti_configuration', None)
-        instance = self._update_course_live_instance(instance, validated_data)
+        instance = self._update_course_live_instance(instance)
         if not validated_data.get('free_tier', False):
             instance = self._update_lti(instance, lti_config)
         else:
@@ -164,18 +164,14 @@ class CourseLiveConfigurationSerializer(serializers.ModelSerializer):
         instance.save()
         return instance
 
-    def _update_course_live_instance(self, instance: CourseLiveConfiguration, data: dict) -> CourseLiveConfiguration:
+    def _update_course_live_instance(self, instance: CourseLiveConfiguration) -> CourseLiveConfiguration:
         """
         Adds data to courseLiveConfiguration model instance
         """
         instance.course_key = self.context.get('course_id')
         instance.enabled = self.validated_data.get('enabled', False)
         instance.free_tier = self.validated_data.get('free_tier', False)
-        if provider := self.context.get('provider'):
-            instance.provider_type = provider.id
-        else:
-            raise serializers.ValidationError(
-                f'Provider type {data.get("provider_type")} does not exist')
+        instance.provider_type = self.context['provider'].id
         return instance
 
     def _update_lti(
