@@ -1,14 +1,138 @@
-"""Tests for the v2 time-zone endpoint."""
+"""Tests for the v2 user directory, stored preferences and time zones."""
+
+from datetime import UTC, datetime
 
 import ddt
 import yaml
+from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+from django.test import override_settings
 from django.urls import reverse
+from opaque_keys.edx.keys import CourseKey
 from rest_framework.test import APITestCase
 
+from common.djangoapps.student.tests.factories import UserFactory
+from openedx.core.djangoapps.django_comment_common.models import Role
+from openedx.core.djangoapps.user_api.models import UserPreference
 from openedx.core.djangolib.testing.utils import skip_unless_lms
+from openedx.core.lib.api.test_utils import TEST_API_KEY
 
 PAGE_KEYS = {"next", "previous", "count", "num_pages", "current_page", "start", "results"}
 V1_URL = "/api/user/v1/preferences/time_zones/"
+COURSE_KEY = "course-v1:edX+DemoX+Demo"
+PASSWORD = "password"
+
+
+@override_settings(EDX_API_KEY=TEST_API_KEY)
+class DirectoryTestBase(APITestCase):
+    """Three users with profiles, preferences and one forum role, read by API key."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.users = [
+            UserFactory(
+                username=f"user_{letter}",
+                password=PASSWORD,
+                date_joined=datetime(2020, 1, day, tzinfo=UTC),
+            )
+            for day, letter in enumerate("abc", start=1)
+        ]
+        UserPreference.objects.create(user=cls.users[0], key="dark_mode", value="on")
+        UserPreference.objects.create(user=cls.users[0], key="time_zone", value="Asia/Karachi")
+        UserPreference.objects.create(user=cls.users[1], key="dark_mode", value="off")
+        role = Role.objects.create(course_id=CourseKey.from_string(COURSE_KEY), name="Moderator")
+        role.users.add(cls.users[2])
+
+    def get(self, url, **params):
+        """Issue a GET carrying the site's API key."""
+        return self.client.get(url, params, HTTP_X_EDX_API_KEY=TEST_API_KEY)
+
+
+@skip_unless_lms
+class UserDirectoryTests(DirectoryTestBase):
+    """Behaviour of GET /api/user/v2/users/ and its member address."""
+
+    url = "/api/user/v2/users/"
+
+    def test_is_answered_only_to_the_api_key(self):
+        assert self.client.get(self.url).status_code == 401
+        self.client.login(username=self.users[0].username, password=PASSWORD)
+        assert self.client.get(self.url).status_code == 403
+
+    def test_rows_match_v1_except_the_address(self):
+        v1_rows = self.get("/api/user/v1/users/").json()["results"]
+        v2_rows = self.get(self.url).json()["results"]
+        strip = lambda rows: sorted(  # noqa: E731
+            ({name: value for name, value in row.items() if name != "url"} for row in rows),
+            key=lambda row: row["username"],
+        )
+        assert strip(v2_rows) == strip(v1_rows)
+
+    def test_the_address_is_keyed_by_username(self):
+        row = self.get(self.url).json()["results"][0]
+        assert row["url"].endswith(f"/api/user/v2/users/{row['username']}/")
+        assert self.get(row["url"]).json() == row
+
+    def test_a_name_nobody_holds_is_not_found(self):
+        response = self.get(f"{self.url}nobody/")
+        assert response.status_code == 404
+        assert response.json()["status"] == 404
+
+    def test_a_user_without_a_profile_has_a_null_name(self):
+        bare = User.objects.create_user("user_bare")
+        assert self.get(f"{self.url}{bare.username}/").json()["name"] is None
+
+    def test_filters_by_preference_key(self):
+        v1_rows = self.get("/api/user/v1/preferences/dark_mode/users/").json()["results"]
+        rows = self.get(self.url, preference_key="dark_mode").json()["results"]
+        assert {row["username"] for row in rows} == {row["username"] for row in v1_rows} == {
+            "user_a", "user_b",
+        }
+
+    def test_filters_by_forum_role(self):
+        v1_rows = self.get("/api/user/v1/forum_roles/Moderator/users/", course_id=COURSE_KEY).json()["results"]
+        rows = self.get(self.url, forum_role="Moderator", course_key=COURSE_KEY).json()["results"]
+        assert {row["username"] for row in rows} == {row["username"] for row in v1_rows} == {"user_c"}
+
+    def test_a_forum_role_needs_its_course_and_the_course_its_role(self):
+        assert "course_key" in self.get(self.url, forum_role="Moderator").json()["errors"]
+        assert "forum_role" in self.get(self.url, course_key=COURSE_KEY).json()["errors"]
+        assert "course_key" in self.get(self.url, forum_role="x", course_key="not a key").json()["errors"]
+
+    def test_orders_by_date_joined(self):
+        rows = self.get(self.url, ordering="-date_joined").json()["results"]
+        assert [row["username"] for row in rows] == ["user_c", "user_b", "user_a"]
+
+
+@skip_unless_lms
+class UserPreferenceListTests(DirectoryTestBase):
+    """Behaviour of GET /api/user/v2/user_preferences/."""
+
+    url = "/api/user/v2/user_preferences/"
+
+    def test_is_answered_only_to_the_api_key(self):
+        assert self.client.get(self.url).status_code == 401
+        self.client.login(username=self.users[0].username, password=PASSWORD)
+        assert self.client.get(self.url).status_code == 403
+
+    def test_rows_match_v1(self):
+        v1_rows = self.get("/api/user/v1/user_prefs/").json()["results"]
+        rows = self.get(self.url).json()["results"]
+        assert sorted((row["username"], row["key"], row["value"]) for row in rows) == sorted(
+            (row["user"]["username"], row["key"], row["value"]) for row in v1_rows
+        )
+
+    def test_the_owner_and_key_pair_names_one_preference(self):
+        """The pair of filters replaces v1's read by database id."""
+        stored = UserPreference.objects.get(user=self.users[0], key="dark_mode")
+        v1_row = self.get(f"/api/user/v1/user_prefs/{stored.pk}/").json()
+        body = self.get(self.url, username="user_a", key="dark_mode").json()
+        assert body["count"] == 1
+        assert body["results"][0] == {"username": "user_a", "key": "dark_mode", "value": v1_row["value"]}
+
+    def test_filters_by_key(self):
+        rows = self.get(self.url, key="time_zone").json()["results"]
+        assert rows == [{"username": "user_a", "key": "time_zone", "value": "Asia/Karachi"}]
 
 
 @ddt.ddt
@@ -66,9 +190,12 @@ class CountryTimeZoneListTests(APITestCase):
     def test_a_page_past_the_end_is_not_found(self):
         assert self.get(page=99999).status_code == 404
 
-    def test_the_lms_schema_documents_the_operation(self):
+    def test_the_lms_schema_documents_the_operations(self):
         document = yaml.safe_load(self.client.get("/lms-api/schema/").content)
-        operation = document["paths"]["/api/user/v2/time_zones/"]["get"]
-        assert operation["operationId"] == "v2_time_zones_list"
-        assert "deprecated" not in operation
-        assert V1_URL not in document["paths"]
+        ids = {
+            operation["operationId"]
+            for path, item in document["paths"].items() if path.startswith("/api/user/v2/")
+            for operation in item.values()
+        }
+        assert ids == {"v2_time_zones_list", "v2_users_list", "v2_users_retrieve", "v2_user_preferences_list"}
+        assert not any(path.startswith("/api/user/v1/") for path in document["paths"])

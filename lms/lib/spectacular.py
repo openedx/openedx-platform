@@ -35,7 +35,13 @@ SCHEMA_PATH_PATTERNS = (
 # them deprecated. Their removal window is recorded on
 # https://github.com/openedx/openedx-platform/issues/39128.
 SUPERSEDED_USER_PATHS = (
-    "/api/user/v1/preferences/time_zones/",  # → /api/user/v2/time_zones/
+    "/api/user/v1/users/",                         # → /api/user/v2/users/
+    "/api/user/v1/users/{id}/",                    # → /api/user/v2/users/{username}/
+    "/api/user/v1/user_prefs/",                    # → /api/user/v2/user_preferences/
+    "/api/user/v1/user_prefs/{id}/",               # → /api/user/v2/user_preferences/?username=…&key=…
+    "/api/user/v1/preferences/{pref_key}/users/",  # → /api/user/v2/users/?preference_key=…
+    "/api/user/v1/forum_roles/{name}/users/",      # → /api/user/v2/users/?forum_role=…&course_key=…
+    "/api/user/v1/preferences/time_zones/",        # → /api/user/v2/time_zones/
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the
