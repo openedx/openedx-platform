@@ -359,7 +359,6 @@ def _studio_wrap_xblock(xblock, view, frag, context, display_name_only=False):
             'can_delete': can_add or (root_xblock and root_xblock.scope_ids.block_type == "itembank" and can_edit),
             'can_move': can_move,
             'language': getattr(course, 'language', None),
-            'is_course': is_course,
             'tags_count': tags_count,
             # Set by block.py as an already-final boolean. Defaults True so
             # callers that don't set it preserve pre-RBAC behaviour (the "Edit
