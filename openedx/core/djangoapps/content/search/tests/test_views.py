@@ -3,12 +3,12 @@ Tests for the Studio content search REST API.
 """
 from __future__ import annotations
 
-import functools
-from unittest.mock import ANY, MagicMock, Mock, patch
+from unittest.mock import patch
 
 import ddt
 from django.test import override_settings
 from opaque_keys.edx.keys import CourseKey
+from openedx_search.adapters import CredentialScope, FilterGroup, FilterTerm
 from rest_framework.test import APIClient
 
 from common.djangoapps.student.auth import update_org_role
@@ -16,6 +16,7 @@ from common.djangoapps.student.roles import OrgStaffRole
 from openedx.core.djangolib.testing.utils import skip_unless_cms
 from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
 
+from .search_engine import PUBLIC_URL, start_in_memory_search
 from .test_models import StudioSearchTestMixin
 
 try:
@@ -27,58 +28,25 @@ except RuntimeError:
 
 
 STUDIO_SEARCH_ENDPOINT_URL = "/api/content_search/v2/studio/"
-MOCK_API_KEY_UID = "3203d764-370f-4e99-a917-d47ab7f29739"
+UNRESTRICTED = "unrestricted"
 
 
-def mock_meilisearch(enabled=True):
-    """
-    Decorator that mocks the required parts of content.search.api to simulate a running Meilisearch instance.
-    """
-    def decorator(func):
-        """
-        Overrides settings and patches to enable view tests.
-        """
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            with override_settings(
-                MEILISEARCH_ENABLED=enabled,
-                MEILISEARCH_PUBLIC_URL="http://meilisearch.url",
-            ):
-                with patch(
-                    'openedx.core.djangoapps.content.search.api._get_meili_api_key_uid',
-                    return_value=MOCK_API_KEY_UID,
-                ):
-                    return func(*args, **kwargs)
-
-        return wrapper
-    return decorator
+def scope(orgs: list[str], access_ids: list[int]) -> CredentialScope:
+    """The credential scope ``org IN orgs OR access_id IN access_ids``."""
+    terms = []
+    if orgs:
+        terms.append(FilterTerm("org", tuple(orgs)))
+    if access_ids or not orgs:
+        # No SearchAccess row has id 0, so with no orgs and no access ids the scope matches no document.
+        terms.append(FilterTerm("access_id", tuple(access_ids) or (0,)))
+    return CredentialScope(filters=(FilterGroup(tuple(terms)),))
 
 
-def search_rules(course_rule: dict, library_rule: dict | None = None) -> dict:
-    """
-    Build the tenant-token ``search_rules`` for the course and library indexes.
-
-    The course index is filtered by the user's ``view_course`` grants and the
-    library index by their ``view_library`` grants, so the two rules can differ.
-    Pass only ``course_rule`` when both indexes are expected to carry the same
-    rule (e.g. global staff see-everything, or no-access).
-    """
-    return {
-        "studio_content": course_rule,
-        "studio_library_content": course_rule if library_rule is None else library_rule,
-    }
-
-
-def search_rules_for_both_indexes(rule: dict) -> dict:
-    """
-    Both indexes carry the same rule (global staff, or no access at all).
-    """
-    return search_rules(rule, rule)
+NO_ACCESS = scope([], [])
 
 
 @ddt.ddt
 @skip_unless_cms
-@patch("openedx.core.djangoapps.content.search.api._wait_for_meili_task", new=MagicMock(return_value=None))
 class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
     """
     General tests for the Studio search REST API.
@@ -86,107 +54,98 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
     def setUp(self):
         super().setUp()
         self.client = APIClient()
+        self.engine = start_in_memory_search(self)
 
-        # Clear the Meilisearch client to avoid side effects from other tests
-        api.clear_meilisearch_client()
+    def assert_scopes(self, course, library) -> None:
+        """
+        One credential was minted per index, with these scopes. UNRESTRICTED stands for the whole index.
+        """
+        def expected(value):
+            return CredentialScope(unrestricted=True) if value == UNRESTRICTED else value
 
-    @mock_meilisearch(enabled=False)
+        assert self.engine.credentials == [
+            (api.STUDIO_COURSE_INDEX_NAME, expected(course), api.STUDIO_SEARCH_CREDENTIAL_LIFETIME),
+            (api.STUDIO_LIBRARY_INDEX_NAME, expected(library), api.STUDIO_SEARCH_CREDENTIAL_LIFETIME),
+        ]
+
+    @override_settings(OPENEDX_SEARCH_DEFAULT_BACKEND=None)
     def test_studio_search_unathenticated_disabled(self):
         """
-        Whether or not Meilisearch is enabled, the API endpoint requires authentication.
+        Whether or not search is enabled, the API endpoint requires authentication.
         """
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 401
 
-    @mock_meilisearch(enabled=True)
     def test_studio_search_unathenticated_enabled(self):
         """
-        Whether or not Meilisearch is enabled, the API endpoint requires authentication.
+        Whether or not search is enabled, the API endpoint requires authentication.
         """
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 401
 
-    @mock_meilisearch(enabled=False)
+    @override_settings(OPENEDX_SEARCH_DEFAULT_BACKEND=None)
     def test_studio_search_disabled(self):
         """
-        When Meilisearch is disabled, the Studio search endpoint gives a 404
+        When no search backend is configured, the Studio search endpoint gives a 404
         """
         self.client.login(username='student', password='student_pass')
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 404
 
-    def _mock_generate_tenant_token(self, mock_search_client):
+    def test_studio_search_enabled(self):
         """
-        Return a mocked meilisearch.Client.generate_tenant_token method.
-        """
-        mock_generate_tenant_token = Mock(return_value='restricted_api_key')
-        mock_search_client.return_value = Mock(
-            generate_tenant_token=mock_generate_tenant_token,
-        )
-        return mock_generate_tenant_token
-
-    @mock_meilisearch(enabled=True)
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_enabled(self, mock_search_client):
-        """
-        We've implement fine-grained permissions on the meilisearch content,
-        so any logged-in user can get a restricted API key for Meilisearch using the REST API.
+        We've implemented fine-grained permissions on the search content,
+        so any logged-in user can get a restricted search credential using the REST API.
         """
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)  # noqa: F841
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
-        assert result.data["course_index_name"] == "studio_content"
-        assert result.data["library_index_name"] == "studio_library_content"
-        # Deprecated key, kept for frontends that predate the index split
-        assert result.data["index_name"] == "studio_content"
-        assert result.data["url"] == "http://meilisearch.url"
-        assert result.data["api_key"] and isinstance(result.data["api_key"], str)  # noqa: PT018
+        assert result.data == {
+            "course_index_name": "studio_content",
+            "library_index_name": "studio_library_content",
+            "course": {
+                "engine": "in-memory",
+                "url": PUBLIC_URL,
+                "index_name": "studio_content",
+                "api_key": "key-for-studio_content",
+            },
+            "library": {
+                "engine": "in-memory",
+                "url": PUBLIC_URL,
+                "index_name": "studio_library_content",
+                "api_key": "key-for-studio_library_content",
+            },
+            # Deprecated keys, kept for frontends that predate per-index credentials. They cover the course index.
+            "url": PUBLIC_URL,
+            "index_name": "studio_content",
+            "api_key": "key-for-studio_content",
+        }
 
-    @mock_meilisearch(enabled=True)
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_student_no_access(self, mock_search_client):
+    def test_studio_search_student_no_access(self):
         """
         Users without access to any courses or libraries will have all documents filtered out.
         """
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules_for_both_indexes({
-                "filter": "org IN [] OR access_id IN []",
-            }),
-            expires_at=ANY,
-        )
+        self.assert_scopes(NO_ACCESS, NO_ACCESS)
 
-    @mock_meilisearch(enabled=True)
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_staff(self, mock_search_client):
+    def test_studio_search_staff(self):
         """
         Users with global staff access can search any document.
         """
         self.client.login(username='staff', password='staff_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules_for_both_indexes({}),
-            expires_at=ANY,
-        )
+        self.assert_scopes(UNRESTRICTED, UNRESTRICTED)
 
-    @mock_meilisearch(enabled=True)
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_course_staff_access(self, mock_search_client):
+    def test_studio_search_course_staff_access(self):
         """
         Users with staff/instructor access to a course or library are limited to those
         contexts, and the two indexes are filtered independently: the course index by
         the user's course grants, the library index by their library grants.
         """
         self.client.login(username='course_staff', password='course_staff_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
 
@@ -200,44 +159,31 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         ).only('id').values_list('id', flat=True))
         expected_library_access_ids.sort(reverse=True)
 
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": f"org IN [] OR access_id IN {expected_course_access_ids}"},
-                {"filter": f"org IN [] OR access_id IN {expected_library_access_ids}"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            scope([], expected_course_access_ids),
+            scope([], expected_library_access_ids),
         )
 
     @ddt.data(
         'org_staff',
         'org_instr',
     )
-    @mock_meilisearch(enabled=True)
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_org_access(self, username, mock_search_client):
+    def test_studio_search_org_access(self, username):
         """
         A legacy org staff/instructor role feeds the COURSE filter's org clause only;
         the library filter's org clause comes from authz ``lib:Org:*`` grants, which
         these users do not hold, so their library index stays empty-access.
         """
         self.client.login(username=username, password=f'{username}_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": "org IN ['org1'] OR access_id IN []"},
-                {"filter": "org IN [] OR access_id IN []"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            scope(['org1'], []),
+            NO_ACCESS,
         )
 
-    @mock_meilisearch(enabled=True)
     @patch('openedx.core.djangoapps.content.search.api._get_authz_org_keys_for_search')
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_authz_org_glob_access(self, mock_search_client, mock_authz_orgs):
+    def test_studio_search_authz_org_glob_access(self, mock_authz_orgs):
         """
         A user with only an org-wide (glob) authz course grant -- and no legacy
         role -- is covered by the org clause (openedx/openedx-authz#417). The
@@ -247,25 +193,18 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         mock_authz_orgs.return_value = {'org1'}
 
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
         # The authz org union is fed into _get_user_orgs, which is passed as omit_orgs
         # to the access_ids query, so org1's courses are covered by the org clause.
         mock_authz_orgs.assert_called_once()
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": "org IN ['org1'] OR access_id IN []"},
-                {"filter": "org IN [] OR access_id IN []"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            scope(['org1'], []),
+            NO_ACCESS,
         )
 
-    @mock_meilisearch(enabled=True)
     @patch('openedx.core.djangoapps.content.search.api.authz_has_platform_access')
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_authz_platform_glob_access(self, mock_search_client, mock_platform_access):
+    def test_studio_search_authz_platform_glob_access(self, mock_platform_access):
         """
         A platform-wide (``course-v1:*``) authz COURSE grant is the authz analogue of
         global staff for courses, so the COURSE filter is empty (see-everything). It
@@ -276,23 +215,16 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         mock_platform_access.return_value = True
 
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
         mock_platform_access.assert_called_once()
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {},
-                {"filter": "org IN [] OR access_id IN []"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            UNRESTRICTED,
+            NO_ACCESS,
         )
 
-    @mock_meilisearch(enabled=True)
     @patch('openedx.core.djangoapps.content.search.api.authz_has_all_libraries_access')
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_authz_all_libraries_access(self, mock_search_client, mock_all_libraries):
+    def test_studio_search_authz_all_libraries_access(self, mock_all_libraries):
         """
         A platform-wide (``lib:*``) authz LIBRARY grant empties the LIBRARY filter
         (see-every-library) but leaves the COURSE filter restricted -- the mirror of
@@ -301,26 +233,19 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         mock_all_libraries.return_value = True
 
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
         mock_all_libraries.assert_called_once()
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": "org IN [] OR access_id IN []"},
-                {},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            NO_ACCESS,
+            UNRESTRICTED,
         )
 
-    @mock_meilisearch(enabled=True)
     @patch('openedx.core.djangoapps.content.search.models._get_authz_platform_course_keys_for_search')
     @patch('openedx.core.djangoapps.content.search.api._get_authz_platform_org_keys_for_search')
     @patch('openedx.core.djangoapps.content.search.api.authz_has_platform_access')
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
     def test_studio_search_authz_platform_glob_expansion(
-        self, mock_search_client, mock_platform_access, mock_platform_orgs, mock_platform_courses,
+        self, mock_platform_access, mock_platform_orgs, mock_platform_courses,
     ):
         """
         When the authz course authoring flag is NOT globally on, a platform-wide
@@ -343,24 +268,17 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         mock_platform_courses.return_value = {str(expansion_course)}
 
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
         # The student has no legacy access, so the course clauses come purely from the
         # platform-grant expansion: org from the force-on org, access_id from the
         # force-on course. The library index is unaffected (no view_library grant).
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": f"org IN ['platformorg'] OR access_id IN [{search_access.id}]"},
-                {"filter": "org IN [] OR access_id IN []"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            scope(['platformorg'], [search_access.id]),
+            NO_ACCESS,
         )
 
-    @mock_meilisearch(enabled=True)
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_omit_orgs(self, mock_search_client):
+    def test_studio_search_omit_orgs(self):
         """
         A legacy OrgStaffRole on org1 moves org1 into the COURSE filter's org clause,
         so org1 course access_ids are omitted from that clause. The LIBRARY filter's
@@ -369,7 +287,6 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         """
         update_org_role(caller=self.global_staff, role=OrgStaffRole, user=self.course_staff, orgs=['org1'])
         self.client.login(username='course_staff', password='course_staff_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
 
@@ -383,20 +300,14 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         ).only('id').values_list('id', flat=True))
         expected_library_access_ids.sort(reverse=True)
 
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": f"org IN ['org1'] OR access_id IN {expected_course_access_ids}"},
-                {"filter": f"org IN [] OR access_id IN {expected_library_access_ids}"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            scope(['org1'], expected_course_access_ids),
+            scope([], expected_library_access_ids),
         )
 
-    @mock_meilisearch(enabled=True)
     @patch('openedx.core.djangoapps.content.search.api._get_user_orgs')
     @patch('openedx.core.djangoapps.content.search.api.get_course_access_ids_for_request')
-    @patch('openedx.core.djangoapps.content.search.api.MeilisearchClient')
-    def test_studio_search_limits(self, mock_search_client, mock_get_access_ids, mock_get_user_orgs):
+    def test_studio_search_limits(self, mock_get_access_ids, mock_get_user_orgs):
         """
         Users with access to many courses or orgs are limited to the most recent
         1_000 of each. The truncation is applied per index; here we exercise the
@@ -404,7 +315,6 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         empty-access.
         """
         self.client.login(username='student', password='student_pass')
-        mock_generate_tenant_token = self._mock_generate_tenant_token(mock_search_client)
 
         mock_get_access_ids.return_value = list(range(2000))
         expected_access_ids = list(range(1000))
@@ -419,11 +329,7 @@ class StudioSearchViewTest(StudioSearchTestMixin, SharedModuleStoreTestCase):
         result = self.client.get(STUDIO_SEARCH_ENDPOINT_URL)
         assert result.status_code == 200
         mock_get_access_ids.assert_called_once()
-        mock_generate_tenant_token.assert_called_once_with(
-            api_key_uid=MOCK_API_KEY_UID,
-            search_rules=search_rules(
-                {"filter": f"org IN {expected_user_orgs} OR access_id IN {expected_access_ids}"},
-                {"filter": "org IN [] OR access_id IN []"},
-            ),
-            expires_at=ANY,
+        self.assert_scopes(
+            scope(expected_user_orgs, expected_access_ids),
+            NO_ACCESS,
         )
