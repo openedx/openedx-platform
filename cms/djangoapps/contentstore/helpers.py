@@ -46,7 +46,7 @@ from xmodule.exceptions import NotFoundError
 from xmodule.modulestore.django import modulestore
 from xmodule.xml_block import XmlMixin
 
-from .utils import reverse_course_url, reverse_library_url, reverse_usage_url
+from .utils import reverse_course_url, reverse_usage_url
 
 log = logging.getLogger(__name__)
 
@@ -161,8 +161,10 @@ def xblock_studio_url(xblock, parent_xblock=None, find_parent=False):
             usage_key=urllib.parse.quote(str(xblock.location))
         )
     elif category == 'library':
-        library_key = xblock.location.course_key
-        return reverse_library_url('library_handler', library_key)
+        # Legacy (v1) libraries no longer have a Studio page, but they still exist in the modulestore
+        # until migrated (e.g. as the source of Randomized Content Blocks), so their blocks can still
+        # reach this function (e.g. via xblock info). Return None instead of a container URL.
+        return None
     else:
         return reverse_usage_url('container_handler', xblock.location)
 
