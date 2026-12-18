@@ -108,7 +108,7 @@ def _derive_set(settings: Settings, the_set: set) -> set:
     """
     Recursively evaluate `Derived` objects in `the_set` and any child containers. Modifies `the_set` in-place.
     """
-    for original in the_set:
+    for original in list(the_set):
         derived = _derive_recursively(settings, original)
         if derived != original:
             the_set.remove(original)
