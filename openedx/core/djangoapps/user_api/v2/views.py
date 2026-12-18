@@ -2,24 +2,33 @@
 
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
+from django_ratelimit.core import is_ratelimited
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
 from rest_framework import generics, mixins, permissions, viewsets
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
 
 from common.djangoapps.student.models import is_email_retired
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
-from openedx.core.djangoapps.user_api.accounts.api import get_account_settings
+from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
 from openedx.core.djangoapps.user_api.accounts.permissions import CanGetAccountInfo
-from openedx.core.djangoapps.user_api.errors import UserNotFound
+from openedx.core.djangoapps.user_api.errors import (
+    AccountUpdateError,
+    AccountValidationError,
+    UserNotAuthorized,
+    UserNotFound,
+)
 from openedx.core.djangoapps.user_api.models import UserPreference
 from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones
+from openedx.core.lib.api.parsers import MergePatchParser
 from openedx.core.lib.api.permissions import ApiKeyHeaderPermission
 
 from .filters import UserFilterSet, UserPreferenceFilterSet
@@ -38,6 +47,13 @@ API_KEY_ADMISSION = "Answered only to a request carrying the site's API key in t
 
 #: Name a signed-in caller may use to address their own account.
 OWN_ACCOUNT_NAME = "me"
+
+#: Properties whose change is rate limited, and the setting holding each limit.
+#: The rate-limit groups are shared with v1, so the limits count across versions.
+RATE_LIMITED_ACCOUNT_FIELDS = (
+    ("email", "EMAIL_CHANGE_RATE_LIMIT"),
+    ("secondary_email", "SECONDARY_EMAIL_RATE_LIMIT"),
+)
 
 
 @extend_schema(
@@ -147,6 +163,16 @@ class UserPreferenceViewSet(StandardizedErrorMixin, mixins.ListModelMixin, views
         ),
         parameters=[AccountDetailQuerySerializer],
     ),
+    partial_update=extend_schema(
+        summary="Update an account",
+        description=(
+            "Applies a JSON merge patch (`Content-Type: application/merge-patch+json`) of account "
+            "properties, which only the account's owner may send. A property the API computes or "
+            "the site forbids changing is refused per field. Returns the updated account."
+        ),
+        request={"application/merge-patch+json": OpenApiTypes.OBJECT},
+        responses=AccountSerializer,
+    ),
 )
 class AccountViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
     """
@@ -154,12 +180,14 @@ class AccountViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
 
     Reads are admitted as on v1: any signed-in caller may read any account,
     and how much of it they see is decided per property by get_account_settings.
-    The session authentication admits an account whose email is not yet
-    confirmed, as v1's does, so a new user can read their own account.
+    Only an account's owner may change it. The session authentication admits an
+    account whose email is not yet confirmed, as v1's does, so a new user can
+    read their own account.
     """
 
     authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
     permission_classes = (permissions.IsAuthenticated, CanGetAccountInfo)
+    parser_classes = (MergePatchParser,)
     serializer_class = AccountSerializer
     pagination_class = DefaultPagination
     lookup_field = "username"
@@ -186,6 +214,43 @@ class AccountViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         except UserNotFound as error:
             raise NotFound("No account holds this username.") from error
         return Response(accounts[0])
+
+    def partial_update(self, request, username=None):
+        """Apply the request's merge patch to the account holding this username."""
+        if username == OWN_ACCOUNT_NAME:
+            username = request.user.username
+        changes = request.data
+        if not isinstance(changes, dict):
+            raise ValidationError("Send a JSON object of the properties to change.")
+        self._check_change_rate(request, changes)
+        try:
+            with transaction.atomic():
+                update_account_settings(request.user, changes, username=username)
+                accounts = get_account_settings(request, [username])
+        except UserNotAuthorized as error:
+            raise PermissionDenied("Only the account's owner may change it.") from error
+        except UserNotFound as error:
+            raise NotFound("No account holds this username.") from error
+        except AccountValidationError as error:
+            raise ValidationError(
+                {
+                    name: [detail.get("user_message") or "This value cannot be used here."]
+                    for name, detail in error.field_errors.items()
+                },
+            ) from error
+        except AccountUpdateError as error:
+            raise ValidationError(error.user_message or "The account could not be updated.") from error
+        return Response(accounts[0])
+
+    @staticmethod
+    def _check_change_rate(request, changes):
+        """Refuse a change to a rate-limited property sent faster than its configured rate."""
+        for name, setting_name in RATE_LIMITED_ACCOUNT_FIELDS:
+            rate = getattr(settings, setting_name, None)
+            if changes.get(name) and rate and is_ratelimited(
+                request=request, group=f"{name}_change_rate_limit", key="user", rate=rate, increment=True,
+            ):
+                raise Throttled(detail=f"Wait before changing {name} again.")
 
     @staticmethod
     def _selected_usernames(request, selection):
