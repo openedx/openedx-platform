@@ -15,11 +15,13 @@ from rest_framework import generics, mixins, permissions, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from common.djangoapps.student.models import is_email_retired
+from common.djangoapps.track import segment
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
-from openedx.core.djangoapps.user_api.accounts.permissions import CanGetAccountInfo
+from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
 from openedx.core.djangoapps.user_api.errors import (
     AccountUpdateError,
     AccountValidationError,
@@ -28,14 +30,18 @@ from openedx.core.djangoapps.user_api.errors import (
 )
 from openedx.core.djangoapps.user_api.models import UserPreference
 from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones
+from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
 from openedx.core.lib.api.parsers import MergePatchParser
 from openedx.core.lib.api.permissions import ApiKeyHeaderPermission
 
 from .filters import UserFilterSet, UserPreferenceFilterSet
+from .permissions import IsStaffOrAbsent
 from .serializers import (
     AccountDetailQuerySerializer,
     AccountQuerySerializer,
     AccountSerializer,
+    EmailSearchResultSerializer,
+    EmailSearchSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
     UserDirectorySerializer,
@@ -267,3 +273,74 @@ class AccountViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         else:
             return [request.user.username]
         return list(found.order_by("username").values_list("username", flat=True))
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Search accounts by email address",
+        description=(
+            "Returns the accounts holding the email addresses in the body, one row per address "
+            "found, ordered by username. The addresses travel in the body rather than the query "
+            "string so they stay out of server logs, which is why this read is a POST. Answered "
+            "to staff callers only; anyone else is told there is nothing at this address."
+        ),
+        request=EmailSearchSerializer,
+        responses={200: EmailSearchResultSerializer(many=True)},
+    ),
+)
+class EmailSearchViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    The accounts holding a given set of email addresses.
+
+    A staff tool, as on v1: any other caller is answered 404 so the search
+    does not confirm what an address is for.
+    """
+
+    authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
+    permission_classes = (permissions.IsAuthenticated, IsStaffOrAbsent)
+    serializer_class = EmailSearchResultSerializer
+
+    def create(self, request):
+        """Return the accounts holding the addresses the body carries."""
+        search = EmailSearchSerializer(data=request.data)
+        search.is_valid(raise_exception=True)
+        found = User.objects.filter(email__in=search.validated_data["emails"]).order_by("username")
+        return Response(self.get_serializer(found, many=True).data)
+
+
+@extend_schema(
+    tags=["user", "openedx-platform-sdk"],
+    summary="Deactivate an account",
+    description=(
+        "Disables the account holding this username: its password is made unusable and its "
+        "OAuth2 applications and tokens are revoked. The account and its data are kept. "
+        "Admitted only to callers holding the deactivation permission, as on v1. Returns "
+        "the deactivated account."
+    ),
+    request=None,
+    responses=AccountSerializer,
+)
+class AccountDeactivationView(StandardizedErrorMixin, APIView):
+    """
+    Disables the account the address names, so its owner can no longer sign in with it.
+
+    The account and everything belonging to it are kept; this is not retirement.
+    """
+
+    permission_classes = (permissions.IsAuthenticated, CanDeactivateUser)
+
+    def post(self, request, username):
+        """Disable the account holding this username and return it."""
+        if username == OWN_ACCOUNT_NAME:
+            username = request.user.username
+        try:
+            user = User.objects.get(username=username)
+        except User.DoesNotExist as error:
+            raise NotFound("No account holds this username.") from error
+        segment.identify(user.id, {"is_disabled": "true"})
+        user.set_unusable_password()
+        user.save()
+        # Matches the other deactivation paths, which also revoke API access.
+        retire_dot_oauth2_models(user)
+        return Response(get_account_settings(request, [username])[0])

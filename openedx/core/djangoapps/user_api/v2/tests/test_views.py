@@ -183,6 +183,88 @@ class AccountUpdateTests(APITestCase):
         assert response.status_code == 429
 
 
+@skip_unless_lms
+class EmailSearchTests(APITestCase):
+    """Behaviour of POST /api/user/v2/email_searches/."""
+
+    url = "/api/user/v2/email_searches/"
+    v1_url = "/api/user/v1/accounts/search_emails"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.users = [UserFactory(username=f"search_{letter}", password=PASSWORD) for letter in "ab"]
+        cls.staff = UserFactory(username="search_staff", password=PASSWORD, is_staff=True)
+
+    def search(self, body):
+        """POST ``body`` as the search."""
+        return self.client.post(self.url, body, format="json")
+
+    def test_requires_a_signed_in_caller(self):
+        assert self.search({"emails": []}).status_code == 401
+
+    def test_is_reported_absent_to_non_staff_as_v1_is(self):
+        self.client.login(username=self.users[0].username, password=PASSWORD)
+        v1 = self.client.post(self.v1_url, {"emails": []}, format="json")
+        assert self.search({"emails": []}).status_code == v1.status_code == 404
+
+    def test_rows_match_v1_ordered_by_username(self):
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        emails = [user.email for user in reversed(self.users)]
+        v1_rows = self.client.post(self.v1_url, {"emails": emails}, format="json").json()
+        rows = self.search({"emails": emails}).json()
+        assert [row["username"] for row in rows] == ["search_a", "search_b"]
+        assert sorted(rows, key=lambda row: row["username"]) == sorted(v1_rows, key=lambda row: row["username"])
+
+    def test_an_address_nobody_holds_is_left_out(self):
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        rows = self.search({"emails": [self.users[0].email, "nobody@example.com"]}).json()
+        assert [row["username"] for row in rows] == ["search_a"]
+
+    def test_a_body_without_emails_is_refused(self):
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        response = self.search({})
+        assert response.status_code == 400
+        assert "emails" in response.json()["errors"]
+
+    def test_a_search_naming_too_many_addresses_is_refused(self):
+        self.client.login(username=self.staff.username, password=PASSWORD)
+        assert self.search({"emails": [f"u{i}@example.com" for i in range(101)]}).status_code == 400
+
+
+@skip_unless_lms
+class AccountDeactivationTests(APITestCase):
+    """Behaviour of POST /api/user/v2/accounts/{username}/deactivation/."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.target = UserFactory(username="deact_target", password=PASSWORD)
+        cls.admin = UserFactory(username="deact_admin", password=PASSWORD, is_superuser=True)
+
+    def url(self, username):
+        """Address of the user's deactivation."""
+        return f"/api/user/v2/accounts/{username}/deactivation/"
+
+    def test_requires_the_deactivation_permission(self):
+        assert self.client.post(self.url(self.target.username)).status_code == 401
+        self.client.login(username=self.target.username, password=PASSWORD)
+        assert self.client.post(self.url(self.admin.username)).status_code == 403
+
+    def test_disables_the_account_and_returns_it(self):
+        self.client.login(username=self.admin.username, password=PASSWORD)
+        response = self.client.post(self.url(self.target.username))
+        assert response.status_code == 200
+        assert response.json()["username"] == self.target.username
+        self.target.refresh_from_db()
+        assert not self.target.has_usable_password()
+
+    def test_a_name_nobody_holds_is_not_found(self):
+        """v1 crashes with a 500 here; v2 answers 404."""
+        self.client.login(username=self.admin.username, password=PASSWORD)
+        assert self.client.post(self.url("ghost")).status_code == 404
+
+
 @override_settings(EDX_API_KEY=TEST_API_KEY)
 class DirectoryTestBase(APITestCase):
     """Three users with profiles, preferences and one forum role, read by API key."""
@@ -362,6 +444,8 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_accounts_list",
             "v2_accounts_retrieve",
             "v2_accounts_partial_update",
+            "v2_accounts_deactivation_create",
+            "v2_email_searches_create",
             "v2_time_zones_list",
             "v2_users_list",
             "v2_users_retrieve",
