@@ -118,6 +118,8 @@ EDX_PLATFORM_REVISION = REVISION_CONFIG.get('EDX_PLATFORM_REVISION', EDX_PLATFOR
 
 # Don't use a connection pool, since connections are dropped by ELB.
 BROKER_POOL_LIMIT = 0
+# Only the AMQP transport reads this. The Redis transport takes its timeouts
+# from BROKER_TRANSPORT_OPTIONS below.
 BROKER_CONNECTION_TIMEOUT = 1
 
 # Each worker should only fetch one message at a time
@@ -245,6 +247,13 @@ try:
     BROKER_TRANSPORT_OPTIONS = {
         'fanout_patterns': True,
         'fanout_prefix': True,
+        # kombu's Redis transport defaults both socket timeouts to None, so a task
+        # publish from a request thread could hang forever on a broker that stops
+        # answering. socket_timeout also bounds the worker's BRPOP wait, so it must
+        # stay above the 1-second polling interval.
+        'socket_connect_timeout': 2,
+        'socket_timeout': 10,
+        'socket_keepalive': True,
         **_YAML_TOKENS.get('CELERY_BROKER_TRANSPORT_OPTIONS', {})
     }
 except TypeError as exc:
