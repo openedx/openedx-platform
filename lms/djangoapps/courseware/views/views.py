@@ -85,7 +85,7 @@ from lms.djangoapps.courseware.courses import (
 from lms.djangoapps.courseware.date_summary import verified_upgrade_deadline_link
 from lms.djangoapps.courseware.decorators import courseware_view_hooks
 from lms.djangoapps.courseware.exceptions import CourseAccessRedirect, Redirect
-from lms.djangoapps.courseware.masquerade import is_masquerading_as_specific_student, setup_masquerade
+from lms.djangoapps.courseware.masquerade import setup_masquerade
 from lms.djangoapps.courseware.model_data import FieldDataCache
 from lms.djangoapps.courseware.models import BaseStudentModuleHistory, StudentModule
 from lms.djangoapps.courseware.permissions import MASQUERADE_AS_STUDENT, VIEW_COURSE_HOME, VIEW_COURSEWARE
@@ -128,9 +128,7 @@ from openedx.core.djangoapps.video_config.toggles import PUBLIC_VIDEO_SHARE
 from openedx.core.djangoapps.zendesk_proxy.utils import create_zendesk_ticket
 from openedx.core.djangolib.markup import HTML, Text
 from openedx.core.lib.courses import get_course_by_id
-from openedx.core.lib.jwt import unpack_jwt
 from openedx.core.lib.log_utils import get_username_or_pii_safe_user_id_for_log
-from openedx.core.lib.mobile_utils import is_request_from_mobile_app
 from openedx.features.course_duration_limits.access import generate_course_expired_fragment
 from openedx.features.course_experience import course_home_url
 from openedx.features.course_experience.url_helpers import (
@@ -151,7 +149,14 @@ from xmodule.modulestore.exceptions import ItemNotFoundError, NoPathToItem
 from xmodule.tabs import CourseTabList
 from xmodule.x_module import STUDENT_VIEW
 
-from ..block_render import get_block, get_block_by_usage_id, get_block_for_descriptor
+from ..block_render import (
+    get_block,
+    get_block_by_usage_id,
+    get_block_for_descriptor,
+    get_sequence_gating_response,
+    get_student_view_context,
+    should_use_incremental_load,
+)
 from ..tabs import _get_dynamic_tabs
 from ..toggles import COURSEWARE_OPTIMIZED_RENDER_XBLOCK, ENABLE_COURSE_DISCOVERY_DEFAULT_LANGUAGE_FILTER
 
@@ -1495,71 +1500,6 @@ def generate_user_cert(request, course_id):
     return HttpResponse()
 
 
-def enclosing_sequence_for_gating_checks(block):
-    """
-    Return the first ancestor of this block that is a SequenceDescriptor.
-
-    Returns None if there is no such ancestor. Returns None if you call it on a
-    SequenceDescriptor directly.
-
-    We explicitly test against the three known tag types that map to sequences
-    (even though two of them have been long since deprecated and are never
-    used). We _don't_ test against SequentialDescriptor directly because:
-
-    1. A direct comparison on the type fails because we magically mix it into a
-       SequenceDescriptorWithMixins object.
-    2. An isinstance check doesn't give us the right behavior because Courses
-       and Sections both subclass SequenceDescriptor. >_<
-
-    Also important to note that some content isn't contained in Sequences at
-    all. LabXchange uses learning pathways, but even content inside courses like
-    `static_tab`, `book`, and `about` live outside the sequence hierarchy.
-    """
-    seq_tags = ['sequential']
-
-    # If it's being called on a Sequence itself, then don't bother crawling the
-    # ancestor tree, because all the sequence metadata we need for gating checks
-    # will happen automatically when rendering the render_xblock view anyway,
-    # and we don't want weird, weird edge cases where you have nested Sequences
-    # (which would probably "work" in terms of OLX import).
-    if block.location.block_type in seq_tags:
-        return None
-
-    ancestor = block
-    while ancestor and ancestor.location.block_type not in seq_tags:
-        ancestor = ancestor.get_parent()  # Note: CourseBlock's parent is None
-
-    if ancestor:
-        # get_parent() returns a parent block instance cached on the block which does not
-        # have user data bound to it so we need to get it again with get_block() which will set up everything.
-        return block.runtime.get_block(ancestor.location)
-    return None
-
-
-def _check_sequence_exam_access(request, location):
-    """
-    Checks the client request for an exam access token for a sequence.
-    Exam access is always granted at the sequence block. This method of gating is
-    only used by the edx-exams system and NOT edx-proctoring.
-    """
-    if request.user.is_staff or is_masquerading_as_specific_student(request.user, location.course_key):
-        return True
-
-    exam_access_token = request.GET.get('exam_access')
-    if exam_access_token:
-        try:
-            # unpack will validate both expiration and the requesting user matches the
-            # token user
-            exam_access_unpacked = unpack_jwt(exam_access_token, request.user.id)
-        except:  # pylint: disable=bare-except
-            log.exception(f"Failed to validate exam access token. user_id={request.user.id} location={location}")
-            return False
-
-        return str(location) == exam_access_unpacked.get('content_id')
-
-    return False
-
-
 @require_http_methods(["GET", "POST"])
 @ensure_valid_usage_key
 @xframe_options_exempt
@@ -1645,18 +1585,17 @@ def render_xblock(request, usage_key_string, check_if_enrolled=True, disable_sta
                 will_recheck_access=recheck_access,
             )
 
-            student_view_context = request.GET.dict()
-            student_view_context['show_bookmark_button'] = request.GET.get('show_bookmark_button', '0') == '1'
-            student_view_context['show_title'] = request.GET.get('show_title', '1') == '1'
-
             is_learning_mfe = is_request_from_learning_mfe(request)
-            # Right now, we only care about this in regards to the Learning MFE because it results
-            # in a bad UX if we display blocks with access errors (repeated upgrade messaging).
-            # If other use cases appear, consider removing the is_learning_mfe check or switching this
-            # to be its own query parameter that can toggle the behavior.
-            student_view_context['hide_access_error_blocks'] = is_learning_mfe and recheck_access
-            is_mobile_app = is_request_from_mobile_app(request)
-            student_view_context['is_mobile_app'] = is_mobile_app
+            student_view_context = get_student_view_context(request, is_learning_mfe)
+            is_mobile_app = student_view_context['is_mobile_app']
+
+            # Large assessment units render the first few problems and leave placeholders
+            # for the rest, which the page then loads in batches from XBlockChildren. Off
+            # unless the course opts in, so every other unit renders in a single response
+            # exactly as it does today.
+            if should_use_incremental_load(request, block):
+                student_view_context['incremental_load_eager_count'] = settings.INCREMENTAL_LOAD_EAGER_COUNT
+                set_custom_attribute('incremental_assessment_load', True)
 
             enable_completion_on_view_service = False
             completion_service = block.runtime.service(block, 'completion')
@@ -1669,32 +1608,9 @@ def render_xblock(request, usage_key_string, check_if_enrolled=True, disable_sta
 
             missed_deadlines, missed_gated_content = dates_banner_should_display(course_key, request.user)
 
-            # Some content gating happens only at the Sequence level (e.g. "has this
-            # timed exam started?").
-            ancestor_sequence_block = enclosing_sequence_for_gating_checks(block)
-            if ancestor_sequence_block:
-                context = {'specific_masquerade': is_masquerading_as_specific_student(request.user, course_key)}
-                # If the SequenceModule feels that gating is necessary, redirect
-                # there so we can have some kind of error message at any rate.
-                if ancestor_sequence_block.descendants_are_gated(context):
-                    return redirect(
-                        reverse(
-                            'render_xblock',
-                            kwargs={'usage_key_string': str(ancestor_sequence_block.location)}
-                        )
-                    )
-
-            # For courses using an LTI provider managed by edx-exams:
-            # Access to exam content is determined by edx-exams and passed to the LMS using a
-            # JWT url param. There is no longer a need for exam gating or logic inside the
-            # sequence block or its render call. descendants_are_gated shoule not return true
-            # for these timed exams. Instead, sequences are assumed gated by default and we look for
-            # an access token on the request to allow rendering to continue.
-            if course.proctoring_provider == 'lti_external':
-                seq_block = ancestor_sequence_block if ancestor_sequence_block else block
-                if getattr(seq_block, 'is_time_limited', None):
-                    if not _check_sequence_exam_access(request, seq_block.location):
-                        return HttpResponseForbidden("Access to exam content is restricted")
+            gating_response = get_sequence_gating_response(request, block, course)
+            if gating_response is not None:
+                return gating_response
 
             context = {
                 'course': course,

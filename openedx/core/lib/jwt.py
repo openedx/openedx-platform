@@ -45,7 +45,7 @@ def _encode_and_sign(payload):
     return jwt.encode(payload, key=private_key.key, algorithm=algorithm)
 
 
-def unpack_jwt(token, lms_user_id, now=None):
+def unpack_jwt(token, lms_user_id, now=None, leeway=0):
     """
     Unpack and verify an encoded JWT.
 
@@ -55,11 +55,12 @@ def unpack_jwt(token, lms_user_id, now=None):
         token (string): The token to be unpacked and verified.
         lms_user_id (int): LMS user ID this token should match with.
         now (int): Optional now value for testing.
+        leeway (int): How many seconds after its expiration the token is still accepted.
 
     Returns a valid, decoded json payload (string).
     """
     now = now or int(time())
-    payload = unpack_and_verify(token)
+    payload = unpack_and_verify(token, leeway=leeway)
 
     if "lms_user_id" not in payload:
         raise MissingRequiredClaimError("LMS user id is missing")
@@ -67,13 +68,13 @@ def unpack_jwt(token, lms_user_id, now=None):
         raise MissingRequiredClaimError("Expiration is missing")
     if payload["lms_user_id"] != lms_user_id:
         raise InvalidSignatureError("User does not match")
-    if payload["exp"] < now:
+    if payload["exp"] + leeway < now:
         raise ExpiredSignatureError("Token is expired")
 
     return payload
 
 
-def unpack_and_verify(token):  # pylint: disable=inconsistent-return-statements
+def unpack_and_verify(token, leeway=0):  # pylint: disable=inconsistent-return-statements
     """
     Unpack and verify the provided token.
 
@@ -91,6 +92,7 @@ def unpack_and_verify(token):  # pylint: disable=inconsistent-return-statements
                 key=key_set[i].key,
                 algorithms=["RS256", "RS512"],
                 options={"verify_signature": True, "verify_aud": False},
+                leeway=leeway,
             )
             return decoded
         except Exception:  # pylint: disable=broad-exception-caught
