@@ -976,7 +976,7 @@ openedx-filters==3.16.0
     #   openedx-authz
     #   openedx-platform
     #   ora2
-openedx-forum==0.5.0
+openedx-forum @ git+https://github.com/openedx/forum@1e28c753ba5e2cd05012b79bdd0b28117bf5227d
     # via openedx-platform
 opentelemetry-api==1.46.1
     # via google-api-core
