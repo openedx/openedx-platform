@@ -543,8 +543,8 @@ class IntegrationTestMixin(testutil.TestCase, test.TestCase, HelperMixin):
             url_expected = reverse("third_party_inactive_redirect") + "?next=" + reverse("dashboard")
         assert login_response["Location"] == url_expected
         # Now we are logged in:
-        dashboard_response = self.client.get(reverse("dashboard"))
-        assert dashboard_response.status_code == 200
+        username_response = self.client.get(reverse("own_username_api"))
+        assert username_response.status_code == 200
 
     def _check_login_page(self):
         """

@@ -124,7 +124,7 @@ class LoginAndRegistrationTest(ThirdPartyAuthTestMixin, UrlResetMixin, ModuleSto
 
         # Verify that we're redirected to the dashboard
         response = self.client.get(reverse(url_name))
-        self.assertRedirects(response, reverse("dashboard"))
+        self.assertRedirects(response, reverse("dashboard"), fetch_redirect_response=False)
 
         # Refresh login even if JWT cookies are expired.
         # (Give precedence to the session.)
@@ -133,7 +133,7 @@ class LoginAndRegistrationTest(ThirdPartyAuthTestMixin, UrlResetMixin, ModuleSto
 
         # Verify that we're still redirected to the dashboard
         response = self.client.get(reverse(url_name))
-        self.assertRedirects(response, reverse("dashboard"))
+        self.assertRedirects(response, reverse("dashboard"), fetch_redirect_response=False)
 
         # Verify that we got new JWT cookies.
         for name in JWT_COOKIE_NAMES:

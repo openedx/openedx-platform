@@ -1347,7 +1347,7 @@ class RegistrationViewTestV1(
 
         # Verify that we've been logged in
         # by trying to access a page that requires authentication
-        response = self.client.get(reverse("dashboard"))
+        response = self.client.get(reverse("own_username_api"))
         self.assertHttpOK(response)
 
     @override_settings(REGISTRATION_EXTRA_FIELDS={
@@ -1424,7 +1424,7 @@ class RegistrationViewTestV1(
 
         # Verify that we've been logged in
         # by trying to access a page that requires authentication
-        response = self.client.get(reverse("dashboard"))
+        response = self.client.get(reverse("own_username_api"))
         self.assertHttpOK(response)
 
     def test_activation_email(self):
@@ -1746,7 +1746,7 @@ class RegistrationViewTestV1(
 
         # Verify that we've been logged in
         # by trying to access a page that requires authentication
-        response = self.client.get(reverse("dashboard"))
+        response = self.client.get(reverse("own_username_api"))
         self.assertHttpOK(response)
 
     @override_settings(ENABLE_AUTO_GENERATED_USERNAME=True)

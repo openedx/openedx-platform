@@ -1051,7 +1051,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # simulating email changed in some other browser (Email is changed in DB)
         self.user.email = 'new_email@test.com'
@@ -1059,7 +1059,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the user remains authenticated in current browser and can access the dashboard
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
     @override_settings(DISABLE_SET_JWT_COOKIES_FOR_TESTS=False)
     @override_settings(ENFORCE_SESSION_EMAIL_MATCH=True)
@@ -1084,7 +1084,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # simulating email change in current browser
         activation_key = uuid.uuid4().hex
@@ -1137,7 +1137,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # simulating email change in current browser
         activation_key = uuid.uuid4().hex
@@ -1190,7 +1190,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # simulating email changed in some other browser (Email is changed in DB)
         self.user.email = 'new_email@test.com'
@@ -1198,7 +1198,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the user gets unauthenticated in current browser and cannot access the dashboard
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 302
+        assert self._is_redirected_to_login(response)
         self._assert_logged_in_cookies_not_present(response)
 
     @override_settings(DISABLE_SET_JWT_COOKIES_FOR_TESTS=False)
@@ -1224,7 +1224,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # simulating email change in current browser
         activation_key = uuid.uuid4().hex
@@ -1246,7 +1246,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the user remains authenticated in current browser and can access the dashboard
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
     @override_settings(DISABLE_SET_JWT_COOKIES_FOR_TESTS=False)
     @override_settings(ENFORCE_SESSION_EMAIL_MATCH=True)
@@ -1274,7 +1274,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # simulating email changed in some other browser (Email is changed in DB)
         registered_user = User.objects.get(email='john_doe@example.com')
@@ -1283,7 +1283,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the user get unauthenticated in current browser and cannot access the dashboard
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 302
+        assert self._is_redirected_to_login(response)
         self._assert_logged_in_cookies_not_present(response)
 
     @override_settings(DISABLE_SET_JWT_COOKIES_FOR_TESTS=False)
@@ -1312,7 +1312,7 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the authenticated user can access the dashboard in current browser
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
 
         # getting newly created user
         registered_user = User.objects.get(email='john_doe@example.com')
@@ -1337,7 +1337,16 @@ class TestEmailChangeMiddleware(TestSafeSessionsLogMixin, TestCase):
 
         # Verify that the user remains authenticated in current browser and can access the dashboard
         response = self.client.get(self.dashboard_url)
-        assert response.status_code == 200
+        assert not self._is_redirected_to_login(response)
+
+    def _is_redirected_to_login(self, response):
+        """
+        Helper function to tell whether a page that requires a session sent the user to log in.
+
+        The dashboard itself may redirect an authenticated user, so the status code alone is not enough.
+        """
+        assert response.status_code in (200, 302)
+        return response.status_code == 302 and response.url.startswith(reverse('signin_user'))
 
     def _assert_logged_in_cookies_present(self, response):
         """
