@@ -22,12 +22,34 @@ SUPERSEDED_PATH_PATTERNS = (
     re.compile(r"^/api/cohorts/v1/(settings/|courses/[^/]+/cohorts/)"),
 )
 
-# Mounts published in the LMS schema. Anything else is left out.
+# Mounts published in the LMS schema. Anything else is left out, apart from
+# the user addresses below.
 SCHEMA_PATH_PATTERNS = (
     re.compile(r"^/api/enrollment/v\d+/"),
     re.compile(r"^/api/cohorts/v2/courses/[^/]+/(cohorts|cohort_settings)/"),
     *SUPERSEDED_PATH_PATTERNS,
 )
+
+# Superseded addresses of the user API, replaced under /api/user/v2/. This
+# schema does not publish them; the service-wide /api-docs/ does, and marks
+# them deprecated. Their removal window is recorded on
+# https://github.com/openedx/openedx-platform/issues/39128.
+SUPERSEDED_USER_PATHS = (
+    "/api/user/v1/preferences/time_zones/",  # → /api/user/v2/time_zones/
+)
+
+# Conforming user addresses. Other apps also serve under /api/user/, so the
+# view's package decides what this schema publishes.
+PUBLISHED_USER_PREFIX = "/api/user/v2/"
+PUBLISHED_USER_VIEW_MODULES = ("openedx.core.djangoapps.user_api.v2.",)
+
+
+def _is_published_user_path(path, callback):
+    """Return True for a user address served by one of the published packages."""
+    if not path.startswith(PUBLISHED_USER_PREFIX):
+        return False
+    view = getattr(callback, "cls", None)
+    return getattr(view, "__module__", "").startswith(PUBLISHED_USER_VIEW_MODULES)
 
 
 def _is_legacy_path(path):
@@ -37,7 +59,11 @@ def _is_legacy_path(path):
 
 def _is_deprecated_path(path):
     """Return True for a legacy slashless address or a route a newer version supersedes."""
-    return _is_legacy_path(path) or any(pattern.match(path) for pattern in SUPERSEDED_PATH_PATTERNS)
+    return (
+        _is_legacy_path(path)
+        or path in SUPERSEDED_USER_PATHS
+        or any(pattern.match(path) for pattern in SUPERSEDED_PATH_PATTERNS)
+    )
 
 
 def lms_api_filter(endpoints):
@@ -47,7 +73,7 @@ def lms_api_filter(endpoints):
     return [
         (path, path_regex, method, callback)
         for path, path_regex, method, callback in endpoints
-        if any(pattern.match(path) for pattern in SCHEMA_PATH_PATTERNS)
+        if any(pattern.match(path) for pattern in SCHEMA_PATH_PATTERNS) or _is_published_user_path(path, callback)
     ]
 
 
