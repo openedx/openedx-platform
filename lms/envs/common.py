@@ -645,15 +645,17 @@ ENABLE_ACCOUNT_DELETION = True
 
 # .. toggle_name: settings.ENABLE_AUTHN_MICROFRONTEND
 # .. toggle_implementation: DjangoSetting
-# .. toggle_default: False
-# .. toggle_description: Supports staged rollout of a new micro-frontend-based implementation of the logistration.
+# .. toggle_default: True
+# .. toggle_description: Send login, registration and password reset to the micro-frontend-based
+#   implementation of the logistration. Set to False to keep the legacy pages.
 # .. toggle_use_cases: temporary, open_edx
 # .. toggle_creation_date: 2020-09-08
 # .. toggle_target_removal_date: None
 # .. toggle_tickets: 'https://github.com/openedx/edx-platform/pull/24908'
-# .. toggle_warning: Also set settings.AUTHN_MICROFRONTEND_URL for rollout. This temporary feature
-#   toggle does not have a target removal date.
-ENABLE_AUTHN_MICROFRONTEND = os.environ.get("EDXAPP_ENABLE_AUTHN_MFE", False)
+# .. toggle_warning: Requires settings.AUTHN_MICROFRONTEND_URL (or FRONTEND_SITE_URL); a system
+#   check fails when it is on and the URL is not set. This temporary feature toggle does not have a
+#   target removal date.
+ENABLE_AUTHN_MICROFRONTEND = os.environ.get("EDXAPP_ENABLE_AUTHN_MFE", True)
 
 # .. toggle_name: settings.ENABLE_CATALOG_MICROFRONTEND
 # .. toggle_implementation: DjangoSetting
@@ -662,6 +664,8 @@ ENABLE_AUTHN_MICROFRONTEND = os.environ.get("EDXAPP_ENABLE_AUTHN_MFE", False)
 # .. toggle_use_cases: temporary
 # .. toggle_creation_date: 2025-05-15
 # .. toggle_target_removal_date: 2025-11-01
+# .. toggle_warning: Requires settings.CATALOG_MICROFRONTEND_URL (or FRONTEND_SITE_URL); a system
+#   check fails when it is on and the URL is not set.
 ENABLE_CATALOG_MICROFRONTEND = False
 
 ### ORA Feature Flags ###

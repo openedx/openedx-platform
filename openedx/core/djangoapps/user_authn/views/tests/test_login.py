@@ -924,24 +924,22 @@ class LoginTest(OpenEdxEventsTestMixin, SiteMixin, CacheIsolationTestCase):
                 else:
                     AllowedAuthUser.objects.filter(site=site, email=user.email).delete()
 
-                if success:
-                    value = None
-                else:
-                    value = 'As {0} user, You must login with your {0} <a href=\'{1}\'>{2} account</a>.'.format(
-                        allowed_domain,
-                        '{}?tpa_hint={}'.format(reverse("dashboard"), provider_tpa_hint),
-                        provider,
-                    )
                 response, __ = self._login_response(user.email, self.password)
-                self._assert_response(
-                    response,
-                    success=success,
-                    value=value,
-                )
+                if success:
+                    self._assert_response(response, success=True)
+                else:
+                    self._assert_response(response, success=False, error_code='allowed-domain-login-error')
+                    assert json.loads(response.content.decode('utf-8'))['context'] == {
+                        'allowed_domain': allowed_domain,
+                        'provider': provider,
+                        'tpa_hint': provider_tpa_hint,
+                    }
             else:
                 default_site_configuration_values.update({'ENABLE_THIRD_PARTY_AUTH': True})
                 self.set_up_site(allowed_domain, default_site_configuration_values)
-                with patch('openedx.core.djangoapps.user_authn.views.login.pipeline'):
+                with patch('openedx.core.djangoapps.user_authn.views.login.pipeline') as mock_pipeline:
+                    # The AuthN MFE is sent on to the pipeline's completion URL after login.
+                    mock_pipeline.get_complete_url.return_value = '/auth/complete/tpa-saml/'
                     with patch(
                         'openedx.core.djangoapps.user_authn.views.login._check_user_auth_flow'
                     ) as mock_check_user_auth_flow:

@@ -39,10 +39,11 @@ class RecoverAccountTests(TestCase):
         csv.seek(0)
         return csv
 
+    @override_settings(ENABLE_AUTHN_MICROFRONTEND=False)
     def test_account_recovery(self):
         """
-        Test account is recovered. Send email to learner and then reset password. After
-        reset password login to make sure account is recovered
+        Test account is recovered. Send email to learner and then reset password on the legacy
+        password reset page. After reset password login to make sure account is recovered
         :return:
         """
 
