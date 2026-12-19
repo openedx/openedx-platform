@@ -204,9 +204,9 @@ class StaticContentImporter:  # pylint: disable=missing-class-docstring
         if thumbnail_content is not None:
             content.thumbnail_location = thumbnail_location
 
-        # then commit the content
+        # then commit the content. Re-importing a course shouldn't add a new version of every file.
         try:
-            self.static_content_store.save(content)
+            self.static_content_store.save(content, skip_unchanged=True)
         except Exception as err:  # pylint: disable=broad-except
             msg = f'Error importing {file_subpath}, error={err}'
             log.exception(f'Course import {self.target_id}: {msg}')
