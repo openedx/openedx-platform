@@ -28,6 +28,7 @@ from openedx.core.djangoapps.video_config.sharing_sites import sharing_sites_inf
 from openedx.core.djangoapps.video_config.toggles import TRANSCRIPT_FEEDBACK
 from openedx.core.djangoapps.video_config.transcripts_utils import (
     Transcript,
+    clean_library_transcript_filename,
     clean_video_id,
     get_html5_ids,
     get_transcript,
@@ -228,8 +229,8 @@ class VideoConfigService:
         content: bytes = transcript_file.read()
         if is_library:
             # Save transcript as static asset in openedx_content if is a library component
-            filename = f'static/transcript-{new_language_code}.srt'
-            add_library_block_static_asset_file(video_block.usage_key, filename, content)
+            filename = f'transcript-{new_language_code}.srt'
+            add_library_block_static_asset_file(video_block.usage_key, f'static/{filename}', content)
         else:
             edx_video_id = clean_video_id(edx_video_id)
             if not edx_video_id:
@@ -279,7 +280,9 @@ class VideoConfigService:
         if isinstance(video_block.context_key, LibraryLocatorV2):
             transcript_name = video_block.transcripts.pop(language_code, None)
             if transcript_name:
-                delete_library_block_static_asset_file(video_block.usage_key, f"static/{transcript_name}")
+                delete_library_block_static_asset_file(
+                    video_block.usage_key, f"static/{clean_library_transcript_filename(transcript_name)}"
+                )
                 _save_transcript_field(video_block)
         else:
             if language_code == 'en':

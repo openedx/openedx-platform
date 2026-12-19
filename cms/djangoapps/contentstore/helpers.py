@@ -38,7 +38,11 @@ from openedx.core.djangoapps.content_staging.api import StagedContentID
 from openedx.core.djangoapps.content_staging.data import LIBRARY_SYNC_PURPOSE
 from openedx.core.djangoapps.content_tagging.types import TagValuesByObjectIdDict
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
-from openedx.core.djangoapps.video_config.transcripts_utils import Transcript, build_components_import_path
+from openedx.core.djangoapps.video_config.transcripts_utils import (
+    Transcript,
+    build_components_import_path,
+    clean_library_transcript_filename,
+)
 from openedx.core.types import AuthUser as UserType
 from xmodule.contentstore.content import StaticContent
 from xmodule.contentstore.django import contentstore
@@ -801,7 +805,9 @@ def _import_transcripts(
 
         filename = pathlib.Path(file_path).name
 
-        language_code = next((k for k, v in block.transcripts.items() if v == filename), None)
+        language_code = next(
+            (k for k, v in block.transcripts.items() if clean_library_transcript_filename(v) == filename), None
+        )
         if language_code:
             sjson_subs = Transcript.convert(
                 content=data,
