@@ -222,6 +222,7 @@
       "openedx/core/djangoapps/xmodule_django/",
       "openedx/core/djangoapps/zendesk_proxy/",
       "openedx/core/lib/",
+      "openedx/features/offline_content/",
       "openedx/tests/",
       "xmodule/"
     ]
