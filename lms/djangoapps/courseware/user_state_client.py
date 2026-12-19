@@ -562,6 +562,10 @@ class DjangoXBlockUserStateClient(XBlockUserStateClient):
         if not history_entries:
             raise self.DoesNotExist()
 
+        # Every history entry belongs to one of these modules: look them up here rather than
+        # querying for each entry's StudentModule.
+        student_modules_by_id = {student_module.id: student_module for student_module in student_modules}
+
         for history_entry in history_entries:
             state = history_entry.state
 
@@ -574,10 +578,8 @@ class DjangoXBlockUserStateClient(XBlockUserStateClient):
             if state == {}:
                 state = None
 
-            block_key = history_entry.csm.module_state_key
-            block_key = block_key.map_into_course(
-                history_entry.csm.course_id
-            )
+            student_module = student_modules_by_id[history_entry.student_module_id]
+            block_key = student_module.module_state_key.map_into_course(student_module.course_id)
 
             yield XBlockUserState(username, block_key, state, history_entry.created, scope)
 

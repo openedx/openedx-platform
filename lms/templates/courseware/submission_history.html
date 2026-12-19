@@ -1,16 +1,32 @@
 <%page expression_filter="h"/>
+<%! from django.utils.translation import gettext as _ %>
 <% import json, pytz  %>
 <h3>${username} > ${course_id} > ${location}</h3>
 
-% for i, (entry, score) in enumerate(zip(history_entries, scores)):
+% if len(history_entries) < total_entries:
+<p>${_("Showing submissions {newest} to {oldest} of {total}.").format(newest=first_number, oldest=first_number - len(history_entries) + 1, total=total_entries)}</p>
+% endif
+
+% for i, (entry, state) in enumerate(history_entries):
 <hr/>
 <div>
-    <% timedate = entry.updated.astimezone(pytz.timezone(settings.TIME_ZONE))%>
+    <% timedate = entry.created.astimezone(pytz.timezone(settings.TIME_ZONE))%>
     <% timedate_str = timedate.strftime('%Y-%m-%d %H:%M:%S %Z') %>
-<b>#${len(history_entries) - i}</b>: ${timedate_str}</br>
-Score: ${score.grade} / ${score.max_grade}
+<b>#${first_number - i}</b>: ${timedate_str}</br>
+Score: ${entry.grade} / ${entry.max_grade}
 <pre>
-${json.dumps(entry.state, indent=2, sort_keys=True)}
+${json.dumps(state, indent=2, sort_keys=True)}
 </pre>
 </div>
 % endfor
+
+% if newest_url or older_url:
+<p>
+% if newest_url:
+<a class="submission-history-page" href="${newest_url}">${_("Most recent submissions")}</a>
+% endif
+% if older_url:
+<a class="submission-history-page" href="${older_url}">${_("Older submissions")}</a>
+% endif
+</p>
+% endif
