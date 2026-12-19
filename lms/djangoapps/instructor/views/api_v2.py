@@ -4492,6 +4492,40 @@ def add_or_replace_allowance_for_user(exam_id, username_or_email, key, value):
         add_allowance_for_user(exam_id, username_or_email, key, value)
 
 
+def _get_user_for_allowance_identifier(identifier):
+    """
+    Resolve an allowance request identifier to a User.
+
+    A JSON integer is treated as a user id. A string is looked up as a username or
+    email first and, if no such user exists and the string is all digits, as a user id.
+
+    Raises:
+        User.DoesNotExist: if no user matches, the identifier is of an unsupported type,
+            or the numeric id is out of range for the database.
+    """
+    if isinstance(identifier, int) and not isinstance(identifier, bool):
+        return _get_user_by_numeric_id(identifier)
+    if isinstance(identifier, str):
+        try:
+            return get_user_by_username_or_email(identifier)
+        except User.DoesNotExist:
+            stripped = identifier.strip()
+            if stripped.isascii() and stripped.isdigit():
+                return _get_user_by_numeric_id(stripped)
+            raise
+    raise User.DoesNotExist
+
+
+def _get_user_by_numeric_id(user_id):
+    """
+    Look up a User by numeric id, treating ids the database can't represent as not found.
+    """
+    try:
+        return User.objects.get(id=int(user_id))
+    except (OverflowError, ValueError) as err:
+        raise User.DoesNotExist from err
+
+
 class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
     """
     Grant, update, or remove an allowance for a student on a proctored exam.
@@ -4563,11 +4597,20 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
             EXAM_ID_PATH_PARAMETER,
         ],
         responses={
-            200: OpenApiResponse(description="Allowance removed successfully."),
+            200: OpenApiResponse(
+                description="At least one allowance was removed. Per-identifier outcomes are listed in `results`."
+            ),
             400: OpenApiResponse(description="Invalid parameters."),
             401: OpenApiResponse(description="The requesting user is not authenticated."),
             403: OpenApiResponse(description="The requesting user lacks access."),
-            404: OpenApiResponse(description="Exam not found."),
+            404: OpenApiResponse(
+                description=(
+                    "Exam not found, or no allowance was removed because every identifier failed "
+                    "(e.g. user not found, or the user has no such allowance). In the latter case "
+                    "the body has the same shape as the 200 response, with per-identifier errors "
+                    "in `results`."
+                )
+            ),
         },
     )
     def delete(self, request, course_id, exam_id):
@@ -4580,7 +4623,7 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if isinstance(user_ids, str):
+        if not isinstance(user_ids, list):
             user_ids = [user_ids]
 
         try:
@@ -4600,10 +4643,16 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
         results = []
         for user_identifier in user_ids:
             try:
-                user = get_user_by_username_or_email(str(user_identifier))
-                numeric_user_id = user.id
-            except get_user_model().DoesNotExist:
+                numeric_user_id = _get_user_for_allowance_identifier(user_identifier).id
+            except User.DoesNotExist:
                 results.append({'identifier': user_identifier, 'success': False, 'error': 'User not found'})
+                continue
+
+            # remove_allowance_for_user silently does nothing when there is no matching allowance.
+            if ProctoredExamStudentAllowance.get_allowance_for_user(
+                int(exam_id), numeric_user_id, allowance_type
+            ) is None:
+                results.append({'identifier': user_identifier, 'success': False, 'error': 'Allowance not found'})
                 continue
 
             try:
@@ -4612,9 +4661,11 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
             except ProctoredBaseException as err:
                 results.append({'identifier': user_identifier, 'success': False, 'error': str(err)})
 
+        # Don't report success to the client when nothing was removed.
+        nothing_removed = bool(results) and not any(result['success'] for result in results)
         return Response(
             {'allowance_type': allowance_type, 'results': results},
-            status=status.HTTP_200_OK,
+            status=status.HTTP_404_NOT_FOUND if nothing_removed else status.HTTP_200_OK,
         )
 
 
