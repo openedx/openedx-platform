@@ -530,7 +530,7 @@ def save_xblock_with_callback(xblock, user, old_metadata=None, old_content=None)
         old_metadata = own_metadata(xblock)
     if old_content is None:
         old_content = xblock.get_explicitly_set_fields_by_scope(Scope.content)
-    load_services_for_studio(xblock.runtime, user)
+    load_services_for_studio(xblock, user)
     xblock.editor_saved(user, old_metadata, old_content)
     xblock_updated = modulestore().update_item(xblock, user.id)
     xblock_updated.post_editor_saved(user, old_metadata, old_content)
