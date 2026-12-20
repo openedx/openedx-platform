@@ -107,13 +107,14 @@ class MongoContentStore(ContentStore):
             self.fs_files.drop()
             self.chunks.drop()
         else:
-            self.fs_files.remove({})
-            self.chunks.remove({})
+            self.fs_files.delete_many({})
+            self.chunks.delete_many({})
 
         if connections:
             self.close_connections()
 
-    def save(self, content):
+    def save(self, content, *, skip_unchanged=False):
+        # We ignore skip_unchanged, because this store doesn't keep old versions.
         content_id, content_son = self.asset_db_key(content.location)
 
         # The way to version files in gridFS is to not use the file id as the _id but just as the filename.
@@ -285,7 +286,7 @@ class MongoContentStore(ContentStore):
                 self.fs.delete(asset[prefix])
                 assets_to_delete += 1
 
-            self.fs_files.remove(query)
+            self.fs_files.delete_many(query)
         return assets_to_delete
 
     def _get_all_content_for_course(self,

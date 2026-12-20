@@ -52,7 +52,9 @@ Module layout
      - ``RoutingContentStore``, a wrapper that can route asset requests to different
        ContentStore implementations on a per-course basis.
    * - `mongo.py <./mongo.py>`_
-     - ``MongoContentStore``, the only real implementation. MongoDB + GridFS.
+     - ``MongoContentStore``, the legacy implementation. MongoDB + GridFS. (Contrast with
+       ``VersionedContentStoreShim``, located in `openedx/core/djangoapps/contentstore_shim`_,
+       which implements the same API but stores files in ``openedx_content``.)
    * - `django.py <./django.py>`_
      - ``contentstore(name="default")`` — the process-global, lazily constructed, cached
        singleton factory driven by the ``CONTENTSTORE`` Django setting. The ``default``
@@ -62,6 +64,8 @@ Module layout
    * - `utils.py <./utils.py>`_
      - ``empty_asset_trashcan()`` / ``restore_asset_from_trashcan()``, used only by two Studio
        management commands.
+
+.. _openedx/core/djangoapps/contentstore_shim: ../../openedx/core/djangoapps/contentstore_shim
 
 Key concepts
 ************
