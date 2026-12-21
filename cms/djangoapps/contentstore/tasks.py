@@ -70,10 +70,8 @@ from cms.djangoapps.models.settings.course_metadata import CourseMetadata
 from common.djangoapps.course_action_state.models import CourseRerunState
 from common.djangoapps.static_replace import replace_static_urls
 from common.djangoapps.student.auth import has_course_author_access
-from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole, LibraryUserRole
 from common.djangoapps.util.monitoring import monitor_import_failure
 from openedx.core.djangoapps.content.learning_sequences.api import key_supports_outlines
-from openedx.core.djangoapps.content_libraries import api as v2contentlib_api
 from openedx.core.djangoapps.content_tagging.api import make_copied_tags_editable
 from openedx.core.djangoapps.course_apps.toggles import exams_ida_enabled
 from openedx.core.djangoapps.discussions.config.waffle import ENABLE_NEW_STRUCTURE_DISCUSSIONS
@@ -86,11 +84,11 @@ from openedx.core.lib.xblock_utils import get_course_update_items
 from xmodule.contentstore.django import contentstore
 from xmodule.course_block import CourseFields
 from xmodule.exceptions import SerializationError
-from xmodule.modulestore import COURSE_ROOT, LIBRARY_ROOT, ModuleStoreEnum
+from xmodule.modulestore import COURSE_ROOT, ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.exceptions import DuplicateCourseError, InvalidProctoringProvider, ItemNotFoundError
 from xmodule.modulestore.xml_exporter import export_course_to_xml, export_library_to_xml
-from xmodule.modulestore.xml_importer import CourseImportException, import_course_from_xml, import_library_from_xml
+from xmodule.modulestore.xml_importer import CourseImportException, import_course_from_xml
 from xmodule.tabs import StaticTab
 from xmodule.util.keys import BlockKey
 
@@ -366,10 +364,7 @@ def export_olx(self, user_id, course_key_string, language):
             self.status.fail(UserErrors.PERMISSION_DENIED)
         return
 
-    if isinstance(courselike_key, LibraryLocator):
-        courselike_block = modulestore().get_library(courselike_key)
-    else:
-        courselike_block = modulestore().get_course(courselike_key)
+    courselike_block = modulestore().get_course(courselike_key)
 
     try:
         self.status.set_state('Exporting')
@@ -655,16 +650,9 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
     if not file_is_supported():
         return
 
-    is_library = isinstance(courselike_key, LibraryLocator)
-    is_course = not is_library
-    if is_library:
-        root_name = LIBRARY_ROOT
-        courselike_block = modulestore().get_library(courselike_key)
-        import_func = import_library_from_xml
-    else:
-        root_name = COURSE_ROOT
-        courselike_block = modulestore().get_course(courselike_key)
-        import_func = import_course_from_xml
+    root_name = COURSE_ROOT
+    courselike_block = modulestore().get_course(courselike_key)
+    import_func = import_course_from_xml
 
     # Locate the uploaded OLX archive (and download it from S3 if necessary)
     # Do everything in a try-except block to make sure everything is properly cleaned up.
@@ -697,15 +685,14 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
 
         # If the course has an entrance exam then remove it and its corresponding milestone.
         # current course state before import.
-        if is_course:
-            if courselike_block.entrance_exam_enabled:
-                fake_request = RequestFactory().get('/')
-                fake_request.user = user
-                from .views.entrance_exam import remove_entrance_exam_milestone_reference
+        if courselike_block.entrance_exam_enabled:
+            fake_request = RequestFactory().get('/')
+            fake_request.user = user
+            from .views.entrance_exam import remove_entrance_exam_milestone_reference
 
-                # TODO: Is this really ok?  Seems dangerous for a live course
-                remove_entrance_exam_milestone_reference(fake_request, courselike_key)
-                LOGGER.info(f'{log_prefix}: entrance exam milestone content reference has been removed')
+            # TODO: Is this really ok?  Seems dangerous for a live course
+            remove_entrance_exam_milestone_reference(fake_request, courselike_key)
+            LOGGER.info(f'{log_prefix}: entrance exam milestone content reference has been removed')
     # Send errors to client with stage at which error occurred.
     except Exception as exception:  # pylint: disable=broad-except
         remove_course_import_working_dir(course_dir)
@@ -768,7 +755,7 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
         remove_course_import_working_dir(course_dir)
         LOGGER.info(f'{log_prefix}: Temp data cleared')
 
-        if self.status.state == 'Updating' and is_course:
+        if self.status.state == 'Updating':
             # Reload the course so we have the latest state
             course = modulestore().get_course(courselike_key)
             if course.entrance_exam_enabled:
@@ -783,8 +770,7 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
                 from .views.entrance_exam import add_entrance_exam_milestone
                 add_entrance_exam_milestone(course.id, entrance_exam_chapter)
                 LOGGER.info(f'Course import {course.id}: Entrance exam imported')
-    if is_course:
-        sync_discussion_settings(courselike_key, user)
+    sync_discussion_settings(courselike_key, user)
 
 
 @shared_task
@@ -848,11 +834,6 @@ def validate_course_olx(courselike_key, course_dir, status):
     olx_is_valid = True
     log_prefix = f'Course import {courselike_key}'
     validation_failed_mesg = 'CourseOlx validation failed.'
-    is_library = isinstance(courselike_key, LibraryLocator)
-
-    if is_library:
-        return olx_is_valid
-
     if not course_import_olx_validation_is_enabled():
         return olx_is_valid
     try:
@@ -926,35 +907,6 @@ def _parse_organization(org_name):
     except InvalidOrganizationException:
         return 'None'
     return Organization.objects.get(short_name=org_name)
-
-
-def copy_v1_user_roles_into_v2_library(v2_library_key, v1_library_key):
-    """
-    write the access and edit permissions of a v1 library into a v2 library.
-    """
-
-    def _get_users_by_access_level(v1_library_key):
-        """
-        Get a permissions object for a library which contains a list of user IDs for every V2 permissions level,
-        based on V1 library roles.
-        The following mapping exists for a library:
-        V1 Library Role -> V2 Permission Level
-        LibraryUserRole -> READ_LEVEL
-        CourseStaffRole -> AUTHOR_LEVEL
-        CourseInstructorRole -> ADMIN_LEVEL
-        """
-        permissions = {}
-        permissions[v2contentlib_api.AccessLevel.READ_LEVEL] = list(LibraryUserRole(v1_library_key).users_with_role())
-        permissions[v2contentlib_api.AccessLevel.AUTHOR_LEVEL] = list(CourseStaffRole(v1_library_key).users_with_role())
-        permissions[v2contentlib_api.AccessLevel.ADMIN_LEVEL] = list(
-            CourseInstructorRole(v1_library_key).users_with_role()
-        )
-        return permissions
-
-    permissions = _get_users_by_access_level(v1_library_key)
-    for access_level in permissions.keys():  # pylint: disable=consider-iterating-dictionary
-        for user in permissions[access_level]:
-            v2contentlib_api.set_library_user_permissions(v2_library_key, user, access_level)
 
 
 @shared_task(time_limit=30)

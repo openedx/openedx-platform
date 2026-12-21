@@ -98,7 +98,7 @@ urlpatterns = oauth2_urlpatterns + [
     path('howitworks', RedirectView.as_view(url='/home/', permanent=True), name='howitworks'),
     path('signin_redirect_to_lms', contentstore_views.login_redirect_to_lms, name='login_redirect_to_lms'),
     path('request_course_creator', contentstore_views.request_course_creator, name='request_course_creator'),
-    re_path(fr'^course_team/{COURSELIKE_KEY_PATTERN}(?:/(?P<email>.+))?$',
+    re_path(fr'^course_team/{settings.COURSE_KEY_PATTERN}(?:/(?P<email>.+))?$',
             contentstore_views.course_team_handler, name='course_team_handler'),
     re_path(fr'^course_info/{settings.COURSE_KEY_PATTERN}$', contentstore_views.course_info_handler,
             name='course_info_handler'),
@@ -134,9 +134,9 @@ urlpatterns = oauth2_urlpatterns + [
     re_path(fr'^assets/{settings.COURSE_KEY_PATTERN}/{settings.ASSET_KEY_PATTERN}/usage',
             contentstore_views.asset_usage_path_handler,
             name='asset_usage_path_handler'),
-    re_path(fr'^import/{COURSELIKE_KEY_PATTERN}$', contentstore_views.import_handler,
+    re_path(fr'^import/{settings.COURSE_KEY_PATTERN}$', contentstore_views.import_handler,
             name='import_handler'),
-    re_path(fr'^import_status/{COURSELIKE_KEY_PATTERN}/(?P<filename>.+)$',
+    re_path(fr'^import_status/{settings.COURSE_KEY_PATTERN}/(?P<filename>.+)$',
             contentstore_views.import_status_handler, name='import_status_handler'),
     # rest api for course import/export
     path('api/courses/', include('cms.djangoapps.contentstore.api.urls', namespace='courses_api')

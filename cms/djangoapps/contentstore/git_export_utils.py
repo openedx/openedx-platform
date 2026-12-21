@@ -13,12 +13,12 @@ from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
-from opaque_keys.edx.locator import LibraryLocator, LibraryLocatorV2
+from opaque_keys.edx.locator import LibraryLocatorV2
 
 from openedx.core.djangoapps.content_libraries.api import extract_library_v2_zip_to_dir
 from xmodule.contentstore.django import contentstore
 from xmodule.modulestore.django import modulestore
-from xmodule.modulestore.xml_exporter import CourseLocator, export_course_to_xml, export_library_to_xml
+from xmodule.modulestore.xml_exporter import CourseLocator, export_course_to_xml
 
 log = logging.getLogger(__name__)
 
@@ -84,9 +84,9 @@ def export_to_git(context_key, repo, user='', rdir=None):
     # pylint: disable=too-many-statements
 
     # Validate context_key type and determine export function and content type label
-    if not isinstance(context_key, (LibraryLocatorV2, LibraryLocator, CourseLocator)):
+    if not isinstance(context_key, (LibraryLocatorV2, CourseLocator)):
         raise TypeError(
-            f"{context_key!r} for git export must be LibraryLocatorV2, LibraryLocator, "
+            f"{context_key!r} for git export must be LibraryLocatorV2 "
             f"or CourseLocator, not {type(context_key)}"
         )
 
@@ -158,8 +158,6 @@ def export_to_git(context_key, repo, user='', rdir=None):
     if is_library_v2:
         # V2 libraries use backup API with zip extraction
         content_export_func = extract_library_v2_zip_to_dir
-    elif isinstance(context_key, LibraryLocator):
-        content_export_func = export_library_to_xml
     else:
         content_export_func = export_course_to_xml
 
@@ -167,7 +165,7 @@ def export_to_git(context_key, repo, user='', rdir=None):
         if is_library_v2:
             content_export_func(context_key, root_dir, content_dir, user)
         else:
-            # V1 libraries and courses: use XML export (no user parameter)
+            # Courses: use XML export (no user parameter)
             content_export_func(modulestore(), contentstore(), context_key,
                             root_dir, content_dir)
     except (OSError, AttributeError) as ex:

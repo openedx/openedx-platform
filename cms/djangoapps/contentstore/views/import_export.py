@@ -84,10 +84,6 @@ def import_handler(request, course_key_string):
         json: import a course via the .tar.gz or .zip file specified in request.FILES
     """
     courselike_key = CourseKey.from_string(course_key_string)
-    # Legacy (v1) libraries are no longer supported for import. Reject early
-    # to avoid an invalid redirect to the MFE with a library key.
-    if isinstance(courselike_key, LibraryLocator):
-        raise Http404
     if not user_has_course_permission(
         user=request.user,
         authz_permission=COURSES_IMPORT_COURSE.identifier,
