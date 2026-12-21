@@ -234,6 +234,8 @@ def xblock_type_display_name(xblock, default_display_name=None):
         return _('Library Content')
     elif category == 'itembank':
         return _('Problem Bank')
+    elif category == 'library_content':
+        return _('Legacy Randomized Content Block (Deprecated)')
     component_class = XBlock.load_class(category)
     if hasattr(component_class, 'display_name') and component_class.display_name.default:
         return _(component_class.display_name.default)  # pylint: disable=translation-of-non-string

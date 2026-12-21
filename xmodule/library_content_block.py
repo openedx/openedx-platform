@@ -10,19 +10,15 @@ We need to retain backwards-compatibility, but please do not build any new featu
 """
 from __future__ import annotations
 
-import json
 import logging
 import typing as t
-from gettext import gettext, ngettext
 
-import nh3
-from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.core.exceptions import PermissionDenied
 from opaque_keys.edx.locator import LibraryLocator, LibraryUsageLocatorV2
 from web_fragments.fragment import Fragment
 from webob import Response
 from xblock.core import XBlock
 from xblock.fields import Boolean, Scope, String
-from xblock_problem.capa.responsetypes import registry
 
 from xmodule.item_bank_block import ItemBankMixin
 from xmodule.modulestore.django import modulestore
@@ -39,25 +35,6 @@ _ = lambda text: text
 logger = logging.getLogger(__name__)
 
 ANY_CAPA_TYPE_VALUE = 'any'
-
-
-def _get_human_name(problem_class):
-    """
-    Get the human-friendly name for a problem type.
-    """
-    return getattr(problem_class, 'human_name', problem_class.__name__)
-
-
-def _get_capa_types():
-    """
-    Gets capa types tags and labels
-    """
-    capa_types = {tag: _get_human_name(registry.get_class_for_tag(tag)) for tag in registry.registered_tags()}
-
-    return [{'value': ANY_CAPA_TYPE_VALUE, 'display_name': _('Any Type')}] + sorted([
-        {'value': capa_type, 'display_name': caption}
-        for capa_type, caption in capa_types.items()
-    ], key=lambda item: item.get('display_name'))
 
 
 class LibraryToolsUnavailable(ValueError):
@@ -78,6 +55,16 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
     Note: technically, all matching blocks from the content library are added
     as children of this block, but only a subset of those children are shown to
     any particular student.
+
+    Legacy libraries are deprecated, so this block only supports what existing courses need:
+
+    * Supported: rendering for learners, its remaining settings (``max_count``,
+      ``allow_resetting_children``, ``display_name``), and migration to a Problem Bank once its source
+      library has been migrated to a Content Library ("Update reference").
+    * Not supported: picking or changing the source library or problem type, and syncing new
+      content from the legacy library. Use a Problem Bank instead.
+
+    This block will be removed in the Yucca release.
     """
     display_name = String(
         display_name=_("Display Name"),
@@ -89,7 +76,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         display_name=_("Library"),
         help=_("Select the library from which you want to draw content."),
         scope=Scope.settings,
-        values_provider=lambda instance: instance.source_library_values(),
     )
     source_library_version = String(
         # This is a hidden field that stores the version of source_library when we last pulled content from it
@@ -100,7 +86,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         display_name=_("Problem Type"),
         help=_('Choose a problem type to fetch from the library. If "Any Type" is selected no filtering is applied.'),
         default=ANY_CAPA_TYPE_VALUE,
-        values=_get_capa_types(),
         scope=Scope.settings,
     )
     # This is a hidden field that stores whether child blocks are migrated to v2, i.e., whether they have an upstream.
@@ -142,20 +127,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         """
         return self.is_source_lib_migrated_to_v2 and not self.is_migrated_to_v2
 
-    def get_context(self):
-        """
-        Extend context adding `show_deprecated_warning` flag
-        """
-        from cms.djangoapps.contentstore.utils import get_libraries_list_url
-
-        library_url = get_libraries_list_url()
-
-        context = super().get_context()
-        context["show_deprecated_warning"] = True
-        context["library_url"] = library_url
-
-        return context
-
     def author_view(self, context):
         """
         Renders the Studio views.
@@ -168,11 +139,7 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         fragment = Fragment()
         root_xblock = context.get('root_xblock')
         is_root = root_xblock and root_xblock.location == self.location
-        try:
-            is_updating = self.get_tools().are_children_syncing(self)
-        except LibraryToolsUnavailable:
-            is_updating = False
-        if is_root and not is_updating:
+        if is_root:
             # User has clicked the "View" link. Show a preview of all possible children:
             if self.children:  # pylint: disable=no-member
                 max_count = self.max_count
@@ -190,9 +157,8 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
                 self.render_children(context, fragment, can_reorder=False, can_add=False)
         # else: When shown on a unit page, don't show any sort of preview -
         # just the status of this block in the validation area.
-        context['is_loading'] = is_updating
 
-        # The following JS is used to make the "Update now" button work on the unit page and the container view:
+        # The following JS is used to make the "Update reference" button work on the unit page and the container view:
         if root_xblock and 'library' in root_xblock.category:
             if root_xblock.source_library_id and len(root_xblock.children) > 0:
                 fragment.add_javascript_url(self.runtime.local_resource_url(self, 'public/js/library_content_edit.js'))
@@ -208,13 +174,9 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         non_editable_fields.extend([
             LegacyLibraryContentBlock.source_library_version,
             LegacyLibraryContentBlock.is_migrated_to_v2,
+            LegacyLibraryContentBlock.capa_type,
+            LegacyLibraryContentBlock.source_library_id,
         ])
-        if self.is_migrated_to_v2:
-            # If the block is migrated, hide legacy settings to make it similar to the new ItemBankBlock.
-            non_editable_fields.extend([
-                LegacyLibraryContentBlock.capa_type,
-                LegacyLibraryContentBlock.source_library_id,
-            ])
         return non_editable_fields
 
     def get_tools(self, to_read_library_content: bool = False) -> LegacyLibraryToolsService:
@@ -240,38 +202,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
             if not user_perms.can_read(self.source_library_key):
                 raise PermissionDenied(f"Cannot read library at {self.source_library_key}")
 
-    @XBlock.handler
-    def upgrade_and_sync(self, request=None, suffix=None):  # pylint: disable=unused-argument
-        """
-        HTTP handler allowing Studio users to update to latest version of source library and synchronize children.
-
-        This is a thin wrapper around `sync_from_library(upgrade_to_latest=True)`, plus permission checks.
-
-        Returns 400 if libraray tools or user permission services are not available.
-        Returns 403/404 if user lacks read access on source library or write access on this block.
-        """
-        if self.is_migrated_to_v2:
-            # If the block is already migrated to behave like ItemBankBlock
-            return Response(
-                _("This block is already migrated to use library v2. You can sync individual blocks now"),
-                status=400
-            )
-        self._validate_sync_permissions()
-        if not self.source_library_id:
-            return Response(_("Source content library has not been specified."), status=400)
-        try:
-            self.sync_from_library(upgrade_to_latest=True)
-        except LibraryToolsUnavailable:
-            return Response(_("Content libraries are not available in the current runtime."), status=400)
-        except ObjectDoesNotExist:
-            return Response(
-                _("Source content library does not exist: {source_library_id}").format(
-                    source_library_id=self.source_library_id
-                ),
-                status=400,
-            )
-        return Response()
-
     def sync_from_library(self, upgrade_to_latest: bool = False) -> None:
         """
         Synchronize children with source library.
@@ -285,17 +215,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
             dest_block=self,
             library_version=(None if upgrade_to_latest else self.source_library_version),
         )
-
-    @XBlock.handler
-    def children_are_syncing(self, request, suffix=''):  # pylint: disable=unused-argument
-        """
-        Returns whether this block is currently having its children updated from the source library.
-        """
-        try:
-            is_updating = self.get_tools().are_children_syncing(self)
-        except LibraryToolsUnavailable:
-            is_updating = False
-        return Response(json.dumps(is_updating))
 
     def studio_post_duplicate(self, store, source_block):
         """
@@ -366,58 +285,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
             if was_published:
                 store.publish(self.location, user_id)
 
-    def _validate_library_version(self, validation, lib_tools, version, library_key):
-        """
-        Validates library version
-        """
-        latest_version = lib_tools.get_latest_library_version(library_key)
-        if self.is_ready_to_migrate_to_v2:
-            validation.set_summary(
-                StudioValidationMessage(
-                    StudioValidationMessage.WARNING,
-                    _(
-                        'This legacy library reference is no longer supported, and'
-                        ' needs to be updated to receive future changes'
-                    ),
-                    # TODO: change this to action_runtime_event='...' once the unit page supports that feature.
-                    # See https://openedx.atlassian.net/browse/TNL-993
-                    action_class='library-block-migrate-btn',
-                    # Translators: {refresh_icon} placeholder is substituted to "↻" (without double quotes)
-                    action_label=_('{refresh_icon} Update reference').format(refresh_icon='↻'),
-                )
-            )
-            return False
-        if latest_version is not None:
-            if version is None or version != latest_version:
-                validation.set_summary(
-                    StudioValidationMessage(
-                        StudioValidationMessage.WARNING,
-                        _('This component is out of date. The library has new content.'),
-                        # TODO: change this to action_runtime_event='...' once the unit page supports that feature.
-                        # See https://openedx.atlassian.net/browse/TNL-993
-                        action_class='library-update-btn',
-                        # Translators: {refresh_icon} placeholder is substituted to "↻" (without double quotes)
-                        action_label=_("{refresh_icon} Update now.").format(refresh_icon="↻")
-                    )
-                )
-                return False
-        else:
-            validation.set_summary(
-                StudioValidationMessage(
-                    StudioValidationMessage.ERROR,
-                    _('Library is invalid, corrupt, or has been deleted.'),
-                    action_class='edit-button',
-                    action_label=_("Edit Library List.")
-                )
-            )
-            return False
-        return True
-
-    def _set_validation_error_if_empty(self, validation, summary):
-        """  Helper method to only set validation summary if it's empty """
-        if validation.empty:
-            validation.set_summary(summary)
-
     @XBlock.handler
     def upgrade_to_v2_library(self, request=None, suffix=None):
         """
@@ -447,107 +314,42 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         validation = XBlock.validate(self)
         if not isinstance(validation, StudioValidation):
             validation = StudioValidation.copy(validation)
-        try:
-            lib_tools = self.get_tools(to_read_library_content=True)
-        except LibraryToolsUnavailable:
+        if not self.source_library_id:
             validation.set_summary(
                 StudioValidationMessage(
                     StudioValidationMessage.ERROR,
                     _(
-                        "This course does not support content libraries. "
-                        "Contact your system administrator for more information."
-                    )
+                        "The Randomized Content Block is no longer supported. "
+                        "Please delete this component and create a Problem Bank instead."
+                    ),
                 )
             )
-            return validation
-        if not self.source_library_id:
+        elif self.is_ready_to_migrate_to_v2:
             validation.set_summary(
                 StudioValidationMessage(
-                    StudioValidationMessage.NOT_CONFIGURED,
-                    _("A library has not yet been selected."),
-                    action_class='edit-button',
-                    action_label=_("Select a Library.")
+                    StudioValidationMessage.WARNING,
+                    _(
+                        'This legacy library reference is no longer supported, and'
+                        ' needs to be updated to receive future changes'
+                    ),
+                    # TODO: change this to action_runtime_event='...' once the unit page supports that feature.
+                    # See https://openedx.atlassian.net/browse/TNL-993
+                    action_class='library-block-migrate-btn',
+                    # Translators: {refresh_icon} placeholder is substituted to "↻" (without double quotes)
+                    action_label=_('{refresh_icon} Update reference').format(refresh_icon='↻'),
                 )
             )
-            return validation
-        self._validate_library_version(
-            validation,
-            lib_tools,
-            self.source_library_version,
-            self.source_library_key
-        )
-
-        # Note: we assume children have been synced
-        # since the last time fields like source_library_id or capa_types were changed.
-        matching_children_count = len(self.children)  # pylint: disable=no-member
-        if matching_children_count == 0:
-            self._set_validation_error_if_empty(
-                validation,
+        else:
+            validation.set_summary(
                 StudioValidationMessage(
                     StudioValidationMessage.WARNING,
-                    (gettext('There are no problems in the specified library of type {capa_type}.'))
-                    .format(capa_type=self.capa_type),
-                    action_class='edit-button',
-                    action_label=_("Select another problem type.")
+                    _(
+                        "This component uses a legacy library. "
+                        "Migrate the library to a Content Library to keep receiving updates."
+                    ),
                 )
             )
-
-        if matching_children_count < self.max_count:
-            self._set_validation_error_if_empty(
-                validation,
-                StudioValidationMessage(
-                    StudioValidationMessage.WARNING,
-                    (
-                        ngettext(
-                            'The specified library is configured to fetch {count} problem, ',
-                            'The specified library is configured to fetch {count} problems, ',
-                            self.max_count
-                        ) +
-                        ngettext(
-                            'but there is only {actual} matching problem.',
-                            'but there are only {actual} matching problems.',
-                            matching_children_count
-                        )
-                    ).format(count=self.max_count, actual=matching_children_count),
-                    action_class='edit-button',
-                    action_label=_("Edit the library configuration.")
-                )
-            )
-
         return validation
-
-    def source_library_values(self):
-        """
-        Return a list of possible values for self.source_library_id
-        """
-        lib_tools = self.get_tools()
-        user_perms = self.runtime.service(self, 'studio_user_permissions')
-        all_libraries = [
-            (key, nh3.clean(name)) for key, name in lib_tools.list_available_libraries()
-            if user_perms.can_read(key) or self.source_library_id == str(key)
-        ]
-        all_libraries.sort(key=lambda entry: entry[1])  # Sort by name
-        if self.source_library_id and self.source_library_key not in [entry[0] for entry in all_libraries]:
-            all_libraries.append((self.source_library_id, _("Invalid Library")))
-        all_libraries = [("", _("No Library Selected"))] + all_libraries
-        values = [{"display_name": name, "value": str(key)} for key, name in all_libraries]
-        return values
-
-    def post_editor_saved(self, user, old_metadata, old_content):  # pylint: disable=unused-argument
-        """
-        If source library or capa_type have been edited, upgrade library & sync automatically.
-        """
-        if self.is_migrated_to_v2:
-            # If the block is already migrated to v2 i.e. ItemBankBlock, Do nothing
-            return True
-        source_lib_changed = (self.source_library_id != old_metadata.get("source_library_id", ""))
-        capa_filter_changed = (self.capa_type != old_metadata.get("capa_type", ANY_CAPA_TYPE_VALUE))
-        if source_lib_changed or capa_filter_changed:
-            try:
-                self.sync_from_library(upgrade_to_latest=True)
-            except (ObjectDoesNotExist, LibraryToolsUnavailable):
-                # The validation area will display an error message, no need to do anything now.
-                pass
 
     def format_block_keys_for_analytics(self, block_keys: list[tuple[str, str]]) -> list[dict]:
         """

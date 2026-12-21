@@ -9,7 +9,6 @@ block type in mind.
 from unittest import mock
 
 import ddt
-from opaque_keys.edx.locator import LibraryLocator
 
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content_libraries.tests.base import ContentLibrariesRestApiTest
@@ -48,36 +47,6 @@ class ContentLibraryToolsTest(MixedSplitTestCase, ContentLibrariesRestApiTest):
         """
         _ = self.tools.list_available_libraries()
         assert mock_get_library_summaries.called
-
-    def test_get_latest_library_version(self):
-        """
-        Test get_v1_library_version for V1 libraries.
-
-        Covers getting results for either string library key or LibraryLocator.
-        """
-        lib_key = LibraryFactory.create(modulestore=self.store).location.library_key
-        # Re-load the library from the modulestore, explicitly including version information:
-        lib = self.store.get_library(lib_key, remove_version=False, remove_branch=False)
-        # check the result using the LibraryLocator
-        assert isinstance(lib_key, LibraryLocator)
-        result = self.tools.get_latest_library_version(lib_key)
-        assert result
-        assert result == str(lib.location.library_key.version_guid)
-        # the same check for string representation of the LibraryLocator
-        str_key = str(lib_key)
-        result = self.tools.get_latest_library_version(str_key)
-        assert result
-        assert result == str(lib.location.library_key.version_guid)
-
-    @ddt.data(
-        'library-v1:Fake+Key',
-        LibraryLocator.from_string('library-v1:Fake+Key'),
-    )
-    def test_get_latest_library_version_no_library(self, lib_key):
-        """
-        Test get_latest_library_version result when the library does not exist.
-        """
-        assert self.tools.get_latest_library_version(lib_key) is None
 
     def test_update_children(self):
         """

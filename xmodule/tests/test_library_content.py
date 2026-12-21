@@ -139,8 +139,49 @@ class LegacyLibraryContentGeneralTest(LegacyLibraryContentTest):
 
         # Check that all blocks from the library are now children of the block:
         assert self.lc_block.source_library_key == source_library_key  # Unchanged
-        assert self.lc_block.source_library_version == self.tools.get_latest_library_version(source_library_key)
+        library = self.store.get_library(source_library_key, remove_version=False, remove_branch=False)
+        assert self.lc_block.source_library_version == str(library.location.library_key.version_guid)
         assert len(self.lc_block.children) == len(self.lib_blocks)
+
+
+class TestLegacyLibraryContentValidation(LegacyLibraryContentTest):
+    """
+    Validation messages and editable settings of a legacy Randomized Content Block.
+    """
+
+    def test_no_source_library(self):
+        lc_block = self.make_block("library_content", self.vertical, max_count=1)
+        summary = lc_block.validate().summary
+        assert summary.type == StudioValidationMessage.ERROR
+        assert summary.text == (
+            "The Randomized Content Block is no longer supported. "
+            "Please delete this component and create a Problem Bank instead."
+        )
+
+    def test_source_library_not_migrated(self):
+        self._sync_lc_block_from_library()
+        summary = self.lc_block.validate().summary
+        assert summary.type == StudioValidationMessage.WARNING
+        assert summary.text == (
+            "This component uses a legacy library. "
+            "Migrate the library to a Content Library to keep receiving updates."
+        )
+        assert getattr(summary, "action_class", None) is None
+
+    @patch('cms.djangoapps.modulestore_migrator.api.is_forwarded', Mock(return_value=True))
+    def test_source_library_migrated(self):
+        self._sync_lc_block_from_library()
+        summary = self.lc_block.validate().summary
+        assert summary.type == StudioValidationMessage.WARNING
+        assert summary.action_class == 'library-block-migrate-btn'
+
+    def test_library_and_problem_type_are_read_only(self):
+        non_editable_metadata_fields = self.lc_block.non_editable_metadata_fields
+        assert LegacyLibraryContentBlock.source_library_id in non_editable_metadata_fields
+        assert LegacyLibraryContentBlock.capa_type in non_editable_metadata_fields
+        assert LegacyLibraryContentBlock.max_count not in non_editable_metadata_fields
+        assert LegacyLibraryContentBlock.allow_resetting_children not in non_editable_metadata_fields
+        assert LegacyLibraryContentBlock.display_name not in non_editable_metadata_fields
 
 
 class TestLibraryContentExportImport(LegacyLibraryContentTest):
@@ -266,123 +307,6 @@ class LegacyLibraryContentBlockTestMixin:
         assert len(self.lc_block.get_child_blocks()) == 1
         # Check that get_content_titles() doesn't return titles for hidden/unused children
         assert len(self.lc_block.get_content_titles()) == 1
-
-    def test_validation_of_course_libraries(self):
-        """
-        Test that the validation method of LibraryContent blocks can validate
-        the source_library setting.
-        """
-        # When source_library_id is blank, the validation summary should say this block needs to be configured:
-        self.lc_block.source_library_id = ""
-        self.lc_block.source_library_version = None
-        result = self.lc_block.validate()
-        assert not result
-        assert result.summary
-        assert StudioValidationMessage.NOT_CONFIGURED == result.summary.type
-
-        # When source_library_id references a non-existent library, we should get an error:
-        self.lc_block.source_library_id = "library-v1:BAD+WOLF"
-        self.lc_block.source_library_version = None
-        result = self.lc_block.validate()
-        assert not result
-        assert result.summary
-        assert StudioValidationMessage.ERROR == result.summary.type
-        assert 'invalid' in result.summary.text
-
-        # When source_library_id is set but the block hasn't been synced, the summary should say so:
-        self.lc_block.source_library_id = str(self.library.location.library_key)
-        self.lc_block.source_library_version = None
-        result = self.lc_block.validate()
-        assert not result
-        assert result.summary
-        assert StudioValidationMessage.WARNING == result.summary.type
-        assert 'out of date' in result.summary.text
-
-        # Now if we update the block, all validation should pass:
-        self._sync_lc_block_from_library()
-        assert self.lc_block.validate()
-
-        # But updating the library will cause it to fail again as out-of-date:
-        self._add_problems_to_library()
-        result = self.lc_block.validate()
-        assert not result
-        assert result.summary
-        assert StudioValidationMessage.WARNING == result.summary.type
-        assert 'out of date' in result.summary.text
-
-        # And a regular sync will not fix that:
-        self._sync_lc_block_from_library()
-        result = self.lc_block.validate()
-        assert not result
-        assert result.summary
-        assert StudioValidationMessage.WARNING == result.summary.type
-        assert 'out of date' in result.summary.text
-
-        # But a upgrade_to_latest sync will:
-        self._sync_lc_block_from_library(upgrade_to_latest=True)
-        assert self.lc_block.validate()
-
-    def _assert_has_only_N_matching_problems(self, result, n):
-        assert result.summary
-        assert StudioValidationMessage.WARNING == result.summary.type
-        assert f'only {n} matching problem' in result.summary.text
-
-    def test_validation_of_matching_blocks(self):
-        """
-        Test that the validation method of LibraryContent blocks can warn
-        the user about problems with other settings (max_count and capa_type).
-        """
-        # Ensure we're starting wtih clean validation
-        assert self.lc_block.validate()
-
-        # Set max_count to higher value than exists in library
-        self.lc_block.max_count = 50
-        result = self.lc_block.validate()
-        assert not result
-        self._assert_has_only_N_matching_problems(result, 4)
-        assert len(self.lc_block.selected_children()) == 4
-
-        # Add some capa problems so we can check problem type validation messages
-        self._add_problems_to_library()
-        self._sync_lc_block_from_library(upgrade_to_latest=True)
-        self.lc_block.max_count = 1
-        assert self.lc_block.validate()
-        assert len(self.lc_block.selected_children()) == 1
-
-        # Existing problem type should pass validation
-        self.lc_block.capa_type = 'multiplechoiceresponse'
-        self._sync_lc_block_from_library()
-        self.lc_block.max_count = 1
-        assert self.lc_block.validate()
-        assert len(self.lc_block.selected_children()) == 1
-
-        # ... unless requested more blocks than exists in library
-        self.lc_block.capa_type = 'multiplechoiceresponse'
-        self._sync_lc_block_from_library()
-        self.lc_block.max_count = 10
-        result = self.lc_block.validate()
-        assert not result
-        self._assert_has_only_N_matching_problems(result, 1)
-        assert len(self.lc_block.selected_children()) == 1
-
-        # Missing problem type should always fail validation
-        self.lc_block.capa_type = 'customresponse'
-        self._sync_lc_block_from_library()
-        self.lc_block.max_count = 1
-        result = self.lc_block.validate()
-        assert not result
-        # Validation fails due to at least one warning/message
-        assert result.summary
-        assert StudioValidationMessage.WARNING == result.summary.type
-        assert 'There are no problems in the specified library of type customresponse' in result.summary.text
-        assert len(self.lc_block.selected_children()) == 0
-
-        # -1 selects all blocks from the library.
-        self.lc_block.capa_type = ANY_CAPA_TYPE_VALUE
-        self._sync_lc_block_from_library()
-        self.lc_block.max_count = -1
-        assert self.lc_block.validate()
-        assert len(self.lc_block.selected_children()) == len(self.lc_block.children)
 
     def test_capa_type_filtering(self):
         """
