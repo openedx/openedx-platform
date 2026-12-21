@@ -50,11 +50,10 @@ number in the buffer is a little-endian uint32. A block's *position* is its row 
                   7     row flags
               After the blocks' rows comes one row per missing child (see "Blocks outside the
               course tree"). It has a key and a parent, and zeros in the other columns.
-    perm      the blocks' positions sorted by key, for binary search by key and by type
     kids      every block's children, as positions
     parents   for each row that more than one block lists as a child: how many, then those
               blocks' positions. A tree has none.
-    keys      b"<type>\\0<id>" for every row
+    keys      b"<type>\\0<id>" for every row; the first lookup builds a dict of them
     meta      the structure without its blocks, pickled
     payloads  one pickle per ``BlockData``, with None in place of its children
 
@@ -113,8 +112,8 @@ would be slower than in the pickle format. test_split_flat_structure.py has a te
 * Missing children: a block can list a child that isn't in the structure (the
   ``fix_not_found`` management command removes these). A missing child gets a row of its own
   after the blocks' rows, so that it can be in ``kids`` and have parents like any other child.
-  It is not a block: ``perm`` leaves it out, so the mapping doesn't contain it, iterate over it
-  or count it.
+  It is not a block: only parent lookups find its row, so the mapping doesn't contain it,
+  iterate over it or count it.
 
 Payloads
 ========
@@ -146,7 +145,6 @@ import struct
 import sys
 import threading
 import zlib
-from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import ItemsView, Mapping, MutableMapping, ValuesView
 from datetime import datetime, timedelta
@@ -163,14 +161,14 @@ try:
 except ImportError:  # pragma: no cover
     zstandard = None
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 # Values in this format are cached under a different key, so servers running code that only knows
 # the pickle format never read them.
 CACHE_KEY_PREFIX = f"flat{FORMAT_VERSION}:"
 
 _MAGIC = b"SFS1"
-# magic, flags, n, nmissing, table, perm, kids, nkids, parents, nparents, keys, meta, meta_len, payloads
-_HEADER = struct.Struct("<4s13I")
+# magic, flags, n, nmissing, table, kids, nkids, parents, nparents, keys, meta, meta_len, payloads
+_HEADER = struct.Struct("<4s12I")
 _ROW = struct.Struct("<8I")
 _NONE = 0xFFFFFFFF
 # The first byte of a value names its codec. A pickle-format value is a zlib stream, which starts with 0x78.
@@ -441,7 +439,6 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
             payloads.append(pickler.dumps(stripped))
 
     meta = pickler.dumps({name: (None if name == "blocks" else value) for name, value in structure.items()})
-    perm = sorted(range(n), key=key_bytes.__getitem__)
     kids_flat = [kid for kids in kid_lists for kid in kids]
     parent_slots = []
     parents_flat = []
@@ -457,8 +454,7 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
 
     rows = len(key_bytes)
     table_off = _HEADER.size
-    perm_off = table_off + _ROW.size * rows
-    kids_off = perm_off + 4 * n
+    kids_off = table_off + _ROW.size * rows
     parents_off = kids_off + 4 * len(kids_flat)
     keys_off = parents_off + 4 * len(parents_flat)
     meta_off = keys_off + len(keys_blob)
@@ -467,7 +463,7 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
     _HEADER.pack_into(
         buf, 0, _MAGIC,
         (_TYPES_IN_KEYS if types_in_keys else 0) | (_ALL_CHILDREN_IN_KIDS if all_children_in_kids else 0),
-        n, rows - n, table_off, perm_off, kids_off, len(kids_flat), parents_off, len(parents_flat),
+        n, rows - n, table_off, kids_off, len(kids_flat), parents_off, len(parents_flat),
         keys_off, meta_off, len(meta), payloads_off,
     )
     key_off, payload_off, kid_start = keys_off, payloads_off, 0
@@ -484,7 +480,6 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
             buf, table_off + _ROW.size * i, key_off, len(key_bytes[i]), 0, 0, 0, 0, parent_slots[i], row_flags[i],
         )
         key_off += len(key_bytes[i])
-    struct.pack_into(f"<{n}I", buf, perm_off, *perm)
     struct.pack_into(f"<{len(kids_flat)}I", buf, kids_off, *kids_flat)
     struct.pack_into(f"<{len(parents_flat)}I", buf, parents_off, *parents_flat)
     buf[keys_off:meta_off] = keys_blob
@@ -498,13 +493,14 @@ class _Reader:
     """Read-only access to one decompressed buffer."""
 
     __slots__ = (
-        "raw", "view", "table", "perm", "kids", "parents", "n", "rows", "types_in_keys", "all_children_in_kids", "meta",
+        "raw", "view", "table", "kids", "parents", "n", "rows", "types_in_keys", "all_children_in_kids", "meta",
+        "positions",
     )
 
     def __init__(self, raw):
         if len(raw) < _HEADER.size:
             raise ValueError("not a flat structure")
-        (magic, flags, n, nmissing, table_off, perm_off, kids_off, nkids, parents_off, nparents, _keys_off,
+        (magic, flags, n, nmissing, table_off, kids_off, nkids, parents_off, nparents, _keys_off,
          meta_off, meta_len, _payloads_off) = _HEADER.unpack_from(raw, 0)
         if magic != _MAGIC:
             raise ValueError("not a flat structure")
@@ -514,10 +510,10 @@ class _Reader:
         self.types_in_keys = bool(flags & _TYPES_IN_KEYS)
         self.all_children_in_kids = bool(flags & _ALL_CHILDREN_IN_KIDS)
         self.table = view[table_off:table_off + _ROW.size * rows].cast("I")
-        self.perm = view[perm_off:perm_off + 4 * n].cast("I")
         self.kids = view[kids_off:kids_off + 4 * nkids].cast("I")
         self.parents = view[parents_off:parents_off + 4 * nparents].cast("I")
         self.meta = view[meta_off:meta_off + meta_len]
+        self.positions = None  # see key_positions()
 
     def key_bytes(self, i):
         offset = self.table[8 * i]
@@ -539,26 +535,28 @@ class _Reader:
             wanted = _key_bytes(key)
         except UnicodeEncodeError:
             return -1
-        perm = self.perm
-        i = bisect_left(range(self.n), wanted, key=lambda j: self.key_bytes(perm[j]))
-        if i < self.n and self.key_bytes(perm[i]) == wanted:
-            return perm[i]
-        if or_missing:
-            # Not sorted: a structure has few missing children, if any, and this is only reached
-            # for a key that isn't a block's.
-            for row in range(self.n, self.rows):
-                if self.key_bytes(row) == wanted:
-                    return row
-        return -1
+        i = self.key_positions().get(wanted, -1)
+        if i >= self.n and not or_missing:  # a missing child's row
+            return -1
+        return i
+
+    def key_positions(self):
+        """
+        {key bytes: row} for every row, missing children's too, in row order. Built on first use. It
+        holds only bytes and ints, so the garbage collector doesn't track it.
+        """
+        if self.positions is None:
+            offsets = self.table[0:8 * self.rows:8].tolist()
+            lengths = self.table[1:8 * self.rows:8].tolist()
+            raw = self.raw
+            rows = enumerate(zip(offsets, lengths, strict=True))
+            self.positions = {raw[offset:offset + length]: row for row, (offset, length) in rows}
+        return self.positions
 
     def positions_of_type(self, block_type):
         """Positions of every block of one type, in their original order."""
-        low_key, high_key = f"{block_type}\0".encode(), f"{block_type}\1".encode()
-        sorted_keys = range(self.n)
-        perm = self.perm
-        low = bisect_left(sorted_keys, low_key, key=lambda j: self.key_bytes(perm[j]))
-        high = bisect_left(sorted_keys, high_key, lo=low, key=lambda j: self.key_bytes(perm[j]))
-        return sorted(perm[low:high])
+        prefix = f"{block_type}\0".encode()
+        return [row for key, row in self.key_positions().items() if row < self.n and key.startswith(prefix)]
 
     def parents_of(self, i):
         """Positions of the blocks that list row i as a child, in their original order."""
