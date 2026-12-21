@@ -106,6 +106,11 @@ class TestCourseSerializer(CourseApiFactoryMixin, ModuleStoreTestCase):
             result = self._get_result(course)
         self.assertDictEqual(result, self.expected_data)  # noqa: PT009
 
+    def test_no_grade_cutoffs(self):
+        course = self.create_course(course='custom', grading_policy={'GRADER': [], 'GRADE_CUTOFFS': {}})
+        result = self._get_result(course)
+        assert result['lowest_passing_grade'] is None
+
     def test_hidden(self):
         course = self.create_course(
             course='custom',

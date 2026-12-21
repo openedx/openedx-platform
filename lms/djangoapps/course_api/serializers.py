@@ -117,7 +117,8 @@ class CourseSerializer(serializers.Serializer):  # pylint: disable=abstract-meth
     mobile_available = serializers.BooleanField()
     hidden = serializers.SerializerMethodField()
     invitation_only = serializers.BooleanField()
-    lowest_passing_grade = serializers.DecimalField(max_digits=5, decimal_places=2)
+    # Field config should match lowest_passing_grade on the CourseOverview model.
+    lowest_passing_grade = serializers.DecimalField(max_digits=5, decimal_places=2, allow_null=true)
 
     # 'course_id' is a deprecated field, please use 'id' instead.
     course_id = serializers.CharField(source='id', read_only=True)
