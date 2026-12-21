@@ -132,19 +132,6 @@ def _filter_entrance_exam_grader(graders):
     return graders
 
 
-def _is_library_component_limit_reached(usage_key):
-    """
-    Verify if the library has reached the maximum number of components allowed in it
-    """
-    store = modulestore()
-    parent = store.get_item(usage_key)
-    if not parent.has_children:
-        # Limit cannot be applied on such items
-        return False
-    total_children = len(parent.children)
-    return total_children + 1 > settings.MAX_BLOCKS_PER_CONTENT_LIBRARY
-
-
 def _get_block_parent_children(xblock):
     '''
     Extract parent ID information from the given xblock and report it in the response
@@ -388,19 +375,6 @@ def _duplicate_xblock(request):
     # Write access on the destination, and view access on the source.
     _check_xblock_permission(request, parent_usage_key)
     _check_duplicate_source_view_access(request.user, duplicate_source_usage_key)
-
-    # Libraries have a maximum component limit enforced on them
-    if isinstance(
-        parent_usage_key, LibraryUsageLocator
-    ) and _is_library_component_limit_reached(parent_usage_key):
-        return JsonResponse(
-            {
-                "error": _(
-                    "Libraries cannot have more than {limit} components"
-                ).format(limit=settings.MAX_BLOCKS_PER_CONTENT_LIBRARY)
-            },
-            status=400,
-        )
 
     dest_usage_key = duplicate_block(
         parent_usage_key,
@@ -887,24 +861,6 @@ def _create_block_core(request):
         })
 
     category = request.json["category"]
-    if isinstance(usage_key, LibraryUsageLocator):
-        # Only these categories are supported at this time.
-        if category not in ["html", "problem", "video"]:
-            return HttpResponseBadRequest(
-                "Category '%s' not supported for Libraries" % category,  # noqa: UP031
-                content_type="text/plain",
-            )
-
-        if _is_library_component_limit_reached(usage_key):
-            return JsonResponse(
-                {
-                    "error": _(
-                        "Libraries cannot have more than {limit} components"
-                    ).format(limit=settings.MAX_BLOCKS_PER_CONTENT_LIBRARY)
-                },
-                status=400,
-            )
-
     store = modulestore()
     with store.bulk_operations(usage_key.course_key):
         created_block = create_xblock(
