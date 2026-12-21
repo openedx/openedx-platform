@@ -358,6 +358,13 @@ class TestFlatStructureFormat(TestCase):
             assert_same_block(loaded["blocks"][key], block)
         assert loaded["blocks"][list(self.blocks)[4]].edit_info.edited_on.tzinfo is datetime.UTC
 
+    def test_a_lone_surrogate_in_a_key_round_trips(self):
+        key = BlockKey("html", "lone\ud800surrogate")
+        self.blocks[key] = BlockData(block_type="html")
+        blocks = round_trip(self.structure)["blocks"]
+        assert key in blocks
+        assert_same_block(blocks[key], self.blocks[key])
+
     def test_empty_structure(self):
         structure = {"_id": ObjectId(), "root": BlockKey("course", "course"), "blocks": {}}
         loaded = round_trip(structure)

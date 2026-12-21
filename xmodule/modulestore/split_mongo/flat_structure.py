@@ -41,19 +41,19 @@ number in the buffer is a little-endian uint32. A block's *position* is its row 
 
     header    magic, flags, number of blocks, number of missing children, then where each
               section below starts (and for some, how long it is)
-    table     one row of 8 numbers per block, in the order of the ``blocks`` dict:
-                  0, 1  offset and length of its key in ``keys``
-                  2, 3  offset and length of its payload
-                  4, 5  offset in ``kids`` of its first child, and its number of children
-                  6     parent: the position of the block that lists it as a child, or
+    table     one row of 6 numbers per block, in the order of the ``blocks`` dict:
+                  0, 1  offset and length of its payload
+                  2, 3  offset in ``kids`` of its first child, and its number of children
+                  4     parent: the position of the block that lists it as a child, or
                         0xFFFFFFFF for none, or an offset in ``parents`` (see row flags)
-                  7     row flags
+                  5     row flags
               After the blocks' rows comes one row per missing child (see "Blocks outside the
-              course tree"). It has a key and a parent, and zeros in the other columns.
+              course tree"). It has a parent and row flags, and zeros in the other columns.
     kids      every block's children, as positions
     parents   for each row that more than one block lists as a child: how many, then those
               blocks' positions. A tree has none.
-    keys      b"<type>\\0<id>" for every row; the first lookup builds a dict of them
+    keys      one pickled list of "<type>\\0<id>" strings, one per row, in row order (a missing
+              child's key too). The first lookup unpickles it and builds a {key: row} dict.
     meta      the structure without its blocks, pickled
     payloads  one pickle per ``BlockData``, with None in place of its children
 
@@ -61,7 +61,7 @@ number in the buffer is a little-endian uint32. A block's *position* is its row 
 
 * ``children`` is split's data: the list of ``BlockKey`` in a block's ``fields["children"]``.
 * ``kids`` is this format's encoding of it: the same children as positions, every block's list
-  end to end in one section. Columns 4 and 5 of a block's row say which slice is its own.
+  end to end in one section. Columns 2 and 3 of a block's row say which slice is its own.
 
 ``dumps()`` turns each block's ``children`` into ``kids`` and leaves None under ``"children"`` in the
 payload, so that the field keeps its place in ``fields``. Building a block turns its slice of
@@ -161,7 +161,7 @@ try:
 except ImportError:  # pragma: no cover
     zstandard = None
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # Values in this format are cached under a different key, so servers running code that only knows
 # the pickle format never read them.
 CACHE_KEY_PREFIX = f"flat{FORMAT_VERSION}:"
@@ -169,7 +169,7 @@ CACHE_KEY_PREFIX = f"flat{FORMAT_VERSION}:"
 _MAGIC = b"SFS1"
 # magic, flags, n, nmissing, table, kids, nkids, parents, nparents, keys, meta, meta_len, payloads
 _HEADER = struct.Struct("<4s12I")
-_ROW = struct.Struct("<8I")
+_ROW = struct.Struct("<6I")
 _NONE = 0xFFFFFFFF
 # The first byte of a value names its codec. A pickle-format value is a zlib stream, which starts with 0x78.
 _TAG_NONE, _TAG_ZLIB, _TAG_ZSTD = 0xF0, 0xF1, 0xF2
@@ -340,20 +340,17 @@ def is_flat_value(data):
 
 
 # ------------------------------------------------------------------ encode
-def _key_bytes(key):
-    return f"{key[0]}\0{key[1]}".encode()
+def _key_string(key):
+    return f"{key[0]}\0{key[1]}"
 
 
 def _encoded_key(key):
-    """A key's bytes in ``keys``, or None if it isn't a BlockKey of two strings that the format can hold."""
+    """A key's string in ``keys``, or None if it isn't a BlockKey of two strings that the format can hold."""
     # Exact types, not isinstance(): only these classes round-trip through the format.
     # pylint: disable-next=unidiomatic-typecheck
     if type(key) is not BlockKey or type(key.type) is not str or type(key.id) is not str or "\0" in key.type:
         return None
-    try:
-        return _key_bytes(key)
-    except UnicodeEncodeError:  # a lone surrogate
-        return None
+    return _key_string(key)
 
 
 def dumps(structure, codec=None):  # pylint: disable=too-many-statements
@@ -371,12 +368,12 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
     blocks = structure["blocks"]
     keys = list(blocks)
     position = {}
-    key_bytes = []
+    key_strings = []
     for i, key in enumerate(keys):
         encoded = _encoded_key(key)
         if encoded is None:
             raise FlatStructureUnsupported(f"unsupported block key {key!r}")
-        key_bytes.append(encoded)
+        key_strings.append(encoded)
         position[key] = i
     n = len(keys)
 
@@ -399,8 +396,8 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
             encoded = _encoded_key(child)
             if encoded is None:
                 return None
-            row = position[child] = len(key_bytes)
-            key_bytes.append(encoded)
+            row = position[child] = len(key_strings)
+            key_strings.append(encoded)
             parent_lists.append([])
             row_flags.append(0)
         return row
@@ -450,14 +447,14 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
             parents_flat.extend(parents)
         else:
             parent_slots.append(parents[0] if parents else _NONE)
-    keys_blob = b"".join(key_bytes)
+    keys_pickle = pickle.dumps(key_strings, 5)
 
-    rows = len(key_bytes)
+    rows = len(key_strings)
     table_off = _HEADER.size
     kids_off = table_off + _ROW.size * rows
     parents_off = kids_off + 4 * len(kids_flat)
     keys_off = parents_off + 4 * len(parents_flat)
-    meta_off = keys_off + len(keys_blob)
+    meta_off = keys_off + len(keys_pickle)
     payloads_off = meta_off + len(meta)
     buf = bytearray(payloads_off)
     _HEADER.pack_into(
@@ -466,23 +463,19 @@ def dumps(structure, codec=None):  # pylint: disable=too-many-statements
         n, rows - n, table_off, kids_off, len(kids_flat), parents_off, len(parents_flat),
         keys_off, meta_off, len(meta), payloads_off,
     )
-    key_off, payload_off, kid_start = keys_off, payloads_off, 0
+    payload_off, kid_start = payloads_off, 0
     for i in range(n):
         _ROW.pack_into(
-            buf, table_off + _ROW.size * i, key_off, len(key_bytes[i]), payload_off, len(payloads[i]),
+            buf, table_off + _ROW.size * i, payload_off, len(payloads[i]),
             kid_start, len(kid_lists[i]), parent_slots[i], row_flags[i],
         )
-        key_off += len(key_bytes[i])
         payload_off += len(payloads[i])
         kid_start += len(kid_lists[i])
     for i in range(n, rows):  # a missing child has a key and parents, and nothing else
-        _ROW.pack_into(
-            buf, table_off + _ROW.size * i, key_off, len(key_bytes[i]), 0, 0, 0, 0, parent_slots[i], row_flags[i],
-        )
-        key_off += len(key_bytes[i])
+        _ROW.pack_into(buf, table_off + _ROW.size * i, 0, 0, 0, 0, parent_slots[i], row_flags[i])
     struct.pack_into(f"<{len(kids_flat)}I", buf, kids_off, *kids_flat)
     struct.pack_into(f"<{len(parents_flat)}I", buf, parents_off, *parents_flat)
-    buf[keys_off:meta_off] = keys_blob
+    buf[keys_off:meta_off] = keys_pickle
     buf[meta_off:payloads_off] = meta
     buf += b"".join(payloads)
     return _compress(bytes(buf), codec or DEFAULT_CODEC)
@@ -494,13 +487,13 @@ class _Reader:
 
     __slots__ = (
         "raw", "view", "table", "kids", "parents", "n", "rows", "types_in_keys", "all_children_in_kids", "meta",
-        "positions",
+        "keys_pickle", "key_list", "positions",
     )
 
     def __init__(self, raw):
         if len(raw) < _HEADER.size:
             raise ValueError("not a flat structure")
-        (magic, flags, n, nmissing, table_off, kids_off, nkids, parents_off, nparents, _keys_off,
+        (magic, flags, n, nmissing, table_off, kids_off, nkids, parents_off, nparents, keys_off,
          meta_off, meta_len, _payloads_off) = _HEADER.unpack_from(raw, 0)
         if magic != _MAGIC:
             raise ValueError("not a flat structure")
@@ -512,15 +505,18 @@ class _Reader:
         self.table = view[table_off:table_off + _ROW.size * rows].cast("I")
         self.kids = view[kids_off:kids_off + 4 * nkids].cast("I")
         self.parents = view[parents_off:parents_off + 4 * nparents].cast("I")
+        self.keys_pickle = view[keys_off:meta_off]
         self.meta = view[meta_off:meta_off + meta_len]
-        self.positions = None  # see key_positions()
+        self.key_list = self.positions = None  # see keys() and key_positions()
 
-    def key_bytes(self, i):
-        offset = self.table[8 * i]
-        return self.raw[offset:offset + self.table[8 * i + 1]]
+    def keys(self):
+        """Every row's key string, in row order. Unpickled on first use; the list is the one object the GC tracks."""
+        if self.key_list is None:
+            self.key_list = pickle.loads(self.keys_pickle)
+        return self.key_list
 
     def pair(self, i):
-        block_type, _, block_id = self.key_bytes(i).decode().partition("\0")
+        block_type, _, block_id = self.keys()[i].partition("\0")
         return block_type, block_id
 
     def find(self, key, or_missing=False):
@@ -531,55 +527,48 @@ class _Reader:
         # pylint: disable-next=unidiomatic-typecheck
         if not isinstance(key, tuple) or len(key) != 2 or type(key[0]) is not str or type(key[1]) is not str:
             return -1
-        try:
-            wanted = _key_bytes(key)
-        except UnicodeEncodeError:
-            return -1
-        i = self.key_positions().get(wanted, -1)
+        i = self.key_positions().get(_key_string(key), -1)
         if i >= self.n and not or_missing:  # a missing child's row
             return -1
         return i
 
     def key_positions(self):
         """
-        {key bytes: row} for every row, missing children's too, in row order. Built on first use. It
-        holds only bytes and ints, so the garbage collector doesn't track it.
+        {key string: row} for every row, missing children's too, in row order. Built on first use. It
+        holds only strings and ints, so the garbage collector doesn't track it.
         """
         if self.positions is None:
-            offsets = self.table[0:8 * self.rows:8].tolist()
-            lengths = self.table[1:8 * self.rows:8].tolist()
-            raw = self.raw
-            rows = enumerate(zip(offsets, lengths, strict=True))
-            self.positions = {raw[offset:offset + length]: row for row, (offset, length) in rows}
+            self.positions = dict(zip(self.keys(), range(self.rows), strict=True))
         return self.positions
 
     def positions_of_type(self, block_type):
         """Positions of every block of one type, in their original order."""
-        prefix = f"{block_type}\0".encode()
-        return [row for key, row in self.key_positions().items() if row < self.n and key.startswith(prefix)]
+        prefix = f"{block_type}\0"
+        keys = self.keys()
+        return [row for row in range(self.n) if keys[row].startswith(prefix)]
 
     def parents_of(self, i):
         """Positions of the blocks that list row i as a child, in their original order."""
-        parent = self.table[8 * i + 6]
-        if self.table[8 * i + 7] & _PARENTS_IN_LIST:
+        parent = self.table[6 * i + 4]
+        if self.table[6 * i + 5] & _PARENTS_IN_LIST:
             return self.parents[parent + 1:parent + 1 + self.parents[parent]]
         return () if parent == _NONE else (parent,)
 
     def positions_without_parents(self):
         """Positions of the blocks that no block lists as a child, in their original order."""
         # every block's parent column; a row with _PARENTS_IN_LIST holds an offset there, never _NONE
-        parent_column = self.table[6:8 * self.n:8].tolist()
+        parent_column = self.table[4:6 * self.n:6].tolist()
         return [i for i, parent in enumerate(parent_column) if parent == _NONE]
 
     def build(self, i, key_at):
         """A new BlockData for the block at position i."""
-        row = 8 * i
+        row = 6 * i
         table = self.table
-        offset = table[row + 2]
-        block = pickle.loads(self.view[offset:offset + table[row + 3]])
-        if table[row + 7] & _CHILDREN_IN_KIDS:
-            start = table[row + 4]
-            block.fields["children"] = [key_at(kid) for kid in self.kids[start:start + table[row + 5]]]
+        offset = table[row]
+        block = pickle.loads(self.view[offset:offset + table[row + 1]])
+        if table[row + 5] & _CHILDREN_IN_KIDS:
+            start = table[row + 2]
+            block.fields["children"] = [key_at(kid) for kid in self.kids[start:start + table[row + 3]]]
         return block
 
 
