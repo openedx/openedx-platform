@@ -9,6 +9,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from common.djangoapps.student.tests.factories import (
+    AdminFactory,
     CourseEnrollmentFactory,
     InstructorFactory,
     UserFactory,
@@ -45,14 +46,29 @@ class ToggleCertificateGenerationViewTest(SharedModuleStoreTestCase):
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_course_not_found(self):
-        """Test 404 when course doesn't exist."""
-        self.client.force_authenticate(user=self.instructor)
+        """
+        Test 404 when course doesn't exist.
+
+        The permission check does not load the course, so only a user that passes it
+        (global staff) reaches the view and gets the 404.
+        """
+        self.client.force_authenticate(user=AdminFactory.create())
         url = reverse(
             'instructor_api_v2:toggle_certificate_generation',
             kwargs={'course_id': 'course-v1:edX+Invalid+2024'}
         )
         response = self.client.post(url, {'enabled': True}, format='json')
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_course_not_found_without_access(self):
+        """A user without access to a non-existent course gets 403, as for any other course."""
+        self.client.force_authenticate(user=self.instructor)
+        url = reverse(
+            'instructor_api_v2:toggle_certificate_generation',
+            kwargs={'course_id': 'course-v1:edX+Invalid+2024'}
+        )
+        response = self.client.post(url, {'enabled': True}, format='json')
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_missing_enabled_field(self):
         """Test validation error when enabled field is missing."""
@@ -106,8 +122,13 @@ class CertificateExceptionsViewTest(SharedModuleStoreTestCase):
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_post_course_not_found(self):
-        """Test 404 when course doesn't exist."""
-        self.client.force_authenticate(user=self.instructor)
+        """
+        Test 404 when course doesn't exist.
+
+        The permission check does not load the course, so only a user that passes it
+        (global staff) reaches the view and gets the 404.
+        """
+        self.client.force_authenticate(user=AdminFactory.create())
         url = reverse(
             'instructor_api_v2:certificate_exceptions',
             kwargs={'course_id': 'course-v1:edX+Invalid+2024'}
@@ -118,6 +139,20 @@ class CertificateExceptionsViewTest(SharedModuleStoreTestCase):
             format='json'
         )
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_post_course_not_found_without_access(self):
+        """A user without access to a non-existent course gets 403, as for any other course."""
+        self.client.force_authenticate(user=self.instructor)
+        url = reverse(
+            'instructor_api_v2:certificate_exceptions',
+            kwargs={'course_id': 'course-v1:edX+Invalid+2024'}
+        )
+        response = self.client.post(
+            url,
+            {'learners': [self.enrolled_student.username], 'notes': 'Test'},
+            format='json'
+        )
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_post_no_learners(self):
         """Test error when no learners provided."""
@@ -525,8 +560,13 @@ class CertificateInvalidationsViewTest(SharedModuleStoreTestCase):
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_post_course_not_found(self):
-        """Test 404 when course doesn't exist."""
-        self.client.force_authenticate(user=self.instructor)
+        """
+        Test 404 when course doesn't exist.
+
+        The permission check does not load the course, so only a user that passes it
+        (global staff) reaches the view and gets the 404.
+        """
+        self.client.force_authenticate(user=AdminFactory.create())
         url = reverse(
             'instructor_api_v2:certificate_invalidations',
             kwargs={'course_id': 'course-v1:edX+Invalid+2024'}
@@ -537,6 +577,20 @@ class CertificateInvalidationsViewTest(SharedModuleStoreTestCase):
             format='json'
         )
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_post_course_not_found_without_access(self):
+        """A user without access to a non-existent course gets 403, as for any other course."""
+        self.client.force_authenticate(user=self.instructor)
+        url = reverse(
+            'instructor_api_v2:certificate_invalidations',
+            kwargs={'course_id': 'course-v1:edX+Invalid+2024'}
+        )
+        response = self.client.post(
+            url,
+            {'learners': [self.enrolled_student.username], 'notes': 'Test'},
+            format='json'
+        )
+        assert response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_post_no_certificate(self):
         """Test error when certificate doesn't exist."""
