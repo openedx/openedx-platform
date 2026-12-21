@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.core.exceptions import ObjectDoesNotExist
-from opaque_keys.edx.locator import LibraryLocator
 from user_tasks.models import UserTaskStatus
 
 from openedx.core.djangoapps.content_libraries import tasks as library_tasks
@@ -26,32 +25,6 @@ class LegacyLibraryToolsService:
     def __init__(self, modulestore, user_id):
         self.store = modulestore
         self.user_id = user_id
-
-    def get_latest_library_version(self, library_id: str | LibraryLocator) -> str | None:
-        """
-        Get the version of the given library as string.
-
-        The return value (library version) could be:
-            str(<ObjectID>) - for V1 library;
-            None            - if the library does not exist.
-        """
-        library_key: LibraryLocator
-        if isinstance(library_id, str):
-            library_key = LibraryLocator.from_string(library_id)
-        else:
-            library_key = library_id
-        library_key = library_key.for_branch(ModuleStoreEnum.BranchName.library).for_version(None)
-        try:
-            library = self.store.get_library(
-                library_key, remove_version=False, remove_branch=False, head_validation=False
-            )
-        except ItemNotFoundError:
-            return None
-        if not library:
-            return None
-        # We need to know the library's version so ensure it's set in library.location.library_key.version_guid
-        assert library.location.library_key.version_guid is not None
-        return str(library.location.library_key.version_guid)
 
     def can_use_library_content(self, block):
         """

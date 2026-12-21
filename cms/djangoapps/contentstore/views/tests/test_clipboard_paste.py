@@ -18,7 +18,6 @@ from openedx_tagging.models import ObjectTag, Tag
 from organizations.models import Organization
 from rest_framework.test import APIClient
 
-from cms.djangoapps.contentstore.utils import reverse_usage_url
 from openedx.core.djangoapps.content_libraries import api as library_api
 from openedx.core.djangoapps.content_tagging import api as tagging_api
 from xmodule.modulestore.django import contentstore, modulestore
@@ -750,9 +749,6 @@ class ClipboardPasteFromV1LibraryTestCase(ModuleStoreTestCase):
         children from the library.
         """
         usage_key = getattr(self, attr_name).location
-        # It's easiest to do this via the REST API:
-        handler_url = reverse_usage_url('preview_handler', usage_key, kwargs={'handler': 'upgrade_and_sync'})
-        response = self.client.post(handler_url)
-        assert response.status_code == 200
+        getattr(self, attr_name).sync_from_library(upgrade_to_latest=True)
         # Now reload the block and make sure the child is in place
-        setattr(self, attr_name, self.store.get_item(usage_key))  # we must reload after upgrade_and_sync
+        setattr(self, attr_name, self.store.get_item(usage_key))  # we must reload after syncing
