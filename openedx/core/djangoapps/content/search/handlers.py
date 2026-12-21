@@ -48,12 +48,8 @@ from xmodule.modulestore.django import SignalHandler
 
 from .api import (
     SYNC_INDEX_WAIT_TIMEOUT,
-    is_meilisearch_enabled,
-    only_if_meilisearch_enabled,
-    reconcile_indexes,
-    upsert_content_object_tags_index_doc,
-    upsert_item_collections_index_docs,
-    upsert_item_containers_index_docs,
+    only_if_studio_search_enabled,
+    upsert_content_object_index_doc,
 )
 from .tasks import (
     delete_course_index_docs,
@@ -71,37 +67,6 @@ from .tasks import (
 log = logging.getLogger(__name__)
 
 
-def handle_post_migrate(sender, **kwargs):
-    """
-    Reconcile Meilisearch index state after Django migrations run.
-
-    Filters on sender.label to only execute for the search app's post_migrate signal.
-    Tolerant of Meilisearch unavailability — logs a warning and continues.
-    """
-    from .apps import ContentSearchConfig  # pylint: disable=import-outside-toplevel
-
-    if sender.label != ContentSearchConfig.label:
-        return
-
-    if not is_meilisearch_enabled():
-        return
-
-    try:
-        reconcile_indexes(status_cb=log.info, warn_cb=log.warning)
-    except ConnectionError as exc:
-        log.warning(
-            "Meilisearch reconciliation skipped during post_migrate: %s. "
-            "Will retry on next migrate run.",
-            exc,
-        )
-    except Exception as exc:  # pylint: disable=broad-except
-        log.warning(
-            "Meilisearch reconciliation failed during post_migrate: %s. "
-            "Will retry on next migrate run.",
-            exc,
-        )
-
-
 # Using post_delete here because there is no COURSE_DELETED event defined.
 @receiver(post_delete, sender=CourseOverview)
 def delete_course_search_access(sender, instance, **kwargs):  # pylint: disable=unused-argument
@@ -116,7 +81,7 @@ def delete_library_search_access(content_library: ContentLibraryData, **kwargs):
 
 
 @receiver(XBLOCK_CREATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def xblock_created_handler(**kwargs) -> None:
     """
     Create the index for the XBlock
@@ -133,7 +98,7 @@ def xblock_created_handler(**kwargs) -> None:
 
 
 @receiver(XBLOCK_UPDATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def xblock_updated_handler(**kwargs) -> None:
     """
     Update the index for the XBlock and its children
@@ -150,7 +115,7 @@ def xblock_updated_handler(**kwargs) -> None:
 
 
 @receiver(XBLOCK_DELETED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def xblock_deleted_handler(**kwargs) -> None:
     """
     Delete the index for the XBlock
@@ -165,7 +130,7 @@ def xblock_deleted_handler(**kwargs) -> None:
 
 @receiver(LIBRARY_BLOCK_CREATED)
 @receiver(LIBRARY_BLOCK_UPDATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_block_updated_handler(**kwargs) -> None:
     """
     Create or update the index for the content library block
@@ -177,7 +142,7 @@ def library_block_updated_handler(**kwargs) -> None:
 
     # Update the content library index synchronously so that the search index is usually fresh before
     # the frontend invalidates/refetches results. The wait is *bounded*: when the search backend is
-    # slow we return without it rather than holding the response open, and Meilisearch still applies
+    # slow we return without it rather than holding the response open, and the search engine still applies
     # the update in the background. See SYNC_INDEX_WAIT_TIMEOUT.
     upsert_library_block_index_doc.apply(
         args=[str(library_block_data.usage_key)],
@@ -186,7 +151,7 @@ def library_block_updated_handler(**kwargs) -> None:
 
 
 @receiver(LIBRARY_BLOCK_PUBLISHED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_block_published_handler(**kwargs) -> None:
     """
     Update the index for the content library block when its published version
@@ -208,7 +173,7 @@ def library_block_published_handler(**kwargs) -> None:
 
     # Update the content library index synchronously so that the search index is usually fresh before
     # the frontend invalidates/refetches results. The wait is *bounded*: when the search backend is
-    # slow we return without it rather than holding the response open, and Meilisearch still applies
+    # slow we return without it rather than holding the response open, and the search engine still applies
     # the update in the background. See SYNC_INDEX_WAIT_TIMEOUT.
     upsert_library_block_index_doc.apply(
         args=[str(library_block_data.usage_key)],
@@ -217,7 +182,7 @@ def library_block_published_handler(**kwargs) -> None:
 
 
 @receiver(LIBRARY_BLOCK_DELETED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_block_deleted(**kwargs) -> None:
     """
     Delete the index for the content library block
@@ -236,7 +201,7 @@ def library_block_deleted(**kwargs) -> None:
 
 
 @receiver(CONTENT_LIBRARY_CREATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def content_library_created_handler(**kwargs) -> None:
     """
     Create the index and SearchAccess for the content library
@@ -258,7 +223,7 @@ def content_library_created_handler(**kwargs) -> None:
 
 
 @receiver(CONTENT_LIBRARY_UPDATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def content_library_updated_handler(**kwargs) -> None:
     """
     Update the index for the content library
@@ -283,7 +248,7 @@ def content_library_updated_handler(**kwargs) -> None:
 @receiver(LIBRARY_COLLECTION_CREATED)
 @receiver(LIBRARY_COLLECTION_DELETED)
 @receiver(LIBRARY_COLLECTION_UPDATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_collection_updated_handler(**kwargs) -> None:
     """
     Create or update the index for the content library collection
@@ -308,7 +273,7 @@ def library_collection_updated_handler(**kwargs) -> None:
 
 
 @receiver(CONTENT_OBJECT_ASSOCIATIONS_CHANGED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def content_object_associations_changed_handler(**kwargs) -> None:
     """
     Update the collections/tags data in the index for the Content Object
@@ -334,23 +299,16 @@ def content_object_associations_changed_handler(**kwargs) -> None:
                 log.error("Received invalid content object id")
                 return
 
-    # This event's changes may contain both "tags" and "collections", but this will happen rarely, if ever.
-    # So we allow a potential double "upsert" here.
-    if not content_object.changes or "tags" in content_object.changes:
-        upsert_content_object_tags_index_doc(opaque_key, wait_timeout=SYNC_INDEX_WAIT_TIMEOUT)
-    if not content_object.changes or "collections" in content_object.changes:
-        upsert_item_collections_index_docs(opaque_key, wait_timeout=SYNC_INDEX_WAIT_TIMEOUT)
-    if not content_object.changes or "units" in content_object.changes:
-        upsert_item_containers_index_docs(opaque_key, "units", wait_timeout=SYNC_INDEX_WAIT_TIMEOUT)
-    if not content_object.changes or "sections" in content_object.changes:
-        upsert_item_containers_index_docs(opaque_key, "sections", wait_timeout=SYNC_INDEX_WAIT_TIMEOUT)
-    if not content_object.changes or "subsections" in content_object.changes:
-        upsert_item_containers_index_docs(opaque_key, "subsections", wait_timeout=SYNC_INDEX_WAIT_TIMEOUT)
+    # openedx-search replaces whole documents, so one rewrite covers any mix of tags, collections and containers.
+    if not content_object.changes or set(content_object.changes) & {
+        "tags", "collections", "units", "sections", "subsections",
+    }:
+        upsert_content_object_index_doc(opaque_key, wait_timeout=SYNC_INDEX_WAIT_TIMEOUT)
 
 
 @receiver(LIBRARY_CONTAINER_CREATED)
 @receiver(LIBRARY_CONTAINER_UPDATED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_container_updated_handler(**kwargs) -> None:
     """
     Create or update the index for the content library container
@@ -367,7 +325,7 @@ def library_container_updated_handler(**kwargs) -> None:
 
 
 @receiver(LIBRARY_CONTAINER_PUBLISHED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_container_published_handler(**kwargs) -> None:
     """
     Update the index for the content library container when its published
@@ -393,7 +351,7 @@ def library_container_published_handler(**kwargs) -> None:
 
 
 @receiver(LIBRARY_CONTAINER_DELETED)
-@only_if_meilisearch_enabled
+@only_if_studio_search_enabled
 def library_container_deleted(**kwargs) -> None:
     """
     Delete the index for the content library container
@@ -417,7 +375,7 @@ def library_container_deleted(**kwargs) -> None:
 @receiver([COURSE_IMPORT_COMPLETED, COURSE_RERUN_COMPLETED])
 def handle_reindex_on_signal(**kwargs):
     """
-    Automatically update Meiliesearch index for course in database on new import or rerun.
+    Automatically update the Studio search index for course in database on new import or rerun.
     """
     course_data = kwargs.get("course", None)
     if not course_data or not isinstance(course_data, CourseData):

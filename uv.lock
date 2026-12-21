@@ -4677,7 +4677,6 @@ dependencies = [
     { name = "lxml", extra = ["html-clean"] },
     { name = "mako" },
     { name = "markdown" },
-    { name = "meilisearch" },
     { name = "mongoengine" },
     { name = "mysqlclient" },
     { name = "nh3" },
@@ -4693,6 +4692,7 @@ dependencies = [
     { name = "openedx-events" },
     { name = "openedx-filters" },
     { name = "openedx-forum" },
+    { name = "openedx-search" },
     { name = "path" },
     { name = "piexif" },
     { name = "pillow" },
@@ -5038,7 +5038,6 @@ requires-dist = [
     { name = "lxml", extras = ["html-clean"] },
     { name = "mako" },
     { name = "markdown" },
-    { name = "meilisearch" },
     { name = "mongoengine" },
     { name = "mysqlclient" },
     { name = "nh3" },
@@ -5054,6 +5053,7 @@ requires-dist = [
     { name = "openedx-events" },
     { name = "openedx-filters", specifier = ">=3.16.0" },
     { name = "openedx-forum" },
+    { name = "openedx-search", git = "https://github.com/mitodl/openedx-search?rev=1a66e82692137a53855a158b5b9da7df8f0508b7" },
     { name = "path" },
     { name = "piexif" },
     { name = "pillow" },
@@ -5313,6 +5313,14 @@ testing = [
     { name = "xblock-google-drive" },
     { name = "xblock-poll" },
     { name = "xblocks-core" },
+]
+
+[[package]]
+name = "openedx-search"
+version = "1.5.0"
+source = { git = "https://github.com/mitodl/openedx-search?rev=1a66e82692137a53855a158b5b9da7df8f0508b7#1a66e82692137a53855a158b5b9da7df8f0508b7" }
+dependencies = [
+    { name = "django" },
 ]
 
 [[package]]

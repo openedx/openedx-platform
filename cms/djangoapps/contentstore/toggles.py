@@ -282,8 +282,9 @@ def libraries_v1_enabled():
 # .. toggle_implementation: WaffleFlag
 # .. toggle_default: False
 # .. toggle_description: Hides new Libraries v2 tab in Authoring MFE.
-#    This toggle interacts with settings.MEILISEARCH_ENABLED and ENABLE_CONTENT_LIBRARIES toggle: if these flags are
-#    False, then v2 libraries are also disabled.
+#    This toggle interacts with Studio search (enabled by an openedx-search backend, see OPENEDX_SEARCH_BACKENDS)
+#    and the ENABLE_CONTENT_LIBRARIES toggle: if either is off,
+#    then v2 libraries are also disabled.
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2024-10-02
 # .. toggle_target_removal_date: 2025-04-09
@@ -300,11 +301,11 @@ def libraries_v2_enabled():
     """
     Returns a boolean if Libraries V2 is enabled in the new Studio Home.
 
-    Requires the ENABLE_CONTENT_LIBRARIES feature flag to be enabled, plus Meilisearch.
+    Requires the ENABLE_CONTENT_LIBRARIES feature flag to be enabled, plus Studio search.
     """
     return (
         ENABLE_CONTENT_LIBRARIES.is_enabled() and
-        search_api.is_meilisearch_enabled() and
+        search_api.is_studio_search_enabled() and
         not DISABLE_NEW_LIBRARIES.is_enabled()
     )
 
