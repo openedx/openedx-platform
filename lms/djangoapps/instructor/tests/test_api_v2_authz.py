@@ -8,15 +8,17 @@ import json
 from datetime import datetime
 from itertools import product
 from textwrap import dedent
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import ddt
 from ccx_keys.locator import CCXLocator
 from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
 from openedx_authz.api import users as authz_users_api
-from openedx_authz.api.data import ActionData, CourseOverviewData, RoleData
+from openedx_authz.api.data import ActionData, CourseOverviewData, OrgCourseOverviewGlobData, RoleData
 from openedx_authz.authz import (
     COURSE_ADMIN,
     COURSE_AUDITOR,
@@ -28,18 +30,23 @@ from openedx_authz.authz import (
     COURSES_ENROLL_LEARNERS,
     COURSES_MANAGE_BULK_LEARNER_GRADING,
     COURSES_MANAGE_COURSE_TEAM,
+    COURSES_MANAGE_LEARNER_CERTIFICATES,
     COURSES_MANAGE_LEARNER_EXTENSIONS,
     COURSES_MANAGE_LEARNER_GRADING,
+    COURSES_MANAGE_STUDENT_GENERATED_CERTIFICATE_SETTINGS,
     COURSES_UNENROLL_LEARNERS,
+    COURSES_VIEW_CERTIFICATE_GENERATION_HISTORY,
     COURSES_VIEW_COURSE_INFO,
     COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
     COURSES_VIEW_GRADEBOOK,
     COURSES_VIEW_GRADING_SETTINGS,
+    COURSES_VIEW_LEARNER_CERTIFICATES,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
 )
 from openedx_authz.engine.enforcer import AuthzEnforcer
+from organizations.tests.factories import OrganizationFactory
 from pytz import UTC
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -59,6 +66,12 @@ from common.djangoapps.student.tests.factories import (
     UserFactory,
 )
 from lms.djangoapps.ccx.tests.utils import CcxTestCase
+from lms.djangoapps.certificates.data import CertificateStatuses
+from lms.djangoapps.certificates.tests.factories import (
+    CertificateAllowlistFactory,
+    CertificateInvalidationFactory,
+    GeneratedCertificateFactory,
+)
 from lms.djangoapps.courseware.models import StudentModule
 from lms.djangoapps.courseware.tabs import get_course_tab_list
 from lms.djangoapps.instructor.access import update_forum_role
@@ -120,10 +133,18 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
     def setUp(self):
         super().setUp()
         self.client = APIClient()
-        # The Date Extensions tab is only shown when edx-when is enabled for the course.
-        patcher = patch("lms.djangoapps.instructor.views.serializers_v2.is_enabled_for_course", return_value=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # The Date Extensions tab is only shown when edx-when is enabled for the course, and the
+        # Certificates tab when certificate generation is enabled on the platform.
+        for target, return_value in (
+            ("lms.djangoapps.instructor.views.serializers_v2.is_enabled_for_course", True),
+            (
+                "lms.djangoapps.instructor.views.serializers_v2.CertificateGenerationConfiguration.current",
+                MagicMock(enabled=True),
+            ),
+        ):
+            patcher = patch(target, return_value=return_value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.url = reverse("instructor_api_v2:course_metadata", kwargs={"course_id": str(self.course_key)})
 
     def _get(self, user):
@@ -268,10 +289,11 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
             assert tab_id not in tabs_without_permission
 
     @ddt.data(
-        (InstructorFactory, set()),
+        # Without ENABLE_CERTIFICATES_INSTRUCTOR_MANAGE, only global staff sees Certificates.
+        (InstructorFactory, {"certificates"}),
         # Staff without the forum Administrator role does not see Course Team, and without
         # instructor access does not see Date Extensions.
-        (StaffFactory, {"course_team", "date_extensions"}),
+        (StaffFactory, {"course_team", "date_extensions", "certificates"}),
     )
     @ddt.unpack
     def test_legacy_role_sees_its_migrated_tabs(self, user_factory, hidden_tabs):
@@ -2049,3 +2071,376 @@ class GradingTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert not self._has_queued_task()
+
+
+@ddt.ddt
+class CertificatesTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    The Certificates tab follows the AuthZ flag.
+
+    With the flag on, ``IssuedCertificatesView`` requires ``courses.view_learner_certificates``,
+    ``CertificateGenerationHistoryView`` requires ``courses.view_certificate_generation_history``,
+    the certificate actions (regeneration, exceptions and invalidations) require
+    ``courses.manage_learner_certificates``, and ``CertificateConfigView`` and
+    ``ToggleCertificateGenerationView`` require
+    ``courses.manage_student_generated_certificate_settings``. With the flag off, each
+    view keeps its legacy bridgekeeper permission.
+
+    The functional behavior of each endpoint, with a legacy instructor, is covered in
+    ``tests/test_api_v2.py`` and ``tests/test_certificates_api_v2.py``.
+    """
+
+    # (url_name, HTTP method)
+    RECORDS_ENDPOINTS = (("issued_certificates", "get"),)
+    HISTORY_ENDPOINTS = (("certificate_generation_history", "get"),)
+    MANAGE_ENDPOINTS = (
+        ("regenerate_certificates", "post"),
+        ("certificate_exceptions", "post"),
+        ("certificate_exceptions", "delete"),
+        ("bulk_certificate_exceptions", "post"),
+        ("certificate_invalidations", "post"),
+        ("certificate_invalidations", "delete"),
+    )
+    SETTINGS_READ_ENDPOINTS = (("certificate_config", "get"),)
+    SETTINGS_WRITE_ENDPOINTS = (("toggle_certificate_generation", "post"),)
+    READ_ENDPOINTS = (*RECORDS_ENDPOINTS, *HISTORY_ENDPOINTS)
+    ALL_ENDPOINTS = (
+        *READ_ENDPOINTS,
+        *MANAGE_ENDPOINTS,
+        *SETTINGS_READ_ENDPOINTS,
+        *SETTINGS_WRITE_ENDPOINTS,
+    )
+
+    ALLOWED = status.HTTP_200_OK
+    DENIED = status.HTTP_403_FORBIDDEN
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create(org="CertOrgA", number="Course1", run="Run")
+        cls.course_key = cls.course.id
+        # A second course of the same organization, and a course of another organization.
+        cls.same_org_course = CourseFactory.create(org="CertOrgA", number="Course2", run="Run")
+        cls.other_org_course = CourseFactory.create(org="CertOrgB", number="Course1", run="Run")
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        # The certificate tasks are only queued.
+        task = MagicMock(task_id="certificate-task")
+        for target in (
+            "lms.djangoapps.instructor.views.api_v2.task_api.generate_certificates_for_students",
+            "lms.djangoapps.instructor.views.api_v2.task_api.regenerate_certificates",
+        ):
+            patcher = patch(target, return_value=task)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # The tab is only shown when certificate generation is enabled on the platform.
+        patcher = patch(
+            "lms.djangoapps.instructor.views.serializers_v2.CertificateGenerationConfiguration.current",
+            return_value=MagicMock(enabled=True),
+        )
+        self.certificate_config_mock = patcher.start()
+        self.addCleanup(patcher.stop)
+
+        # One learner per certificate action, so each action has a valid target.
+        self.exception_learner = self._create_learner()
+        self.bulk_exception_learner = self._create_learner()
+        self.allowlisted_learner = self._create_learner()
+        CertificateAllowlistFactory(user=self.allowlisted_learner, course_id=self.course_key)
+        self.certified_learner = self._create_learner()
+        self._create_certificate(self.certified_learner)
+        self.invalidated_learner = self._create_learner()
+        CertificateInvalidationFactory(
+            generated_certificate=self._create_certificate(self.invalidated_learner),
+            invalidated_by=UserFactory(),
+        )
+
+    def _create_learner(self):
+        """Create a learner enrolled in the course."""
+        learner = UserFactory()
+        CourseEnrollmentFactory.create(user=learner, course_id=self.course_key)
+        return learner
+
+    def _create_certificate(self, learner):
+        """Give the learner a downloadable certificate in the course."""
+        return GeneratedCertificateFactory(
+            user=learner,
+            course_id=self.course_key,
+            status=CertificateStatuses.downloadable,
+            verify_uuid=uuid4().hex,
+        )
+
+    def _request(self, user, url_name, method, course_key=None):
+        """
+        Send a valid request to a Certificates tab endpoint as ``user``.
+
+        Args:
+            user (User): The user sending the request.
+            url_name (str): The URL name of the endpoint, in ``instructor_api_v2``.
+            method (str): The HTTP method, in lowercase.
+            course_key (CourseKey): Optional. The course of the request. Defaults to ``self.course_key``.
+
+        Returns:
+            Response: The response of the endpoint.
+        """
+        self.client.force_authenticate(user=user)
+        url = reverse(f"instructor_api_v2:{url_name}", kwargs={"course_id": str(course_key or self.course_key)})
+        if method == "get":
+            return self.client.get(url)
+        if url_name == "bulk_certificate_exceptions":
+            csv_file = SimpleUploadedFile(
+                "exceptions.csv", f"{self.bulk_exception_learner.username},Notes\n".encode(), content_type="text/csv"
+            )
+            return self.client.post(url, {"file": csv_file}, format="multipart")
+        data = {
+            ("regenerate_certificates", "post"): {"student_set": "all"},
+            ("certificate_exceptions", "post"): {"learners": [self.exception_learner.username], "notes": "Notes"},
+            ("certificate_exceptions", "delete"): {"username": self.allowlisted_learner.username},
+            ("certificate_invalidations", "post"): {"learners": [self.certified_learner.username], "notes": "Notes"},
+            ("certificate_invalidations", "delete"): {"username": self.invalidated_learner.username},
+            ("toggle_certificate_generation", "post"): {"enabled": True},
+        }[(url_name, method)]
+        return getattr(self.client, method)(url, data, format="json")
+
+    def _assert_statuses(self, user, records, history, manage, settings_read, settings_write):
+        """
+        Assert the status ``user`` gets on each group of endpoints.
+
+        Each endpoint is called once, so the actions don't depend on each other.
+
+        Args:
+            user (User): The user sending the requests.
+            records (int): The expected status of the certificate records.
+            history (int): The expected status of the generation history.
+            manage (int): The expected status of every certificate action.
+            settings_read (int): The expected status of reading the setting.
+            settings_write (int): The expected status of changing the setting.
+        """
+        groups = (
+            (self.RECORDS_ENDPOINTS, records),
+            (self.HISTORY_ENDPOINTS, history),
+            (self.MANAGE_ENDPOINTS, manage),
+            (self.SETTINGS_READ_ENDPOINTS, settings_read),
+            (self.SETTINGS_WRITE_ENDPOINTS, settings_write),
+        )
+        for endpoints, expected_status in groups:
+            for url_name, method in endpoints:
+                response = self._request(user, url_name, method)
+
+                assert response.status_code == expected_status, (url_name, method, response.data)
+                if expected_status == self.DENIED:
+                    assert response.data["error_code"] == "permission_denied", (url_name, method)
+
+    def _tab_ids(self, user, course_key=None):
+        """Return the tab ids that ``CourseMetadataView`` returns to ``user``."""
+        self.client.force_authenticate(user=user)
+        response = self.client.get(
+            reverse("instructor_api_v2:course_metadata", kwargs={"course_id": str(course_key or self.course_key)})
+        )
+        assert response.status_code == status.HTTP_200_OK
+        return {tab["tab_id"] for tab in response.data["tabs"]}
+
+    def _list_pending_tasks(self, user):
+        """Request the pending tasks list (``ListInstructorTasks``) as ``user``."""
+        self.client.force_authenticate(user=user)
+        return self.client.post(
+            reverse("list_instructor_tasks", kwargs={"course_id": str(self.course_key)}), {}, format="json"
+        )
+
+    @ddt.data(
+        # (AuthZ role, records, history, certificate actions, read the setting, change the setting)
+        (COURSE_ADMIN.external_key, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED),
+        (COURSE_STAFF.external_key, ALLOWED, ALLOWED, DENIED, DENIED, DENIED),
+        # The data researcher holds both read permissions. Reading the setting goes through the
+        # legacy compatibility layer (``authz/compat.py``), whose legacy rule allows it.
+        (COURSE_DATA_RESEARCHER.external_key, ALLOWED, ALLOWED, DENIED, ALLOWED, DENIED),
+        (COURSE_EDITOR.external_key, DENIED, DENIED, DENIED, DENIED, DENIED),
+        (COURSE_AUDITOR.external_key, DENIED, DENIED, DENIED, DENIED, DENIED),
+    )
+    @ddt.unpack
+    def test_authz_role(self, role, records, history, manage, settings_read, settings_write):
+        """
+        With the flag on, each built-in role gets the endpoints of the permissions it holds.
+        """
+        user = self.create_user_with_authz_role(role, self.course_key)
+
+        self._assert_statuses(user, records, history, manage, settings_read, settings_write)
+
+    @ddt.data(COURSE_ADMIN.external_key, COURSE_STAFF.external_key, COURSE_DATA_RESEARCHER.external_key)
+    def test_authz_role_with_read_permissions_sees_the_tab(self, role):
+        """With the flag on, Course Admin, Course Staff and Data Researcher see the tab."""
+        user = self.create_user_with_authz_role(role, self.course_key)
+
+        assert "certificates" in self._tab_ids(user)
+
+    @ddt.data(
+        # (permission, its dependencies, records, history, actions, read the setting, change the setting)
+        (
+            COURSES_VIEW_LEARNER_CERTIFICATES,
+            (COURSES_VIEW_COURSE_INFO,),
+            ALLOWED, DENIED, DENIED, DENIED, DENIED,
+        ),
+        (
+            COURSES_VIEW_CERTIFICATE_GENERATION_HISTORY,
+            (COURSES_VIEW_COURSE_INFO,),
+            DENIED, ALLOWED, DENIED, DENIED, DENIED,
+        ),
+        (
+            COURSES_MANAGE_LEARNER_CERTIFICATES,
+            (COURSES_VIEW_LEARNER_CERTIFICATES, COURSES_VIEW_CERTIFICATE_GENERATION_HISTORY, COURSES_VIEW_COURSE_INFO),
+            ALLOWED, ALLOWED, ALLOWED, DENIED, DENIED,
+        ),
+        (
+            COURSES_MANAGE_STUDENT_GENERATED_CERTIFICATE_SETTINGS,
+            (COURSES_VIEW_LEARNER_CERTIFICATES, COURSES_VIEW_CERTIFICATE_GENERATION_HISTORY, COURSES_VIEW_COURSE_INFO),
+            ALLOWED, ALLOWED, DENIED, ALLOWED, ALLOWED,
+        ),
+    )
+    @ddt.unpack
+    def test_authz_permission_with_its_dependencies(
+        self, permission, dependencies, records, history, manage, settings_read, settings_write
+    ):
+        """
+        With the flag on, a user with no legacy role that is allowed one permission and its
+        dependencies sees the tab and the Pending Tasks list, and gets exactly the endpoints
+        of those permissions.
+
+        The dependencies are resolved by openedx-authz, so the mock lists them explicitly.
+        """
+        user = UserFactory()
+        allowed = allowed_only(permission.identifier, *(dependency.identifier for dependency in dependencies))
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=allowed):
+            assert "certificates" in self._tab_ids(user)
+            assert self._list_pending_tasks(user).status_code == status.HTTP_200_OK
+            self._assert_statuses(user, records, history, manage, settings_read, settings_write)
+
+    def test_authz_without_read_permissions(self):
+        """
+        With the flag on, a user that opens the dashboard without either read permission
+        doesn't see the tab and is denied every endpoint.
+        """
+        user = UserFactory()
+
+        with patch(f"{API}.authz_api.is_user_allowed", side_effect=allowed_only(COURSES_VIEW_COURSE_INFO.identifier)):
+            assert "certificates" not in self._tab_ids(user)
+            self._assert_statuses(user, self.DENIED, self.DENIED, self.DENIED, self.DENIED, self.DENIED)
+
+    def test_authz_tab_absent_when_certificates_are_unavailable(self):
+        """
+        With the flag on, the tab is absent when certificate generation is disabled on the
+        platform, even for a user with every certificate permission.
+        """
+        user = self.create_user_with_authz_role(COURSE_ADMIN.external_key, self.course_key)
+        self.certificate_config_mock.return_value = MagicMock(enabled=False)
+
+        assert "certificates" not in self._tab_ids(user)
+
+    def test_authz_data_researcher_of_one_course(self):
+        """
+        With the flag on, a data researcher assigned to one course reads its records and history,
+        and is denied in another course of the same organization.
+        """
+        user = self.create_user_with_authz_role(COURSE_DATA_RESEARCHER.external_key, self.course_key)
+
+        for url_name, method in self.READ_ENDPOINTS:
+            assert self._request(user, url_name, method).status_code == self.ALLOWED, url_name
+            response = self._request(user, url_name, method, course_key=self.same_org_course.id)
+            assert response.status_code == self.DENIED, url_name
+
+    def test_authz_data_researcher_of_one_organization(self):
+        """
+        With the flag on, a data researcher assigned to an organization, as the migration of an
+        organization-level legacy role assigns it, reads records and history in every course of
+        the organization, and is denied in a course of another organization.
+        """
+        OrganizationFactory(short_name=self.course_key.org)
+        user = UserFactory()
+        authz_users_api.assign_role_to_user_in_scope(
+            user.username,
+            COURSE_DATA_RESEARCHER.external_key,
+            OrgCourseOverviewGlobData.build_external_key(self.course_key.org),
+        )
+
+        for url_name, method in self.READ_ENDPOINTS:
+            for course_key in (self.course_key, self.same_org_course.id):
+                response = self._request(user, url_name, method, course_key=course_key)
+                assert response.status_code == self.ALLOWED, (url_name, course_key)
+            response = self._request(user, url_name, method, course_key=self.other_org_course.id)
+            assert response.status_code == self.DENIED, url_name
+
+    @ddt.data(True, False)
+    def test_global_staff_has_every_endpoint(self, authz_enabled):
+        """With the flag on or off, global staff keeps access to every endpoint and sees the tab."""
+        self.set_authz_enabled(authz_enabled)
+        user = UserFactory(is_staff=True)
+
+        assert "certificates" in self._tab_ids(user)
+        self._assert_statuses(user, self.ALLOWED, self.ALLOWED, self.ALLOWED, self.ALLOWED, self.ALLOWED)
+
+    def test_authz_denied_overrides_legacy_instructor(self):
+        """With the flag on, AuthZ denying a legacy instructor means no access."""
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
+            self._assert_statuses(instructor, self.DENIED, self.DENIED, self.DENIED, self.DENIED, self.DENIED)
+
+    @ddt.data(
+        # (legacy role, records, history, certificate actions, read the setting, change the setting)
+        (CourseInstructorRole, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED),
+        (CourseStaffRole, ALLOWED, ALLOWED, DENIED, ALLOWED, DENIED),
+        (CourseLimitedStaffRole, ALLOWED, ALLOWED, DENIED, ALLOWED, DENIED),
+        (CourseDataResearcherRole, ALLOWED, ALLOWED, DENIED, ALLOWED, DENIED),
+        (CourseBetaTesterRole, DENIED, DENIED, DENIED, DENIED, DENIED),
+    )
+    @ddt.unpack
+    def test_legacy_role_keeps_its_access(
+        self, role_class, records, history, manage, settings_read, settings_write
+    ):
+        """With the flag off, each legacy role keeps the access its bridgekeeper permissions give."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        role_class(self.course_key).add_users(user)
+
+        self._assert_statuses(user, records, history, manage, settings_read, settings_write)
+
+    @ddt.data(
+        # (legacy role, ENABLE_CERTIFICATES_INSTRUCTOR_MANAGE, whether the tab is shown)
+        (CourseInstructorRole, False, False),
+        (CourseInstructorRole, True, True),
+        (CourseStaffRole, True, False),
+        (CourseDataResearcherRole, True, False),
+    )
+    @ddt.unpack
+    def test_legacy_tab_visibility_is_unchanged(self, role_class, instructor_manage_enabled, shown):
+        """
+        With the flag off, the tab keeps its legacy rule: course instructors only see it with
+        ``ENABLE_CERTIFICATES_INSTRUCTOR_MANAGE``, and course staff and data researchers never do.
+        """
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        role_class(self.course_key).add_users(user)
+
+        with override_settings(ENABLE_CERTIFICATES_INSTRUCTOR_MANAGE=instructor_manage_enabled):
+            assert ("certificates" in self._tab_ids(user)) == shown
+
+    @ddt.data(True, False)
+    def test_denial_uses_the_standard_error_format(self, authz_enabled):
+        """With the flag on or off, every endpoint denies a learner with the ``permission_denied`` error code."""
+        self.set_authz_enabled(authz_enabled)
+
+        self._assert_statuses(
+            self.exception_learner, self.DENIED, self.DENIED, self.DENIED, self.DENIED, self.DENIED
+        )
+
+    def test_legacy_does_not_query_authz(self):
+        """With the flag off, AuthZ is not queried."""
+        self.set_authz_enabled(False)
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            response = self._request(instructor, "issued_certificates", "get")
+
+        assert response.status_code == status.HTTP_200_OK
+        is_user_allowed.assert_not_called()
