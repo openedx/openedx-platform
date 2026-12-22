@@ -23,6 +23,8 @@ It is driven by the ``authz.enable_course_authoring`` waffle flag, evaluated per
 
 The exception are the legacy roles that openedx-authz maps without dashboard permissions (``course_limited_staff``, ``course_data_researcher`` and ``course_beta_tester``). They only hold a compatibility permission (``courses.legacy_*_permissions``), so with the flag enabled, when AuthZ denies, they are evaluated with the legacy check, the same one used with the flag disabled. They keep exactly the access their legacy role had. To cover another legacy role, add its compatibility permission to ``LEGACY_ROLE_COMPAT_PERMISSIONS`` in ``compat.py``. ``course_admin`` and ``course_staff`` are not in it: they hold dashboard permissions, so a denial is final.
 
+A view can turn the fallback off with ``legacy_role_fallback = False``, when its AuthZ permission is narrower than its legacy rule on purpose. With the flag enabled, AuthZ alone then decides for those roles too. For example, ``CertificateConfigView`` requires ``courses.manage_student_generated_certificate_settings``, which the data researcher does not hold, while its legacy rule (``instructor.view_issued_certificates``) allows the data researcher.
+
 Every decision is logged with the path that resolved it (``authz`` or ``legacy``) in ``access_path``.
 
 Migrating a view

@@ -12,6 +12,7 @@ from django.test import TestCase
 from opaque_keys.edx.locator import CourseLocator
 from openedx_authz.authz import (
     COURSE_ADMIN,
+    COURSE_DATA_RESEARCHER,
     COURSE_STAFF,
     COURSES_MANAGE_COURSE_TEAM,
     COURSES_VIEW_COURSE_TEAM,
@@ -135,6 +136,22 @@ class InstructorAuthzPermissionTest(InstructorAuthzTestMixin, TestCase):
         with patch.object(type(self.user), "has_perm", return_value=True) as has_perm:
             assert InstructorAuthzPermission().has_permission(self._request(), view)
         has_perm.assert_called_once_with("instructor.dashboard", COURSE_KEY)
+
+    @ddt.data((True, True), (False, False))
+    @ddt.unpack
+    def test_legacy_role_fallback(self, legacy_role_fallback, expected):
+        """
+        With the flag on, a legacy role that AuthZ denies falls back to the legacy check,
+        unless the view sets ``legacy_role_fallback = False``.
+        """
+        self.assign_authz_role(self.user, COURSE_DATA_RESEARCHER.external_key, COURSE_KEY)
+        view = FakeView(
+            authz_permissions=(COURSES_MANAGE_COURSE_TEAM.identifier,),
+            legacy_permission_check=lambda *_: True,
+            legacy_role_fallback=legacy_role_fallback,
+        )
+
+        assert InstructorAuthzPermission().has_permission(self._request(), view) == expected
 
     @ddt.data(("get", True), ("post", False))
     @ddt.unpack

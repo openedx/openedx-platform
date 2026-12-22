@@ -2251,9 +2251,13 @@ class CertificatesTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCa
         # (AuthZ role, records, history, certificate actions, read the setting, change the setting)
         (COURSE_ADMIN.external_key, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED),
         (COURSE_STAFF.external_key, ALLOWED, ALLOWED, DENIED, DENIED, DENIED),
-        # The data researcher holds both read permissions. Reading the setting goes through the
-        # legacy compatibility layer (``authz/compat.py``), whose legacy rule allows it.
-        (COURSE_DATA_RESEARCHER.external_key, ALLOWED, ALLOWED, DENIED, ALLOWED, DENIED),
+        # The data researcher holds both read permissions. ``CertificateConfigView`` turns off
+        # the legacy role fallback, so its broader legacy rule doesn't let it read the setting.
+        (COURSE_DATA_RESEARCHER.external_key, ALLOWED, ALLOWED, DENIED, DENIED, DENIED),
+        # The limited staff holds no certificate permission: it reads the records and the
+        # history through the legacy role fallback, as before AuthZ, but not the setting.
+        (COURSE_LIMITED_STAFF.external_key, ALLOWED, ALLOWED, DENIED, DENIED, DENIED),
+        (COURSE_BETA_TESTER.external_key, DENIED, DENIED, DENIED, DENIED, DENIED),
         (COURSE_EDITOR.external_key, DENIED, DENIED, DENIED, DENIED, DENIED),
         (COURSE_AUDITOR.external_key, DENIED, DENIED, DENIED, DENIED, DENIED),
     )
