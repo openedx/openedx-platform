@@ -61,6 +61,12 @@ REQUIRE_DEBUG = DEBUG
 # "Connection refused". This matches the old devstack behavior.
 CELERY_ALWAYS_EAGER = True
 
+# The base DOC_STORE_CONFIG (openedx/envs/common.py) sets a Mongo user but no password, and
+# xmodule/mongo_utils.py only sends credentials when both are set, so without this Studio connects
+# to Mongo anonymously and fails against a Mongo that requires auth. The LMS gets the same password
+# from lms/envs/common.py. This is an insecure, dev-only value.
+DOC_STORE_CONFIG['password'] = 'password'  # noqa: F405
+
 LMS_BASE = 'local.openedx.io:8000'
 LMS_ROOT_URL = f'http://{LMS_BASE}'
 
