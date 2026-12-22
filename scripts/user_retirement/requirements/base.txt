@@ -9,9 +9,9 @@ attrs==26.1.0
     # via zeep
 backoff==2.2.1
     # via edx-platform-user-retirement-scripts
-boto3==1.45.0
+boto3==1.45.6
     # via edx-platform-user-retirement-scripts
-botocore==1.45.0
+botocore==1.45.6
     # via
     #   boto3
     #   s3transfer
@@ -75,13 +75,13 @@ lxml==5.3.2
     # via zeep
 more-itertools==11.2.1
     # via simple-salesforce
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via google-api-core
-platformdirs==4.15.1
+platformdirs==4.16.0
     # via zeep
 proto-plus==1.29.0
     # via google-api-core
-protobuf==7.37.0
+protobuf==7.37.1
     # via
     #   google-api-core
     #   googleapis-common-protos
@@ -100,7 +100,7 @@ pyjwt==2.15.1
     #   simple-salesforce
 pynacl==1.6.2
     # via edx-django-utils
-pyparsing==3.3.3
+pyparsing==3.3.4
     # via httplib2
 python-dateutil==4.0.0
     # via botocore
@@ -122,7 +122,7 @@ requests-file==3.0.1
     # via zeep
 requests-toolbelt==1.0.0
     # via zeep
-s3transfer==0.19.4
+s3transfer==0.19.5
     # via boto3
 simple-salesforce==1.12.11
     # via edx-platform-user-retirement-scripts
