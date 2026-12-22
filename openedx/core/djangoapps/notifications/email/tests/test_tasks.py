@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import ddt
 import pytest
 from django.contrib.auth import get_user_model
+from django.template.loader import render_to_string
 from django.test import override_settings
 from django.utils import timezone
 from edx_toggles.toggles.testutils import override_waffle_flag
@@ -347,6 +348,35 @@ class TestImmediateEmailNotifications(ModuleStoreTestCase):
         )
 
         assert mock_ace_send.call_count == 1
+
+    @patch('edx_ace.ace.send')
+    def test_email_title_markup_is_escaped(self, mock_ace_send):
+        """
+        Tests that markup in a learner-set post title is shown as text, not markup, in the immediate email.
+        """
+        title = '<a href="https://example.com">Click</a><style>body{color:red}</style>Test'
+        context = {
+            'username': 'User',
+            'post_title': title,
+        }
+
+        send_notifications(
+            [self.user.id],
+            str(self.course.id),
+            'discussion',
+            'new_discussion_post',
+            context,
+            'http://test.url'
+        )
+
+        assert mock_ace_send.call_count == 1
+        message = mock_ace_send.call_args[0][0]
+        assert title in message.context['content_title']
+        body = render_to_string('notifications/edx_ace/immediate_email/email/body.html', message.context)
+        assert '<style>body{color:red}</style>' not in body
+        assert '<a href="https://example.com">' not in body
+        assert '&lt;a href=&quot;https://example.com&quot;&gt;Click&lt;/a&gt;' in body
+        assert '&lt;style&gt;body{color:red}&lt;/style&gt;Test' in body
 
     @patch('openedx.core.djangoapps.notifications.email.tasks.send_user_digest_email_task.apply_async')
     @patch('edx_ace.ace.send')

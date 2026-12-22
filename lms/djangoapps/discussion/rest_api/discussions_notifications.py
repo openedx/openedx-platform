@@ -391,7 +391,10 @@ class DiscussionNotificationSender:
         context = {
             'username': self.thread.username,
             'content_type': content_type,
-            'content': thread_body,
+            # The body keeps the editor's HTML entities once its tags are removed.
+            # Decode them here: get_notification_content escapes every value, so
+            # passing them through would show `&amp;#39;` instead of an apostrophe.
+            'content': html.unescape(thread_body),
             'email_content': clean_thread_html_body(thread_body)
         }
         audience_filters = {'discussion_roles': [
