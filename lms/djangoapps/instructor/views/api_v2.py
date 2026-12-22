@@ -136,6 +136,7 @@ from lms.djangoapps.instructor_task import api as task_api
 from lms.djangoapps.instructor_task.api_helper import AlreadyRunningError, QueueConnectionError
 from lms.djangoapps.instructor_task.models import InstructorTask, ReportStore
 from lms.djangoapps.instructor_task.tasks_helper.utils import upload_csv_file_to_report_store
+from openedx.core.djangoapps.content.block_structure.api import get_block_structure_manager
 from openedx.core.djangoapps.course_groups.cohorts import is_course_cohorted
 from openedx.core.djangoapps.schedules.models import Schedule
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
@@ -1200,6 +1201,9 @@ class GenerateReportView(DeveloperErrorViewMixin, APIView):
             store.get_item(usage_key)
         except ItemNotFoundError as exc:
             raise ValueError(_('The problem location does not exist in this course.')) from exc
+
+        if usage_key not in get_block_structure_manager(course_key).get_collected(request.user):
+            raise ValueError(_('This section or problem is not available for reports yet. Please try again shortly.'))
 
         problem_locations_str = problem_location
 

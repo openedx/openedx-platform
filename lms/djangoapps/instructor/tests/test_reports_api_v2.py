@@ -386,28 +386,29 @@ class GenerateReportViewTest(SharedModuleStoreTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)  # noqa: PT009
 
+    @ddt.data('problem', 'chapter')
     @patch('lms.djangoapps.instructor.views.api_v2.task_api.submit_calculate_problem_responses_csv')
     @patch('lms.djangoapps.instructor.views.api_v2.modulestore')
-    def test_generate_problem_responses_with_location(self, mock_modulestore, mock_submit):
+    @patch('openedx.core.djangoapps.content.block_structure.manager.BlockStructureManager.get_collected')
+    def test_generate_problem_responses_with_location(self, category, mock_collected, mock_store, mock_submit):
         """
-        Test generating a problem responses report with specific problem location.
+        A section or problem must be in the collected structure before the report can run.
         """
-        # Mock a problem block instead of creating real ones
-        mock_problem = Mock()
-        mock_problem.location = Mock()
-
-        mock_store = Mock()
-        mock_store.get_item.return_value = mock_problem
-        mock_store.make_course_usage_key.return_value = self.course.location
-        mock_modulestore.return_value = mock_store
-        mock_submit.return_value = None
-
+        location = self.course_key.make_usage_key(category, 'test')
+        url = self._get_url(report_type='problem_responses')
+        data = {'problem_location': str(location)}
         self.client.force_authenticate(user=self.data_researcher)
-        response = self.client.post(
-            self._get_url(report_type='problem_responses'),
-            {'problem_location': 'block-v1:edX+GenReportTestX+GenReport_Test_Course+type@problem+block@test'}
-        )
 
+        mock_collected.return_value = {self.course.location}
+        response = self.client.post(url, data)
+
+        mock_store.return_value.get_item.assert_called_once_with(location)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert 'try again' in response.data['error']
+        mock_submit.assert_not_called()
+
+        mock_collected.return_value.add(location)
+        response = self.client.post(url, data)
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
         mock_submit.assert_called_once()
 
