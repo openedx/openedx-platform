@@ -1844,6 +1844,9 @@ class CertificateConfigView(DeveloperErrorViewMixin, APIView):
     # With the AuthZ flag off, reading the setting keeps its legacy rule, which is broader
     # than the one to change it (``ENABLE_CERTIFICATE_GENERATION``).
     permission_name = permissions.VIEW_ISSUED_CERTIFICATES
+    # With the flag on, the legacy roles of ``authz/compat.py`` (such as the data researcher)
+    # don't fall back to that broader rule: only the settings permission grants access.
+    legacy_role_fallback = False
 
     @extend_schema(
         parameters=[

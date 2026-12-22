@@ -75,6 +75,7 @@ def user_has_any_instructor_permission(
     authz_permissions: Iterable[str],
     course_key: CourseKey,
     legacy_check: LegacyCheck | None = None,
+    legacy_role_fallback: bool = True,
 ) -> bool:
     """
     Return whether the user holds at least one of the AuthZ permissions.
@@ -94,6 +95,9 @@ def user_has_any_instructor_permission(
         course_key (CourseKey): The course where the permissions are checked.
         legacy_check (LegacyCheck | None): The pre-AuthZ check of the whole set,
             used when AuthZ is disabled for the course, and for the legacy roles of ``compat.py``.
+        legacy_role_fallback (bool): Whether the legacy roles of ``compat.py`` fall back to
+            the legacy check when AuthZ denies. With ``False`` and the flag enabled, AuthZ
+            alone decides for every user. It has no effect with the flag disabled.
 
     Returns:
         bool: True if the user holds at least one of the permissions.
@@ -107,7 +111,7 @@ def user_has_any_instructor_permission(
         if any(authz_api.is_user_allowed(user.username, p, course_id) for p in permissions):
             _log_decision(ACCESS_PATH_AUTHZ, True, user, permissions, course_key)
             return True
-        if not holds_legacy_role_compat_permission(user, course_key):
+        if not legacy_role_fallback or not holds_legacy_role_compat_permission(user, course_key):
             _log_decision(ACCESS_PATH_AUTHZ, False, user, permissions, course_key)
             return False
 

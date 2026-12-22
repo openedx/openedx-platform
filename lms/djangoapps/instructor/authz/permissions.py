@@ -44,6 +44,11 @@ class InstructorAuthzPermission(BasePermission):
         legacy_permission_check (Callable[[User, CourseKey], bool]): Optional.
             Replaces the ``permission_name`` check, for legacy rules that are
             not a bridgekeeper permission.
+        legacy_role_fallback (bool): Optional. Defaults to ``True``. Set it to
+            ``False`` when, with ``authz.enable_course_authoring`` enabled for the
+            course, the legacy roles of ``compat.py`` must not fall back to the
+            legacy check: AuthZ alone decides, for those roles too. Use it when the
+            AuthZ permission is narrower than the legacy rule on purpose.
         course_id_url_kwarg (str): Optional. The name of the URL kwarg holding
             the course key. Defaults to ``"course_id"``, the one every
             Instructor Dashboard v2 view uses; set it on the view when a
@@ -98,7 +103,13 @@ class InstructorAuthzPermission(BasePermission):
                 )
                 return False
             return bool(legacy_check and legacy_check(request.user, course_key))
-        return user_has_any_instructor_permission(request.user, authz_permissions, course_key, legacy_check)
+        return user_has_any_instructor_permission(
+            request.user,
+            authz_permissions,
+            course_key,
+            legacy_check,
+            legacy_role_fallback=getattr(view, "legacy_role_fallback", True),
+        )
 
 
 def _validate_authz_permissions(view, authz_permissions):
