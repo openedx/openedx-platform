@@ -222,18 +222,18 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
 
         assert self._get(user).status_code == status.HTTP_403_FORBIDDEN
 
-    def test_authz_data_researcher_sees_only_data_downloads(self):
+    def test_authz_data_researcher_sees_its_tabs(self):
         """
-        With the flag on, a data researcher keeps the access it had before AuthZ.
-
-        It opens the dashboard, but only sees the Data Downloads tab.
+        With the flag on, a data researcher sees Data Downloads through its legacy rule, and
+        Course Info and Certificates through the permissions its AuthZ role grants
+        (``courses.view_course_info`` and the certificate view permissions).
         """
         user = self.create_user_with_authz_role(COURSE_DATA_RESEARCHER.external_key, self.course_key)
 
         response = self._get(user)
 
         assert response.status_code == status.HTTP_200_OK
-        assert self._tab_ids(response) == {"data_downloads"}
+        assert self._tab_ids(response) == {"data_downloads", "course_info", "certificates"}
 
     def test_legacy_data_researcher_sees_only_data_downloads(self):
         """With the flag off, a data researcher sees the same tab through the legacy role."""
@@ -696,9 +696,8 @@ class CourseMetadataViewCourseInfoAuthzTest(InstructorAuthzTestMixin, SharedModu
 
     def test_authz_data_researcher_keeps_course_info(self):
         """
-        With the flag on, a data researcher keeps the Course Info fields it had before AuthZ.
-
-        Its AuthZ role holds no dashboard permission, so the legacy ``VIEW_DASHBOARD`` rule decides.
+        With the flag on, a data researcher keeps the Course Info fields it had before AuthZ,
+        through the ``courses.view_course_info`` permission its AuthZ role grants.
         """
         user = self.create_user_with_authz_role(COURSE_DATA_RESEARCHER.external_key, self.course_key)
 
