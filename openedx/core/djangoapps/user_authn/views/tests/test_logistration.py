@@ -25,7 +25,9 @@ from xmodule.modulestore.tests.django_utils import (
 
 @skip_unless_lms
 @ddt.ddt
-@override_settings(EMBARGO=True)
+# These test the legacy login and registration pages, so they keep the authn MFE off; the tests of
+# the redirect to the MFE turn it back on.
+@override_settings(EMBARGO=True, ENABLE_AUTHN_MICROFRONTEND=False)
 class LoginAndRegistrationTest(ThirdPartyAuthTestMixin, UrlResetMixin, ModuleStoreTestCase):
     """ Tests for Login and Registration. """
     USERNAME = "bob"
@@ -72,6 +74,11 @@ class LoginAndRegistrationTest(ThirdPartyAuthTestMixin, UrlResetMixin, ModuleSto
         (
             "signin_user",
             "/login",
+            {"next": "dashboard"},
+        ),
+        (
+            "register_user",
+            "/register",
             {"next": "dashboard"},
         ),
         (
@@ -434,9 +441,10 @@ class AccountCreationTestCaseWithSiteOverrides(SiteMixin, TestCase):
         self.site_domain = 'testserver1.com'
         self.set_up_site(self.site_domain, self.site_configuration_values)
 
+    @override_settings(ENABLE_AUTHN_MICROFRONTEND=False)
     def test_register_option_login_page(self):
         """
-        Navigate to the login page and check the Register option is hidden when
+        Navigate to the legacy login page and check the Register option is hidden when
         ALLOW_PUBLIC_ACCOUNT_CREATION flag is turned off
         """
         response = self.client.get(reverse('signin_user'))

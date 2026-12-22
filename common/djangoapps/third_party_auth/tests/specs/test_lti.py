@@ -3,6 +3,7 @@ Integration tests for third_party_auth LTI auth providers
 """
 
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+from django.test import override_settings
 from django.urls import reverse
 from oauthlib.oauth1.rfc5849 import SIGNATURE_TYPE_BODY, Client
 
@@ -23,6 +24,7 @@ EMAIL = 'lti_user@example.com'
 
 
 @skip_unless_lms
+@override_settings(ENABLE_AUTHN_MICROFRONTEND=False)
 class IntegrationTestLTI(testutil.TestCase):
     """
     Integration tests for third_party_auth LTI auth providers

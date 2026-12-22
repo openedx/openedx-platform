@@ -132,9 +132,10 @@ class TestActivateAccount(TestCase):
         user = User.objects.get(username=self.user.username)
         assert user.is_active == expected_active_state
 
+    @override_settings(ENABLE_AUTHN_MICROFRONTEND=False)
     def test_account_activation_notification_on_logistration(self):
         """
-        Verify that logistration page displays success/error/info messages
+        Verify that the legacy logistration page displays success/error/info messages
         about account activation.
         """
         login_page_url = reverse('signin_user')
@@ -158,10 +159,10 @@ class TestActivateAccount(TestCase):
         self.assertRedirects(response, login_page_url)
         self.assertContains(response, 'Your account could not be activated')
 
-    @override_settings(MARKETING_EMAILS_OPT_IN=True)
+    @override_settings(MARKETING_EMAILS_OPT_IN=True, ENABLE_AUTHN_MICROFRONTEND=False)
     def test_email_confirmation_notification_on_logistration(self):
         """
-        Verify that logistration page displays success/error/info messages
+        Verify that the legacy logistration page displays success/error/info messages
         about email confirmation instead of activation when MARKETING_EMAILS_OPT_IN
         is set to True.
         """
@@ -202,7 +203,7 @@ class TestActivateAccount(TestCase):
         self.assertRedirects(response, redirect_url, target_status_code=404)
         self._assert_user_active_state(expected_active_state=True)
 
-    @override_settings(LOGIN_REDIRECT_WHITELIST=['localhost:1991'])
+    @override_settings(LOGIN_REDIRECT_WHITELIST=['localhost:1991'], ENABLE_AUTHN_MICROFRONTEND=False)
     def test_unauthenticated_user_redirects_to_login_with_valid_next_url(self):
         """
         Verify that when the AuthN MFE is disabled, an unauthenticated user activating
@@ -234,9 +235,9 @@ class TestActivateAccount(TestCase):
         """
         Verify that an activation link with an invalid next URL (i.e. it's for a domain
         not in the allowed list of redirect destinations) will redirect the activated,
-        but unauthenticated, user to a bare login URL. The unsafe destination is dropped
-        rather than being replaced by an explicit 'next' of 'dashboard', leaving the
-        login page free to apply its own default destination.
+        but unauthenticated, user to the AuthN MFE login page with no `next`. The unsafe
+        destination is dropped rather than being replaced by an explicit 'next' of
+        'dashboard', leaving the login page free to apply its own default destination.
         """
         self._assert_user_active_state(expected_active_state=False)
 
@@ -247,9 +248,9 @@ class TestActivateAccount(TestCase):
             params=urlencode({'next': redirect_url}),
         )
 
-        response = self.client.get(activation_url, follow=True, HTTP_ACCEPT='*/*')
+        response = self.client.get(activation_url, HTTP_ACCEPT='*/*')
 
-        self.assertRedirects(response, reverse('signin_user'))
+        assert response.url == f'{settings.AUTHN_MICROFRONTEND_URL}/login?account_activation_status=success'
         self._assert_user_active_state(expected_active_state=True)
 
     @override_settings(ENABLE_AUTHN_MICROFRONTEND=True)

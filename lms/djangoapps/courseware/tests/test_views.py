@@ -829,7 +829,14 @@ class ViewsTestCase(BaseViewsTestCase):
         ):
             self.client.logout()
             response = self.client.get(url)
-            self.assertRedirects(response, reverse('signin_user') + '?next=' + url)
+            login_url = reverse('signin_user') + '?next=' + url
+            self.assertRedirects(response, login_url, fetch_redirect_response=False)
+            # The LMS login page sends the user on to the authn app's, keeping where to go next.
+            self.assertRedirects(
+                self.client.get(login_url),
+                f'{settings.AUTHN_MICROFRONTEND_URL}/login?{urlencode({"next": url})}',
+                fetch_redirect_response=False,
+            )
 
     def test_financial_assistance_form_uses_site_config_account_mfe_url(self):
         """

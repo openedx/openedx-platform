@@ -397,6 +397,8 @@ class HelperMixin:
         return strategy.authenticate(*args, **kwargs)
 
 
+# These tests drive the legacy login and registration pages.
+@django_utils.override_settings(ENABLE_AUTHN_MICROFRONTEND=False)
 class IntegrationTestMixin(testutil.TestCase, test.TestCase, HelperMixin):
     """
     Mixin base class for third_party_auth integration tests.
@@ -576,7 +578,8 @@ class IntegrationTestMixin(testutil.TestCase, test.TestCase, HelperMixin):
 
 
 @skip_unless_lms
-@django_utils.override_settings()  # For settings reversion on a method-by-method basis.
+# These tests drive the legacy login and registration pages.
+@django_utils.override_settings(ENABLE_AUTHN_MICROFRONTEND=False)
 class IntegrationTest(testutil.TestCase, test.TestCase, HelperMixin):
     """Abstract base class for provider integration tests."""
 
