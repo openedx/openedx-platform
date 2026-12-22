@@ -196,6 +196,10 @@ def structure_to_mongo(structure, course_context=None):
         return new_structure
 
 
+# The request cache namespace for flat-format readers, by structure id (see CourseStructureCache).
+FLAT_READERS = "flat_structure_readers"
+
+
 class CourseStructureCache:
     """
     Wrapper around django cache object to cache course structure objects.
@@ -203,6 +207,9 @@ class CourseStructureCache:
 
     With SPLIT_MONGO_FLAT_STRUCTURE_CACHE on, they're stored in the flat format of
     flat_structure instead (under their own keys), which doesn't rebuild every block on a cache hit.
+    A structure never changes, so the reader for a flat value is kept for the rest of the request
+    (FLAT_READERS), and later reads of that structure in the request don't go to the cache. Each
+    read still gets a structure of its own.
 
     If the 'course_structure_cache' doesn't exist, then don't do anything for
     for set and get.
@@ -225,6 +232,12 @@ class CourseStructureCache:
         if self.cache is None:
             return None
 
+        readers = RequestCache(namespace=FLAT_READERS) if self.use_flat_format else None
+        if readers is not None:
+            cached = readers.get_cached_response(key)
+            if cached.is_found:
+                return flat_structure.structure_from(cached.value)
+
         with TIMER.timer("CourseStructureCache.get", course_context) as tagger:
             cache_key = self._cache_key(key)
             try:
@@ -239,7 +252,10 @@ class CourseStructureCache:
                 tagger.measure('compressed_size', len(compressed_data))
 
                 if flat_structure.is_flat_value(compressed_data):
-                    structure = flat_structure.loads(compressed_data)
+                    reader = flat_structure.read(compressed_data)
+                    structure = flat_structure.structure_from(reader)
+                    if readers is not None:
+                        readers.set(key, reader)
                     tagger.measure('uncompressed_size', structure['blocks'].nbytes)
                     return structure
 

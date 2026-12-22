@@ -572,12 +572,24 @@ class _Reader:
         return block
 
 
-def loads(data):
-    """Decode a cache value written by dumps(): the structure, with ``blocks`` as a FlatBlocks."""
-    reader = _Reader(_decompress(data))
+def read(data):
+    """
+    The reader for a cache value written by dumps(). A reader never changes after it's made (its key
+    list and key dict are built on first use, the same either way), so several structures can share one.
+    """
+    return _Reader(_decompress(data))
+
+
+def structure_from(reader):
+    """A structure over a reader, with fields and a FlatBlocks of its own, so changes to it stay in it."""
     structure = pickle.loads(reader.meta)
     structure["blocks"] = FlatBlocks(reader)
     return structure
+
+
+def loads(data):
+    """Decode a cache value written by dumps(): the structure, with ``blocks`` as a FlatBlocks."""
+    return structure_from(read(data))
 
 
 class _ItemsView(ItemsView):

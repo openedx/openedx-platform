@@ -18,12 +18,13 @@ from bson.objectid import ObjectId
 from bson.tz_util import FixedOffset, utc
 from django.core.cache import caches
 from django.test import override_settings
+from edx_django_utils.cache import RequestCache
 
 from openedx.core.djangolib.testing.utils import CacheIsolationMixin
 from xmodule.modulestore import BlockData
 from xmodule.modulestore.split_mongo import BlockKey, flat_structure
 from xmodule.modulestore.split_mongo.flat_structure import FlatBlocks, FlatStructureUnsupported
-from xmodule.modulestore.split_mongo.mongo_connection import CourseStructureCache
+from xmodule.modulestore.split_mongo.mongo_connection import FLAT_READERS, CourseStructureCache
 from xmodule.modulestore.tests import test_split_modulestore as split_tests
 from xmodule.modulestore.tests.factories import check_mongo_calls
 
@@ -485,6 +486,44 @@ class TestFlatStructureCache(CacheIsolationMixin, split_tests.SplitModuleTest):
         with flag_off, check_mongo_calls(0):
             # pylint: disable-next=unidiomatic-typecheck
             assert type(self.get_structure()["blocks"]) is dict
+
+    def test_reads_in_one_request_share_a_reader(self):
+        self.get_structure()  # from Mongo, and cached
+        with patch.object(self.cache, "get", wraps=self.cache.get) as cache_get, check_mongo_calls(0):
+            first = self.get_structure()
+            second = self.get_structure()
+        assert cache_get.call_count == 1
+        assert first["blocks"] is not second["blocks"]
+        assert first["blocks"]._reader is second["blocks"]._reader  # pylint: disable=protected-access
+        assert first == second
+        # each read has a structure of its own
+        root = first["root"]
+        first["blocks"][root].fields["display_name"] = "changed"
+        first["blocks"][BlockKey("html", "added")] = BlockData(block_type="html")
+        first["previous_version"] = ObjectId()
+        assert second["blocks"][root].fields.get("display_name") != "changed"
+        assert BlockKey("html", "added") not in second["blocks"]
+        assert second["previous_version"] != first["previous_version"]
+        assert isinstance(self.get_structure()["blocks"], FlatBlocks)
+
+    def test_a_new_request_reads_the_cache_again(self):
+        self.get_structure()
+        self.get_structure()
+        with patch.object(self.cache, "get", wraps=self.cache.get) as cache_get:
+            self.get_structure()
+            assert cache_get.call_count == 0
+            RequestCache.clear_all_namespaces()
+            self.get_structure()
+        assert cache_get.call_count == 1
+
+    def test_the_pickle_format_keeps_no_reader(self):
+        with override_settings(SPLIT_MONGO_FLAT_STRUCTURE_CACHE=False):
+            self.get_structure()
+            with patch.object(self.cache, "get", wraps=self.cache.get) as cache_get:
+                self.get_structure()
+                self.get_structure()
+        assert cache_get.call_count == 2
+        assert not RequestCache(namespace=FLAT_READERS).data
 
     def test_set_without_a_structure(self):
         CourseStructureCache().set("key", b"\x00" * 100)
