@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.test import TestCase, override_settings
+from edx_toggles.toggles import SettingToggle
 
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.theming import helpers as theming_helpers
@@ -115,6 +116,15 @@ class TestHelpers(TestCase):
                 Mock(return_value=False),
             ):
                 assert not theming_helpers.is_comprehensive_theming_enabled()
+
+    def test_is_comprehensive_theming_enabled_registers_no_toggle(self):
+        """
+        A toggle built per call joins SettingToggle's instance set, which the toggle state
+        report iterates; on another request thread that raises "Set changed size during iteration".
+        """
+        with patch.object(SettingToggle, "_class_instances", set()) as instances:
+            theming_helpers.is_comprehensive_theming_enabled()
+        assert not instances
 
 
 @skip_unless_lms
