@@ -1079,6 +1079,7 @@ class CourseViewTest(DiscussionAPIViewTestMixin, ModuleStoreTestCase):
                 "post_close_reasons": [{"code": "test-close-reason", "label": "Test Close Reason"}],
                 'show_discussions': True,
                 'has_bulk_delete_privileges': False,
+                'can_restore_deleted_content': False,
                 'is_notify_all_learners_enabled': False,
                 'captcha_settings': {'enabled': False, 'site_key': None},
                 'is_email_verified': True,

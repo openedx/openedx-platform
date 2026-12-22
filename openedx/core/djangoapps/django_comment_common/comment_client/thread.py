@@ -22,7 +22,7 @@ class Thread(models.Model):
         'abuse_flaggers', 'resp_skip', 'resp_limit', 'resp_total', 'thread_type',
         'endorsed_responses', 'non_endorsed_responses', 'non_endorsed_resp_total',
         'context', 'last_activity_at', 'closed_by', 'close_reason_code', 'edit_history',
-        'is_spam',
+        'is_spam', 'is_deleted', 'deleted_at', 'deleted_by',
     ]
 
     # updateable_fields are sent in PUT requests
@@ -154,7 +154,8 @@ class Thread(models.Model):
             'resp_skip': kwargs.get('response_skip'),
             'resp_limit': kwargs.get('response_limit'),
             'reverse_order': kwargs.get('reverse_order', False),
-            'merge_question_type_responses': kwargs.get('merge_question_type_responses', False)
+            'merge_question_type_responses': kwargs.get('merge_question_type_responses', False),
+            'show_deleted': kwargs.get('show_deleted') or None,
         }
         request_params = utils.clean_forum_params(request_params)
         course_id = kwargs.get("course_id")

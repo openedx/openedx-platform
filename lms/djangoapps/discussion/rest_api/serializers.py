@@ -257,6 +257,20 @@ class _ContentSerializer(serializers.Serializer):
             None
         )
 
+    def to_representation(self, instance):
+        """
+        Add the details of the deletion if the content is soft deleted.
+        """
+        data = super().to_representation(instance)
+        if instance.get("is_deleted"):
+            data["is_deleted"] = True
+            if _validate_privileged_access(self.context):
+                deleted_by = User.objects.filter(id=instance.get("deleted_by")).first()
+                data["deleted_at"] = instance.get("deleted_at")
+                data["deleted_by"] = deleted_by.username if deleted_by else None
+                data["deleted_by_label"] = self._get_user_label(deleted_by.id) if deleted_by else None
+        return data
+
     def _get_user_label_from_username(self, username):
         """
         Returns role label of user from username
@@ -881,6 +895,10 @@ class UserStatsSerializer(serializers.Serializer):
         if not self.context.get("is_privileged", False):
             data["active_flags"] = None
             data["inactive_flags"] = None
+        elif "deleted_threads" in instance:
+            data["deleted_count"] = (
+                instance["deleted_threads"] + instance["deleted_responses"] + instance["deleted_replies"]
+            )
         return data
 
 
@@ -947,3 +965,22 @@ class CourseMetadataSerailizer(serializers.Serializer):
         child=ReasonCodeSeralizer(),
         help_text="A list of reasons that can be specified by moderators for editing a post, response, or comment",
     )
+
+
+class RestoreContentSerializer(serializers.Serializer):
+    """
+    Serializer for validating a request to restore soft-deleted content.
+    """
+    content_type = serializers.ChoiceField(choices=["thread", "response", "comment"])
+    content_id = serializers.CharField()
+    course_id = CourseKeyField()
+
+    def create(self, validated_data):
+        """
+        Overriden create abstract method
+        """
+
+    def update(self, instance, validated_data):
+        """
+        Overriden update abstract method
+        """

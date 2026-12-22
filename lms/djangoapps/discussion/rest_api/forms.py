@@ -25,6 +25,7 @@ class UserOrdering(TextChoices):
     BY_ACTIVITY = 'activity'
     BY_FLAGS = 'flagged'
     BY_RECENT_ACTIVITY = 'recency'
+    BY_DELETED = 'deleted'
 
 
 class _PaginationForm(Form):
@@ -131,6 +132,7 @@ class CommentListGetForm(_PaginationForm):
     endorsed = ExtendedNullBooleanField(required=False)
     requested_fields = MultiValueField(required=False)
     merge_question_type_responses = BooleanField(required=False)
+    show_deleted = BooleanField(required=False)
 
 
 class UserCommentListGetForm(_PaginationForm):
@@ -163,6 +165,15 @@ class CommentGetForm(_PaginationForm):
     """
     A form to validate query parameters in the comment retrieval endpoint
     """
+    requested_fields = MultiValueField(required=False)
+    show_deleted = BooleanField(required=False)
+
+
+class DeletedContentListGetForm(_PaginationForm):
+    """
+    A form to validate query parameters in the deleted content list endpoint
+    """
+    username = CharField(required=False)
     requested_fields = MultiValueField(required=False)
 
 

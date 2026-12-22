@@ -20,6 +20,7 @@ class Comment(models.Model):
         'closed', 'created_at', 'updated_at', 'depth', 'at_position_list',
         'type', 'commentable_id', 'abuse_flaggers', 'endorsement',
         'child_count', 'edit_history', 'is_spam',
+        'is_deleted', 'deleted_at', 'deleted_by',
     ]
 
     updatable_fields = [
