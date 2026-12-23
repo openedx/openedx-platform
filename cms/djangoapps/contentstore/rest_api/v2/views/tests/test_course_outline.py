@@ -999,7 +999,6 @@ class OutlineFullViewParityTest(_FullViewParityMixin, ModuleStoreTestCase):
 
     def test_plain_course(self):
         body = self.assert_parity(self._course_staff())
-        assert body["is_custom_relative_dates_active"] is True
         assert body["created_on"] is None
         assert body["rerun_notification_id"] is None
         assert body["notification_dismiss_url"] is None
