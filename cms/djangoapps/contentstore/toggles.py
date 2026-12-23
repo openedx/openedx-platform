@@ -141,24 +141,6 @@ def individualize_anonymous_user_id(course_id):
     return INDIVIDUALIZE_ANONYMOUS_USER_ID.is_enabled(course_id)
 
 
-# .. toggle_name: contentstore.use_react_markdown_editor
-# .. toggle_implementation: CourseWaffleFlag
-# .. toggle_default: False
-# .. toggle_description: This flag enables the use of the Markdown editor when creating or editing problems in the authoring MFE
-# .. toggle_use_cases: opt_in
-# .. toggle_creation_date: 2025-4-11
-# .. toggle_tickets: https://openedx.atlassian.net/wiki/spaces/OEPM/pages/4517232656/Re-enable+Markdown+editing+of+CAPA+problems+to+meet+various+use+cases
-ENABLE_REACT_MARKDOWN_EDITOR = CourseWaffleFlag(
-    f'{CONTENTSTORE_NAMESPACE}.use_react_markdown_editor', __name__)
-
-
-def use_react_markdown_editor(course_key):
-    """
-    Returns a boolean if new studio custom pages mfe is enabled
-    """
-    return ENABLE_REACT_MARKDOWN_EDITOR.is_enabled(course_key)
-
-
 # .. toggle_name: contentstore.new_studio_mfe.use_new_video_uploads_page
 # .. toggle_implementation: CourseWaffleFlag
 # .. toggle_default: False

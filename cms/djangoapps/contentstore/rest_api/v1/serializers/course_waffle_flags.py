@@ -30,7 +30,6 @@ class CourseWaffleFlagsSerializer(serializers.Serializer):
     use_new_textbooks_page = serializers.SerializerMethodField()
     use_new_group_configurations_page = serializers.SerializerMethodField()
     enable_course_optimizer = serializers.SerializerMethodField()
-    use_react_markdown_editor = serializers.SerializerMethodField()
     use_video_gallery_flow = serializers.SerializerMethodField()
     enable_course_optimizer_check_prev_run_links = serializers.SerializerMethodField()
     enable_authz_course_authoring = serializers.SerializerMethodField()
@@ -204,13 +203,6 @@ class CourseWaffleFlagsSerializer(serializers.Serializer):
         """
         course_key = self.get_course_key()
         return toggles.enable_course_optimizer(course_key)
-
-    def get_use_react_markdown_editor(self, obj):
-        """
-        Method to get the use_react_markdown_editor waffle flag
-        """
-        course_key = self.get_course_key()
-        return toggles.use_react_markdown_editor(course_key)
 
     def get_use_video_gallery_flow(self, obj):
         """
