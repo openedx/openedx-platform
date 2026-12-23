@@ -29,7 +29,6 @@ class CourseWaffleFlagsSerializer(serializers.Serializer):
     use_new_certificates_page = serializers.SerializerMethodField()
     use_new_textbooks_page = serializers.SerializerMethodField()
     use_new_group_configurations_page = serializers.SerializerMethodField()
-    enable_course_optimizer = serializers.SerializerMethodField()
     use_video_gallery_flow = serializers.SerializerMethodField()
     enable_course_optimizer_check_prev_run_links = serializers.SerializerMethodField()
     enable_authz_course_authoring = serializers.SerializerMethodField()
@@ -196,13 +195,6 @@ class CourseWaffleFlagsSerializer(serializers.Serializer):
         Method to get the use_new_group_configurations_page switch
         """
         return True
-
-    def get_enable_course_optimizer(self, obj):
-        """
-        Method to get the enable_course_optimizer waffle flag
-        """
-        course_key = self.get_course_key()
-        return toggles.enable_course_optimizer(course_key)
 
     def get_use_video_gallery_flow(self, obj):
         """

@@ -37,7 +37,6 @@ from xblock.fields import Scope
 from xblock.utils.studio_editable import StudioContainerWithNestedXBlocksMixin
 
 from cms.djangoapps.contentstore.toggles import (
-    enable_course_optimizer,
     exam_setting_view_enabled,
     libraries_v1_enabled,
     libraries_v2_enabled,
@@ -361,17 +360,13 @@ def get_export_url(course_locator) -> str | None:
     return course_mfe_url if mfe_base_url else None
 
 
-def get_optimizer_url(course_locator) -> str:
+def get_optimizer_url(course_locator) -> str | None:
     """
     Gets course authoring microfrontend URL for optimizer page view.
     """
-    optimizer_url = None
-    if enable_course_optimizer(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/optimizer'
-        if mfe_base_url:
-            optimizer_url = course_mfe_url
-    return optimizer_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/optimizer'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_files_uploads_url(course_locator) -> str:

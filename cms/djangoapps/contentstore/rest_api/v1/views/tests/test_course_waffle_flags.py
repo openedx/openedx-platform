@@ -18,7 +18,6 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
     maxDiff = None  # Show the whole dictionary in the diff
 
     defaults = {
-        "enable_course_optimizer": False,
         "use_new_advanced_settings_page": True,
         "use_new_certificates_page": True,
         "use_new_course_outline_page": True,
@@ -44,11 +43,6 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
     def setUp(self):
         super().setUp()
         WaffleFlagCourseOverrideModel.objects.create(
-            waffle_flag=toggles.ENABLE_COURSE_OPTIMIZER.name,
-            course_id=self.course.id,
-            enabled=True,
-        )
-        WaffleFlagCourseOverrideModel.objects.create(
             waffle_flag=toggles.ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS.name,
             course_id=self.course.id,
             enabled=True,
@@ -67,6 +61,5 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
         response = self.client.get(url)
         assert response.data == {
             **self.defaults,
-            "enable_course_optimizer": True,
             "enable_course_optimizer_check_prev_run_links": True,
         }
