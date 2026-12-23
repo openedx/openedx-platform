@@ -39,7 +39,6 @@ from edx_django_utils.monitoring import (
 )
 from opaque_keys import OpaqueKey
 from opaque_keys.edx.locator import (
-    BlockUsageLocator,
     LibraryContainerLocator,
     LibraryLocatorV2,
     LibraryUsageLocatorV2,
@@ -67,16 +66,9 @@ from openedx_events.content_authoring.signals import (
 from openedx_tagging import api as tagging_api
 from user_tasks.models import UserTaskArtifact
 from user_tasks.tasks import UserTask, UserTaskStatus
-from xblock.fields import Scope
-from xblock_problem import ProblemBlock
 
 from cms.djangoapps.contentstore.storage import course_import_export_storage
 from openedx.core.lib import ensure_cms
-from xmodule.library_content_block import ANY_CAPA_TYPE_VALUE, LegacyLibraryContentBlock
-from xmodule.modulestore import ModuleStoreEnum
-from xmodule.modulestore.django import modulestore
-from xmodule.modulestore.exceptions import ItemNotFoundError
-from xmodule.modulestore.mixed import MixedModuleStore
 
 from . import api
 from .models import ContentLibrary
@@ -394,178 +386,6 @@ def send_events_after_publish(publish_log_id: int, library_key_str: str) -> None
     ]
     if not newly_published_or_unpublished_entity_ids:
         emit_collections_updated(library, entity_ids=newly_published_or_unpublished_entity_ids)
-
-
-def _filter_child(store, usage_key, capa_type):
-    """
-    Return whether this block is both a problem and has a `capa_type` which is included in the filter.
-    """
-    if usage_key.block_type != "problem":
-        return False
-
-    descriptor = store.get_item(usage_key, depth=0)
-    assert isinstance(descriptor, ProblemBlock)
-    return capa_type in descriptor.problem_types
-
-
-def _problem_type_filter(store, library, capa_type):
-    """ Filters library children by capa type."""
-    return [key for key in library.children if _filter_child(store, key, capa_type)]
-
-
-class LibrarySyncChildrenTask(UserTask):  # pylint: disable=abstract-method
-    """
-    Base class for tasks which operate upon library_content children.
-    """
-
-    @classmethod
-    def generate_name(cls, arguments_dict) -> str:
-        """
-        Create a name for this particular import task instance.
-
-        Should be both:
-        a. semi human-friendly
-        b. something we can query in order to determine whether the dest block has a task in progress
-
-        Arguments:
-            arguments_dict (dict): The arguments given to the task function
-        """
-        key = arguments_dict['dest_block_id']
-        return f'Updating {key} from library'
-
-
-
-@shared_task(base=LibrarySyncChildrenTask, bind=True)
-def sync_from_library(
-    self: LibrarySyncChildrenTask,
-    user_id: int,
-    dest_block_id: str,
-    library_version: str | None,
-) -> None:
-    """
-    Celery task to update the children of the library_content block at `dest_block_id`.
-
-    FIXME: this is related to legacy modulestore libraries and shouldn't be part of the
-    openedx.core.djangoapps.content_libraries app, which is the app for v2 libraries.
-    """
-    store = modulestore()
-    dest_block = store.get_item(BlockUsageLocator.from_string(dest_block_id))
-    _sync_children(
-        task=self,
-        store=store,
-        user_id=user_id,
-        dest_block=dest_block,
-        library_version=library_version,
-    )
-
-
-@shared_task(base=LibrarySyncChildrenTask, bind=True)
-def duplicate_children(
-    self: LibrarySyncChildrenTask,
-    user_id: int,
-    source_block_id: str,
-    dest_block_id: str,
-) -> None:
-    """
-    Celery task to duplicate the children from `source_block_id` to `dest_block_id`.
-
-    FIXME: this is related to legacy modulestore libraries and shouldn't be part of the
-    openedx.core.djangoapps.content_libraries app, which is the app for v2 libraries.
-    """
-    store = modulestore()
-    # First, populate the destination block with children imported from the library.
-    # It's important that _sync_children does this at the currently-set version of the dest library
-    # (someone may be duplicating an out-of-date block).
-    dest_block = store.get_item(BlockUsageLocator.from_string(dest_block_id))
-    _sync_children(
-        task=self,
-        store=store,
-        user_id=user_id,
-        dest_block=dest_block,
-        library_version=dest_block.source_library_version,
-    )
-    # Then, copy over any overridden settings the course author may have applied to the blocks.
-    source_block = store.get_item(BlockUsageLocator.from_string(source_block_id))
-    with store.bulk_operations(source_block.scope_ids.usage_id.context_key):
-        try:
-            TASK_LOGGER.info('Copying Overrides from %s to %s', source_block_id, dest_block_id)
-            _copy_overrides(store=store, user_id=user_id, source_block=source_block, dest_block=dest_block)
-        except Exception as exception:  # pylint: disable=broad-except
-            TASK_LOGGER.exception('Error Copying Overrides from %s to %s', source_block_id, dest_block_id)
-            if self.status.state != UserTaskStatus.FAILED:
-                self.status.fail({'raw_error_msg': str(exception)})
-
-
-def _sync_children(
-    task: LibrarySyncChildrenTask,
-    store: MixedModuleStore,
-    user_id: int,
-    dest_block: LegacyLibraryContentBlock,
-    library_version: str | None,
-) -> None:
-    """
-    Implementation helper for `sync_from_library` and `duplicate_children` Celery tasks.
-
-    Can update children with a specific library `library_version`, or latest (`library_version=None`).
-
-    FIXME: this is related to legacy modulestore libraries and shouldn't be part of the
-    openedx.core.djangoapps.content_libraries app, which is the app for v2 libraries.
-    """
-    source_blocks = []
-    library_key = dest_block.source_library_key.for_branch(
-        ModuleStoreEnum.BranchName.library
-    ).for_version(library_version)
-    try:
-        library = store.get_library(library_key, remove_version=False, remove_branch=False, head_validation=False)
-    except ItemNotFoundError:
-        task.status.fail(f"Requested library {library_key} not found.")
-        return
-    filter_children = (dest_block.capa_type != ANY_CAPA_TYPE_VALUE)
-    if filter_children:
-        # Apply simple filtering based on CAPA problem types:
-        source_blocks.extend(_problem_type_filter(store, library, dest_block.capa_type))
-    else:
-        source_blocks.extend(library.children)
-    with store.bulk_operations(dest_block.scope_ids.usage_id.context_key):
-        try:
-            dest_block.source_library_version = str(library.location.library_key.version_guid)
-            store.update_item(dest_block, user_id)
-            dest_block.children = store.copy_from_template(
-                source_blocks, dest_block.location, user_id, head_validation=True
-            )
-            # ^-- copy_from_template updates the children in the DB
-            # but we must also set .children here to avoid overwriting the DB again
-        except Exception as exception:  # pylint: disable=broad-except
-            TASK_LOGGER.exception('Error importing children for %s', dest_block.scope_ids.usage_id, exc_info=True)
-            if task.status.state != UserTaskStatus.FAILED:
-                task.status.fail({'raw_error_msg': str(exception)})
-            raise
-
-
-def _copy_overrides(
-    store: MixedModuleStore,
-    user_id: int,
-    source_block: LegacyLibraryContentBlock,
-    dest_block: LegacyLibraryContentBlock
-) -> None:
-    """
-    Copy any overrides the user has made on children of `source` over to the children of `dest_block`, recursively.
-
-    FIXME: this is related to legacy modulestore libraries and shouldn't be part of the
-    openedx.core.djangoapps.content_libraries app, which is the app for v2 libraries.
-    """
-    for field in source_block.fields.values():
-        if field.scope == Scope.settings and field.is_set_on(source_block):
-            setattr(dest_block, field.name, field.read_from(source_block))
-    if source_block.has_children:
-        for source_child_key, dest_child_key in zip(source_block.children, dest_block.children):  # noqa: B905
-            _copy_overrides(
-                store=store,
-                user_id=user_id,
-                source_block=store.get_item(source_child_key),
-                dest_block=store.get_item(dest_child_key),
-            )
-    store.update_item(dest_block, user_id)
 
 
 class LibraryBackupTask(UserTask):  # pylint: disable=abstract-method

@@ -141,7 +141,6 @@ TEST_DATA_DIR = settings.COMMON_TEST_DATA_ROOT
 @XBlock.needs('rebind_user')
 @XBlock.needs('completion')
 @XBlock.needs('i18n')
-@XBlock.needs('library_tools')
 @XBlock.needs('partitions')
 @XBlock.needs('settings')
 @XBlock.needs('user_tags')
@@ -2397,7 +2396,6 @@ class LMSXBlockServiceBindingTest(LMSXBlockServiceMixin):
         'rebind_user',
         'completion',
         'i18n',
-        'library_tools',
         'partitions',
         'settings',
         'user_tags',

@@ -19,7 +19,6 @@ from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content_libraries import api as lib_api
 from openedx.core.djangolib.testing.utils import skip_unless_cms
 from xmodule.library_content_block import ANY_CAPA_TYPE_VALUE, LegacyLibraryContentBlock
-from xmodule.library_tools import LegacyLibraryToolsService
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.tests.factories import CourseFactory, LibraryFactory
 from xmodule.modulestore.tests.utils import MixedSplitTestCase
@@ -41,7 +40,6 @@ class LegacyLibraryContentTest(MixedSplitTestCase):
     def setUp(self):
         super().setUp()
         self.user_id = UserFactory().id
-        self.tools = LegacyLibraryToolsService(self.store, self.user_id)
         self.library = LibraryFactory.create(modulestore=self.store)
         self.lib_blocks = [
             self.make_block(
@@ -62,7 +60,6 @@ class LegacyLibraryContentTest(MixedSplitTestCase):
             max_count=1,
             source_library_id=str(self.library.location.library_key)
         )
-        self.lc_block.runtime._services.update({'library_tools': self.tools})  # pylint: disable=protected-access
 
     def _sync_lc_block_from_library(self, upgrade_to_latest=False):
         """
@@ -80,7 +77,6 @@ class LegacyLibraryContentTest(MixedSplitTestCase):
         Bind a block (part of self.course) so we can access student-specific data.
         """
         prepare_block_runtime(block.runtime, course_id=block.location.course_key)
-        block.runtime._services.update({'library_tools': self.tools})  # pylint: disable=protected-access
 
         def get_block(descriptor):
             """Mocks module_system get_block function"""
