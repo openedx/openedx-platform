@@ -152,7 +152,6 @@ ENTRANCE_EXAMS = True
 
 # Courseware Search Index
 ENABLE_COURSEWARE_INDEX = True
-ENABLE_LIBRARY_INDEX = True
 
 ########################## AUTHOR PERMISSION #######################
 ENABLE_CREATOR_GROUP = False

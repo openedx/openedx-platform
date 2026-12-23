@@ -153,7 +153,6 @@ XBLOCK_SETTINGS.update({'VideoBlock': {'licensing_enabled': True}})  # noqa: F40
 
 ################################ SEARCH INDEX ################################
 ENABLE_COURSEWARE_INDEX = True
-ENABLE_LIBRARY_INDEX = False
 SEARCH_ENGINE = "search.elastic.ElasticSearchEngine"
 
 ELASTIC_SEARCH_CONFIG = [

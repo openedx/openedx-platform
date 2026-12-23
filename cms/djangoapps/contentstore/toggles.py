@@ -25,19 +25,6 @@ EXPORT_GIT = SettingToggle(
 CONTENTSTORE_NAMESPACE = 'contentstore'
 CONTENTSTORE_LOG_PREFIX = 'Contentstore: '
 
-# .. toggle_name: contentstore.split_library_on_studio_dashboard
-# .. toggle_implementation: WaffleFlag
-# .. toggle_default: False
-# .. toggle_description: Enables data new view for library on studio dashboard.
-# .. toggle_use_cases: open_edx
-# .. toggle_creation_date: 2020-07-8
-# .. toggle_tickets: TNL-7536
-SPLIT_LIBRARY_ON_DASHBOARD = WaffleFlag(
-    f'{CONTENTSTORE_NAMESPACE}.split_library_on_studio_dashboard',
-    __name__,
-    CONTENTSTORE_LOG_PREFIX,
-)
-
 # .. toggle_name: contentstore.bypass_olx_failure
 # .. toggle_implementation: WaffleFlag
 # .. toggle_default: False
@@ -51,13 +38,6 @@ BYPASS_OLX_FAILURE = WaffleFlag(
     __name__,
     CONTENTSTORE_LOG_PREFIX,
 )
-
-
-def split_library_view_on_dashboard():
-    """
-    check if data new view for library is enabled on studio dashboard.
-    """
-    return SPLIT_LIBRARY_ON_DASHBOARD.is_enabled()
 
 
 def bypass_olx_failure_enabled():
@@ -249,34 +229,6 @@ def default_enable_flexible_peer_openassessments(course_key):
 ENABLE_CONTENT_LIBRARIES = SettingToggle(
     "ENABLE_CONTENT_LIBRARIES", default=True, module_name=__name__
 )
-
-# .. toggle_name: contentstore.new_studio_mfe.disable_legacy_libraries
-# .. toggle_implementation: WaffleFlag
-# .. toggle_default: False
-# .. toggle_description: Hides legacy (v1) Libraries tab in Authoring MFE.
-#    This toggle interacts with ENABLE_CONTENT_LIBRARIES toggle: if this is disabled, then legacy libraries are also
-#    disabled.
-# .. toggle_use_cases: open_edx
-# .. toggle_creation_date: 2024-10-02
-# .. toggle_target_removal_date: 2025-04-09
-# .. toggle_tickets: https://github.com/openedx/frontend-app-authoring/issues/1334
-# .. toggle_warning: Legacy libraries are deprecated in Sumac, cf https://github.com/openedx/edx-platform/issues/32457
-DISABLE_LEGACY_LIBRARIES = WaffleFlag(
-    f'{CONTENTSTORE_NAMESPACE}.new_studio_mfe.disable_legacy_libraries',
-    __name__,
-    CONTENTSTORE_LOG_PREFIX,
-)
-
-
-def libraries_v1_enabled():
-    """
-    Returns a boolean if Libraries V2 is enabled in the new Studio Home.
-    """
-    return (
-        ENABLE_CONTENT_LIBRARIES.is_enabled() and
-        not DISABLE_LEGACY_LIBRARIES.is_enabled()
-    )
-
 
 # .. toggle_name: contentstore.new_studio_mfe.disable_new_libraries
 # .. toggle_implementation: WaffleFlag
