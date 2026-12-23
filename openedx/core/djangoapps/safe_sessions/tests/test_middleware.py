@@ -590,6 +590,12 @@ class TestTrackRequestUserChanges(TestCase):
     that the correct messages are written.
     """
 
+    def setUp(self):
+        super().setUp()
+        # get_mock_request() makes its request crum's current one. Clear it, or
+        # later tests in this process see a request whose user has no id.
+        self.addCleanup(set_current_request, None)
+
     def test_initial_user_setting_tracking(self):
         request = get_mock_request()
         del request.user
