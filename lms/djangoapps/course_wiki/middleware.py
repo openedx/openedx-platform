@@ -1,6 +1,7 @@
 """Middleware for course_wiki"""
 
 
+from contextvars import ContextVar
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -16,6 +17,10 @@ from lms.djangoapps.courseware.access import has_access
 from lms.djangoapps.courseware.courses import get_course_overview_with_access, get_course_with_access
 from openedx.core.lib.request_utils import course_id_from_url
 from xmodule.modulestore.django import modulestore
+
+wiki_prefix = ContextVar('wiki_prefix', default='')
+# django-wiki passes every wiki url through this hook
+reverse._transform_url = lambda url: wiki_prefix.get() + url  # pylint: disable=protected-access
 
 
 class WikiAccessMiddleware(MiddlewareMixin):
@@ -73,10 +78,7 @@ class WikiAccessMiddleware(MiddlewareMixin):
 
         if course_id:
             # This is a /courses/org/name/run/wiki request
-            course_path = f"/courses/{str(course_id)}"
-            # HACK: django-wiki monkeypatches the reverse function to enable
-            # urls to be rewritten
-            reverse._transform_url = lambda url: course_path + url  # pylint: disable=protected-access
+            wiki_prefix.set(f"/courses/{course_id}")
             # Authorization Check
             # Let's see if user is enrolled or the course allows for public access
             try:
@@ -119,11 +121,10 @@ class WikiAccessMiddleware(MiddlewareMixin):
         Modify the redirect from /wiki/123 to /course/foo/bar/wiki/123/
         if the referrer comes from a course page
         """
+        wiki_prefix.set('')
         if response.status_code == 302 and response['Location'].startswith('/wiki/'):
             wiki_path = urlparse(response['Location']).path.split('/wiki/', 1)[1]
 
             response = self._redirect_from_referrer(request, wiki_path) or response
 
-        # END HACK: _transform_url must be set to a no-op function after it's done its work
-        reverse._transform_url = lambda url: url  # pylint: disable=protected-access
         return response

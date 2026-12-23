@@ -915,6 +915,24 @@ CELERY_DEFAULT_EXCHANGE = Derived(lambda settings: f'edx.{settings.SERVICE_VARIA
 CELERY_DEFAULT_QUEUE = Derived(lambda settings: settings.DEFAULT_PRIORITY_QUEUE)
 CELERY_DEFAULT_ROUTING_KEY = CELERY_DEFAULT_QUEUE = Derived(lambda settings: settings.DEFAULT_PRIORITY_QUEUE)
 
+# .. toggle_name: CELERY_WORKER_WARM_UP_AND_FREEZE_GC
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: True
+# .. toggle_description: When True, a Celery worker's main process builds the URL reverse-lookup
+#   table and loads the modulestore classes once it has loaded the application, then freezes every
+#   object created so far (gc.freeze()) so that later garbage collections skip them. It does this
+#   before it starts its pool, so every pool process forked from it inherits it, and keeps sharing
+#   the frozen objects' memory with it instead of copying it. Set this to False to skip all of that.
+#   See openedx/core/lib/celery/worker_warmup.py for the details.
+# .. toggle_use_cases: open_edx, temporary
+# .. toggle_creation_date: 2026-11-30
+# .. toggle_target_removal_date: 2027-03-01
+# .. toggle_warning: This only applies to ``celery worker`` processes. It has no effect on web
+#   servers, management commands, ``celery beat``, or tasks run eagerly. Pool processes that
+#   aren't forked from the main process (worker_pool_start_method = "spawn") don't inherit it.
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/issues/39517
+CELERY_WORKER_WARM_UP_AND_FREEZE_GC = True
+
 # Checks run in normal mode by the heartbeat djangoapp
 HEARTBEAT_CHECKS = [
     'openedx.core.djangoapps.heartbeat.default_checks.check_modulestore',
@@ -1930,23 +1948,41 @@ MODULESTORE_FIELD_OVERRIDE_PROVIDERS = ()
 
 ############################# Micro-frontends ##############################
 
-# .. setting_name: ACCOUNT_MICROFRONTEND_URL
+# .. setting_name: FRONTEND_SITE_URL
 # .. setting_default: None
+# .. setting_description: Origin (scheme, host and port, no path or trailing slash) of the
+#     frontend site that serves the apps built on frontend-base, each under its own path. When
+#     set, the URL setting of every app the site serves defaults to that app's path on the site,
+#     e.g. LEARNING_MICROFRONTEND_URL to FRONTEND_SITE_URL + "/learning". Setting one of those
+#     URL settings directly still overrides its default.
+FRONTEND_SITE_URL = None
+
+
+def frontend_site_url(url_path):
+    """
+    Return a Derived setting for `url_path` on the frontend site, or None when FRONTEND_SITE_URL is not set.
+    """
+    return Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}{url_path}" if settings.FRONTEND_SITE_URL else None)
+
+
+# .. setting_name: ACCOUNT_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/account/", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based account settings page.
 # .. setting_warning: Also set site's ENABLE_ACCOUNT_MICROFRONTEND and
 #     account.redirect_to_microfrontend waffle flag
-ACCOUNT_MICROFRONTEND_URL = None
+ACCOUNT_MICROFRONTEND_URL = frontend_site_url("/account/")
 
 # .. setting_name: LEARNING_MICROFRONTEND_URL
-# .. setting_default: None
-# .. setting_description: Base URL of the micro-frontend-based courseware page.
-LEARNING_MICROFRONTEND_URL = None
+# .. setting_default: FRONTEND_SITE_URL + "/learning", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based courseware page, with no trailing
+#     slash, because other URLs are built by appending to it.
+LEARNING_MICROFRONTEND_URL = frontend_site_url("/learning")
 
 # .. setting_name: DISCUSSIONS_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/discussions", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based discussions page.
 # .. setting_warning: Also set site's courseware.discussions_mfe waffle flag.
-DISCUSSIONS_MICROFRONTEND_URL = None
+DISCUSSIONS_MICROFRONTEND_URL = frontend_site_url("/discussions")
 
 # .. setting_name: DISCUSSIONS_MFE_FEEDBACK_URL
 # .. setting_default: None
@@ -1965,9 +2001,10 @@ DISCUSSIONS_MFE_FEEDBACK_URL = None
 ENABLE_DYNAMIC_REGISTRATION_FIELDS = False
 
 # .. setting_name: LEARNER_HOME_MICROFRONTEND_URL
-# .. setting_default: None
-# .. setting_description: Base URL of the micro-frontend-based learner home page.
-LEARNER_HOME_MICROFRONTEND_URL = None
+# .. setting_default: FRONTEND_SITE_URL + "/learner-dashboard/", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based learner home page. The trailing
+#     slash is needed for the page to load.
+LEARNER_HOME_MICROFRONTEND_URL = frontend_site_url("/learner-dashboard/")
 
 # .. setting_name: COURSE_AUTHORING_MICROFRONTEND_URL
 # .. setting_default: None
@@ -1975,9 +2012,14 @@ LEARNER_HOME_MICROFRONTEND_URL = None
 COURSE_AUTHORING_MICROFRONTEND_URL = None
 
 # .. setting_name: ADMIN_CONSOLE_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/admin-console", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based admin console page.
-ADMIN_CONSOLE_MICROFRONTEND_URL = None
+ADMIN_CONSOLE_MICROFRONTEND_URL = frontend_site_url("/admin-console")
+
+# .. setting_name: CATALOG_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/catalog", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based course catalog page.
+CATALOG_MICROFRONTEND_URL = frontend_site_url("/catalog")
 
 ################################## Swift ###################################
 
@@ -2115,33 +2157,6 @@ XBLOCK_MIXINS = (
     XModuleMixin,
     EditInfoMixin,
 )
-
-######################## Built-in Blocks Extraction ########################
-
-# The following Django settings flags have been introduced temporarily to facilitate
-# the rollout of the extracted built-in Blocks. Flags will use to toggle between
-# the old and new block quickly without putting course content or user state at risk.
-#
-# Ticket: https://github.com/openedx/edx-platform/issues/35308
-
-# .. toggle_name: USE_EXTRACTED_ANNOTATABLE_BLOCK
-# .. toggle_default: True
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted annotatable XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_ANNOTATABLE_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_PROBLEM_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Problem XBlock, which has been shifted to the 'openedx/xblocks-core' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2026-04-10
-USE_EXTRACTED_PROBLEM_BLOCK = True
 
 ############################## Marketing Site ##############################
 

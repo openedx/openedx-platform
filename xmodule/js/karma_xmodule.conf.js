@@ -24,16 +24,9 @@ var options = {
         {pattern: 'common_static/common/js/vendor/underscore.js', included: true},
         {pattern: 'common_static/common/js/vendor/backbone.js', included: true},
         {pattern: 'common_static/js/vendor/CodeMirror/codemirror.js', included: true},
-        {pattern: 'common_static/js/vendor/draggabilly.js'},
         {pattern: 'common_static/common/js/vendor/jquery.js', included: true},
         {pattern: 'common_static/common/js/vendor/jquery-migrate.js', included: true},
-        {pattern: 'common_static/js/vendor/jquery.cookie.js', included: true},
-        {pattern: 'common_static/js/vendor/jquery.leanModal.js', included: true},
-        {pattern: 'common_static/js/vendor/jquery.timeago.js', included: true},
         {pattern: 'common_static/js/vendor/jquery-ui.min.js', included: true},
-        {pattern: 'common_static/js/vendor/jquery.ui.draggable.js', included: true},
-        {pattern: 'common_static/js/vendor/json2.js', included: true},
-        {pattern: 'common_static/common/js/vendor/moment-with-locales.js', included: true},
         {pattern: 'common_static/js/vendor/tinymce/js/tinymce/jquery.tinymce.min.js', included: true},
         {pattern: 'common_static/js/vendor/tinymce/js/tinymce/tinymce.full.min.js', included: true},
         {pattern: 'common_static/js/src/accessibility_tools.js', included: true},
@@ -44,10 +37,8 @@ var options = {
         {pattern: 'public/js/split_test_staff.js', included: true},
 
         // Load test utilities
-        {pattern: 'common_static/js/vendor/jasmine-imagediff.js', included: true},
         {pattern: 'common_static/common/js/spec_helpers/jasmine-waituntil.js', included: true},
         {pattern: 'common_static/common/js/spec_helpers/jasmine-extensions.js', included: true},
-        {pattern: 'common_static/common/js/vendor/sinon.js', included: true},
 
         // Load the edX global namespace before RequireJS is installed
         {pattern: 'common_static/edx-ui-toolkit/js/utils/global-loader.js', included: true},
@@ -72,7 +63,7 @@ var options = {
         {pattern: 'src/javascript_loader.js', included: true},
         {pattern: 'src/collapsible.js', included: true},
         // Load everything else
-        {pattern: 'src/**/*/!(poll|time).js', included: true}
+        {pattern: 'src/**/*/*.js', included: true}
     ],
 
     specFiles: [

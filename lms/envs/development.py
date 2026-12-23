@@ -8,11 +8,13 @@ More updates, including updated documentation will be added as we get closer to 
 Breaking changes are likely.
 """
 
+import os
+
 #Helpers for loading plugins and their settings.
 from edx_django_utils.plugins import add_plugins
 
 from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
-from openedx.core.lib.derived import derive_settings
+from openedx.core.lib.derived import Derived, derive_settings
 
 # Use the common file as the starting point.
 # pylint: disable=wildcard-import
@@ -90,64 +92,48 @@ JWT_AUTH.update({  # noqa: F405
 
 # Dealing with CORS
 CORS_ALLOW_CREDENTIALS = True
-# Each development MFE is served under apps.local.openedx.io on its own port. Every MFE fetches its
-# config from the LMS MFE Config API, so each origin must be allowed here for that cross-origin
-# request to succeed.
+# The frontend site (every app on frontend-base) and each MFE not yet on frontend-base call the LMS
+# cross-origin, so each of their origins must be allowed here. See "MFE Development URLs" below.
 CORS_ORIGIN_WHITELIST = (
-    "http://apps.local.openedx.io:1984",  # communications
+    Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
     "http://apps.local.openedx.io:1993",  # ora-grading
-    "http://apps.local.openedx.io:1994",  # gradebook
-    "http://apps.local.openedx.io:1995",  # profile
-    "http://apps.local.openedx.io:1996",  # learner-dashboard
-    "http://apps.local.openedx.io:1997",  # account
-    "http://apps.local.openedx.io:1998",  # catalog
-    "http://apps.local.openedx.io:1999",  # authn
-    "http://apps.local.openedx.io:2000",  # learning
     "http://apps.local.openedx.io:2001",  # authoring (Studio)
-    "http://apps.local.openedx.io:2002",  # discussions
-    "http://apps.local.openedx.io:2025",  # admin-console
 )
 
 # Post-login/logout redirects back to an MFE are only honored when the target host is whitelisted
 # here (entries are host:port, no scheme). Mirrors the MFE origins allowed for CORS above.
 LOGIN_REDIRECT_WHITELIST = [
-    "apps.local.openedx.io:1984",  # communications
+    # frontend-base site (all migrated apps)
+    Derived(lambda settings: settings.FRONTEND_SITE_URL.split("://", 1)[-1]),
     "apps.local.openedx.io:1993",  # ora-grading
-    "apps.local.openedx.io:1994",  # gradebook
-    "apps.local.openedx.io:1995",  # profile
-    "apps.local.openedx.io:1996",  # learner-dashboard
-    "apps.local.openedx.io:1997",  # account
-    "apps.local.openedx.io:1998",  # catalog
-    "apps.local.openedx.io:1999",  # authn
-    "apps.local.openedx.io:2000",  # learning
     "apps.local.openedx.io:2001",  # authoring (Studio)
-    "apps.local.openedx.io:2002",  # discussions
-    "apps.local.openedx.io:2025",  # admin-console
+]
+
+# Unsafe (POST/PUT/PATCH/DELETE) requests from the frontend site undergo Django's CSRF origin
+# check, so its origin must be trusted here or the LMS rejects them with a 403 ("Origin checking
+# failed"). The base default is an empty list (openedx/envs/common.py).
+CSRF_TRUSTED_ORIGINS = [
+    Derived(lambda settings: settings.FRONTEND_SITE_URL),  # frontend-base site (all migrated apps)
 ]
 
 # Cookie Related Settings
 SESSION_COOKIE_DOMAIN = '.local.openedx.io'
+# The LMS and Studio share SESSION_COOKIE_DOMAIN, so they need different session cookie names or
+# each one overwrites the other's session (logging in to Studio would log you out of the LMS).
+SESSION_COOKIE_NAME = 'lms_sessionid'
 
 # MFE Development URLs
-# One URL per development MFE, ordered by port, each served under apps.local.openedx.io.
-COMMUNICATIONS_MICROFRONTEND_URL = "http://apps.local.openedx.io:1984/communications"
+# Apps built on frontend-base are all served by one frontend site, each under its own path. In
+# development that is the site's dev server (e.g. frontend-template-site's `npm run dev`) at
+# apps.local.openedx.io:8080. The URL of every app the site serves defaults to its path on
+# FRONTEND_SITE_URL (see openedx/envs/common.py and lms/envs/common.py), as do the site's entries
+# in the allow-lists above, so a settings file built on this one only has to change
+# FRONTEND_SITE_URL (see "Derive any derived settings" at the bottom of this file).
+FRONTEND_SITE_URL = "http://apps.local.openedx.io:8080"
+
+# MFEs not yet on frontend-base still run their own dev server, one port each.
 ORA_GRADING_MICROFRONTEND_URL = "http://apps.local.openedx.io:1993/ora-grading"
-WRITABLE_GRADEBOOK_URL = "http://apps.local.openedx.io:1994/gradebook"
-PROFILE_MICROFRONTEND_URL = "http://apps.local.openedx.io:1995/profile/u/"
-# This one needs a trailing slash to load correctly right now.
-LEARNER_HOME_MICROFRONTEND_URL = "http://apps.local.openedx.io:1996/learner-dashboard/"
-ACCOUNT_MICROFRONTEND_URL = "http://apps.local.openedx.io:1997/account/"
-CATALOG_MICROFRONTEND_URL = "http://apps.local.openedx.io:1998/catalog"
-AUTHN_MICROFRONTEND_URL = "http://apps.local.openedx.io:1999/authn"
-# Host (no scheme) used to build password-reset / account-recovery email links when the authn MFE
-# is enabled (ENABLE_AUTHN_MICROFRONTEND). Paired with AUTHN_MICROFRONTEND_URL above.
-AUTHN_MICROFRONTEND_DOMAIN = "apps.local.openedx.io:1999/authn"
-# This one explicitly needs to not have a trailing slash because of how it's used to make other
-# urls.
-LEARNING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2000/learning"
 COURSE_AUTHORING_MICROFRONTEND_URL = "http://apps.local.openedx.io:2001/authoring"
-DISCUSSIONS_MICROFRONTEND_URL = "http://apps.local.openedx.io:2002/discussions"
-ADMIN_CONSOLE_MICROFRONTEND_URL = "http://apps.local.openedx.io:2025/admin-console"
 
 # Shared backend URLs served to all MFEs via the MFE Config API (GET /api/mfe_config/v1). An MFE
 # that sets MFE_CONFIG_API_URL fetches this at startup and merges it *over* its build-time .env
@@ -168,6 +154,12 @@ MFE_CONFIG = {
 #######################################################################################################################
 #### DERIVE ANY DERIVED SETTINGS
 ####
+# derive_settings replaces every Derived value in this module with its result, and a value can only
+# be derived once. So derive (and add plugin settings, which may read derived values) only when
+# Django was pointed at this file directly. A settings file that builds on this one with
+# `from lms.envs.development import *` still gets the Derived values, can override what they are
+# derived from (e.g. FRONTEND_SITE_URL), and must end with these same two calls itself.
 
-derive_settings(__name__)
-add_plugins(__name__, ProjectType.LMS, SettingsType.DEVSTACK)
+if os.environ.get("DJANGO_SETTINGS_MODULE") == __name__:
+    derive_settings(__name__)
+    add_plugins(__name__, ProjectType.LMS, SettingsType.DEVSTACK)

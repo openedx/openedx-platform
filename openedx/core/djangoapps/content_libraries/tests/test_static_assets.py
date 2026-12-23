@@ -3,6 +3,7 @@ Tests for static asset files in openedx_content-based Content Libraries
 """
 from uuid import UUID
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test.utils import override_settings
 from opaque_keys.edx.keys import UsageKey
 
@@ -114,6 +115,83 @@ class ContentLibrariesStaticAssetsTest(ContentLibrariesRestApiTest):
         self._commit_library_changes(library["id"])
         check_sjson()
         check_download()
+
+    def _add_library_video(self, slug):
+        """
+        Create a library with one video block and return the block's usage key.
+        """
+        library = self._create_library(slug=slug, title="Transcripts Test Library")
+        return self._add_block_to_library(library["id"], "video", "video1")["id"]
+
+    def _assert_transcript_readable(self, block_id):
+        """
+        Check that Studio and the video player can both read the English transcript.
+        """
+        studio_url = self._get_block_handler_url(block_id, "studio_transcript")
+        response = self.client.get(studio_url + "translation", {"language_code": "en"})
+        assert response.status_code == 200
+        assert response.content == TRANSCRIPT_DATA
+
+        player_url = self._get_block_handler_url(block_id, "transcript")
+        response = self.client.get(player_url + "translation/en")
+        assert response.status_code == 200
+        assert "Welcome to edX" in response.content.decode("utf-8")
+
+    def _delete_transcript(self, block_id):
+        """
+        Delete the English transcript through the Studio transcript handler.
+        """
+        studio_url = self._get_block_handler_url(block_id, "studio_transcript")
+        response = self.client.delete(
+            studio_url + "translation",
+            data='{"lang": "en", "edx_video_id": ""}',
+            content_type="application/json",
+        )
+        assert response.status_code == 200
+
+    def test_video_transcript_upload_download_delete(self):
+        """
+        Test that a transcript uploaded to a library video can be read back and deleted.
+        """
+        block_id = self._add_library_video("transcript-upload-lib")
+        studio_url = self._get_block_handler_url(block_id, "studio_transcript")
+
+        response = self.client.post(studio_url + "translation", {
+            "language_code": "en",
+            "new_language_code": "en",
+            "edx_video_id": "",
+            "file": SimpleUploadedFile("en.srt", TRANSCRIPT_DATA, content_type="application/x-subrip"),
+        })
+        assert response.status_code == 201
+
+        # The field holds the bare file name, and the file lives in the static/ folder.
+        assert self._get_library_block_fields(block_id)["metadata"]["transcripts"] == {"en": "transcript-en.srt"}
+        assert [f["path"] for f in self._get_library_block_assets(block_id)] == ["static/transcript-en.srt"]
+        self._assert_transcript_readable(block_id)
+
+        self._delete_transcript(block_id)
+        assert "transcripts" not in self._get_library_block_fields(block_id)["metadata"]
+        assert self._get_library_block_assets(block_id) == []
+
+    def test_video_transcript_with_static_prefix(self):
+        """
+        Test that a video whose transcripts field still holds the "static/" prefix
+        (stored by uploads before the fix) can be read and deleted.
+        """
+        block_id = self._add_library_video("transcript-legacy-lib")
+        self._set_library_block_olx(block_id, """
+            <video
+                youtube_id_1_0="3_yD_cEKoCk"
+                display_name="Video uploaded before the fix"
+                download_track="true"
+                transcripts='{"en": "static/transcript-en.srt"}'
+            />
+        """)
+        self._set_library_block_asset(block_id, "static/transcript-en.srt", TRANSCRIPT_DATA)
+        self._assert_transcript_readable(block_id)
+
+        self._delete_transcript(block_id)
+        assert self._get_library_block_assets(block_id) == []
 
 
 @override_settings(CORS_ORIGIN_WHITELIST=["https://example.com/", "https://example2.com/"])
