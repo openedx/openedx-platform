@@ -2671,7 +2671,9 @@ Kako ste danas?
 
 
 @ddt.ddt
-@patch.object(settings, 'YOUTUBE', create=True, new={
+# No create=True on these: with it, mock can delete the real setting on exit
+# instead of restoring it, for the rest of the process.
+@patch.object(settings, 'YOUTUBE', new={
     # YouTube JavaScript API
     'API': 'www.youtube.com/iframe_api',
 
@@ -2694,7 +2696,7 @@ Kako ste danas?
         'YOUTUBE_URL_BASE': 'https://www.youtube.com/watch?v=',
     }
 })
-@patch.object(settings, 'CONTENTSTORE', create=True, new={
+@patch.object(settings, 'CONTENTSTORE', new={
     'ENGINE': 'xmodule.contentstore.mongo.MongoContentStore',
     'DOC_STORE_CONFIG': {
         'host': 'localhost',
