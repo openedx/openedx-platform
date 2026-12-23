@@ -366,6 +366,22 @@ class TestFlatStructureFormat(TestCase):
         assert key in blocks
         assert_same_block(blocks[key], self.blocks[key])
 
+    def test_a_nul_in_a_lookup_type_finds_nothing(self):
+        # A stored id can hold a NUL, so "html\0x" + "\0" + "y" is also the key string of ("html", "x\0y").
+        stored = BlockKey("html", "x\0y")
+        self.blocks[stored] = BlockData(block_type="html")
+        self.blocks[self.structure["root"]].fields["children"].append(stored)
+        blocks = round_trip(self.structure)["blocks"]
+        assert stored in blocks
+        assert blocks.parents_of(stored) == [self.structure["root"]]
+        lookup = BlockKey("html\0x", "y")
+        assert lookup not in blocks
+        assert blocks.get(lookup) is None
+        with pytest.raises(KeyError):
+            blocks[lookup]  # pylint: disable=pointless-statement
+        assert not blocks.parents_of(lookup)
+        assert blocks.last_parent_of(lookup) is None
+
     def test_empty_structure(self):
         structure = {"_id": ObjectId(), "root": BlockKey("course", "course"), "blocks": {}}
         loaded = round_trip(structure)

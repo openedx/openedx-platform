@@ -19,9 +19,11 @@ which reads those are and what turns them off.
 How it's used
 =============
 With ``SPLIT_MONGO_FLAT_STRUCTURE_CACHE`` on, ``CourseStructureCache`` (mongo_connection.py) calls
-``dumps()`` when it caches a structure and ``loads()`` on a cache hit. ``loads()`` decompresses the
-buffer and returns the structure with ``blocks`` set to a :class:`FlatBlocks`, which stands in
-for the ``{BlockKey: BlockData}`` dict:
+``dumps()`` when it caches a structure. On a cache hit it calls ``read()``, which decompresses the
+buffer into a reader, and keeps the reader for the rest of the request. Each read of that
+structure in the request, the first one included, calls ``structure_from()`` with the reader,
+which returns a structure of its own with ``blocks`` set to a :class:`FlatBlocks`. (``loads()``
+does both in one call.) A ``FlatBlocks`` stands in for the ``{BlockKey: BlockData}`` dict:
 
 * Reading a block builds its ``BlockData`` the first time and then keeps it, so a change made to
   a block that was read (``cache_items`` makes one) is still there on the next read, as with a
@@ -527,6 +529,10 @@ class _Reader:
         # pylint: disable-next=unidiomatic-typecheck
         if not isinstance(key, tuple) or len(key) != 2 or type(key[0]) is not str or type(key[1]) is not str:
             return -1
+        # No stored type has a NUL (dumps() refuses one), but a stored id can, so without this
+        # ("html\0x", "y") would find the block stored as ("html", "x\0y").
+        if "\0" in key[0]:
+            return -1
         i = self.key_positions().get(_key_string(key), -1)
         if i >= self.n and not or_missing:  # a missing child's row
             return -1
@@ -588,7 +594,10 @@ def structure_from(reader):
 
 
 def loads(data):
-    """Decode a cache value written by dumps(): the structure, with ``blocks`` as a FlatBlocks."""
+    """
+    Decode a cache value written by dumps(): the structure, with ``blocks`` as a FlatBlocks. This is
+    ``structure_from(read(data))``; CourseStructureCache calls the two itself, so it can keep the reader.
+    """
     return structure_from(read(data))
 
 
