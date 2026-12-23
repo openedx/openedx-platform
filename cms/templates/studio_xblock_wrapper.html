@@ -49,7 +49,7 @@ can_unlink = upstream_info.upstream_ref and not upstream_info.top_level_parent_k
     );
 </script>
 
-<%static:webpack entry="js/factories/tag_count">
+<script type="text/javascript">
     TagCountFactory({
         tags_count: "${tags_count | n, js_escaped_string}",
         content_id: "${xblock.location | n, js_escaped_string}",
@@ -57,7 +57,7 @@ can_unlink = upstream_info.upstream_ref and not upstream_info.top_level_parent_k
     },
         $('li.tag-count[data-locator="${xblock.location | n, js_escaped_string}"]')
     );
-</%static:webpack>
+</script>
 
 % if not is_root:
     % if is_reorderable:
