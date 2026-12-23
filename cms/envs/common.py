@@ -138,9 +138,6 @@ ENTRANCE_EXAMS = False
 # Enable the courseware search functionality
 ENABLE_COURSEWARE_INDEX = False
 
-# Enable content libraries (modulestore) search functionality
-ENABLE_LIBRARY_INDEX = False
-
 # .. toggle_name: settings.ALLOW_COURSE_RERUNS
 # .. toggle_implementation: DjangoSetting
 # .. toggle_default: True
@@ -190,15 +187,7 @@ DEPRECATE_OLD_COURSE_KEYS_IN_STUDIO = True
 #   otherwise the course creation functionality will work as it should.
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2013-12-02
-# .. toggle_warning: Another toggle DISABLE_LIBRARY_CREATION overrides DISABLE_COURSE_CREATION, if present.
 DISABLE_COURSE_CREATION = False
-
-# .. setting_name: DISABLE_LIBRARY_CREATION
-# .. setting_default: None
-# .. setting_description: If set to True, disables library creation for users without a staff role and hides the
-#   "New Library" button in Studio. If set to False, enables library creation independently of DISABLE_COURSE_CREATION.
-#   If None (the default), DISABLE_COURSE_CREATION is used to decide whether library creation is disabled.
-DISABLE_LIBRARY_CREATION = None
 
 # .. toggle_name: settings.ENABLE_LTI_PII_ACKNOWLEDGEMENT
 # .. toggle_implementation: DjangoSetting
@@ -1018,13 +1007,6 @@ ADVANCED_PROBLEM_TYPES = [
         'component': 'staffgradedxblock',
         'boilerplate_name': None
     },
-]
-
-LIBRARY_BLOCK_TYPES = [
-    {
-        'component': 'library_content',
-        'boilerplate_name': None
-    }
 ]
 
 ############### Settings for Retirement #####################

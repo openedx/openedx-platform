@@ -4832,16 +4832,11 @@ paths:
             "course_creator_status": "granted",
             "courses": [],
             "in_process_course_actions": [],
-            "libraries": [],
-            "libraries_enabled": true,
-            "libraries_v1_enabled": true,
             "libraries_v2_enabled": true,
             "library_authoring_mfe_url": "//localhost:3001/course/course-v1:edX+P315+2T2023",
             "request_course_creator_url": "/request_course_creator",
             "rerun_creator_status": true,
-            "show_new_library_button": true,
             "show_new_library_v2_button": true,
-            "split_studio_home": false,
             "studio_name": "Studio",
             "studio_short_name": "Studio",
             "studio_request_email": "",
@@ -9923,15 +9918,6 @@ components:
           items:
             $ref: '#/components/schemas/UnsucceededCourse'
           nullable: true
-        libraries:
-          type: array
-          items:
-            $ref: '#/components/schemas/LibraryView'
-          nullable: true
-        libraries_enabled:
-          type: boolean
-        libraries_v1_enabled:
-          type: boolean
         libraries_v2_enabled:
           type: boolean
         taxonomies_enabled:
@@ -9942,11 +9928,7 @@ components:
           type: string
         rerun_creator_status:
           type: boolean
-        show_new_library_button:
-          type: boolean
         show_new_library_v2_button:
-          type: boolean
-        split_studio_home:
           type: boolean
         studio_name:
           type: string
@@ -9969,15 +9951,11 @@ components:
       - can_access_advanced_settings
       - can_create_organizations
       - course_creator_status
-      - libraries_enabled
-      - libraries_v1_enabled
       - libraries_v2_enabled
       - platform_name
       - request_course_creator_url
       - rerun_creator_status
-      - show_new_library_button
       - show_new_library_v2_button
-      - split_studio_home
       - studio_name
       - studio_request_email
       - studio_short_name
