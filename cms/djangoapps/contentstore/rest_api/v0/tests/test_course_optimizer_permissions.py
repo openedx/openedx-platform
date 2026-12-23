@@ -38,13 +38,6 @@ class CourseOptimizerV0AuthzTest(CourseAuthoringAuthzTestMixin, CourseTestCase):
             kwargs={'course_id': self.course.id},
         )
 
-        prev_run_links_patcher = patch(
-            f'{VIEWS_MODULE}.enable_course_optimizer_check_prev_run_links',
-            return_value=True,
-        )
-        prev_run_links_patcher.start()
-        self.addCleanup(prev_run_links_patcher.stop)
-
     # --- LinkCheckView (POST) ---
 
     @patch(f'{VIEWS_MODULE}.check_broken_links')

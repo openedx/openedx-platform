@@ -2474,7 +2474,7 @@ def get_previous_run_course_key(course_key):
     try:
         rerun_state = CourseRerunState.objects.get(course_key=course_key)
     except CourseRerunState.DoesNotExist:
-        log.warning(f'[Link Check] No rerun state found for course {course_key}. Cannot find previous run.')
+        log.info(f'[Link Check] No rerun state found for course {course_key}. Cannot find previous run.')
         return None
 
     return rerun_state.source_course_key

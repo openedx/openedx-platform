@@ -4,9 +4,9 @@ Unit tests for the course waffle flags view
 
 from django.urls import reverse
 
-from cms.djangoapps.contentstore import toggles
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from openedx.core.djangoapps.waffle_utils.models import WaffleFlagCourseOverrideModel
+from openedx.core.toggles import AUTHZ_COURSE_AUTHORING_FLAG
 
 
 class CourseWaffleFlagsViewTest(CourseTestCase):
@@ -36,14 +36,13 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
         "use_new_video_uploads_page": False,
         "use_new_pdf_editor": True,
         "use_video_gallery_flow": False,
-        "enable_course_optimizer_check_prev_run_links": False,
         "enable_authz_course_authoring": False,
     }
 
     def setUp(self):
         super().setUp()
         WaffleFlagCourseOverrideModel.objects.create(
-            waffle_flag=toggles.ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS.name,
+            waffle_flag=AUTHZ_COURSE_AUTHORING_FLAG.name,
             course_id=self.course.id,
             enabled=True,
         )
@@ -61,5 +60,5 @@ class CourseWaffleFlagsViewTest(CourseTestCase):
         response = self.client.get(url)
         assert response.data == {
             **self.defaults,
-            "enable_course_optimizer_check_prev_run_links": True,
+            "enable_authz_course_authoring": True,
         }
