@@ -337,7 +337,16 @@ class BulkRoleCache:  # pylint: disable=missing-class-docstring
 
     @classmethod
     def get_user_roles(cls, user):
-        return get_cache(cls.CACHE_NAMESPACE)[cls.CACHE_KEY][user.id]
+        """
+        Return the prefetched roles for `user`, or raise KeyError if they were not prefetched.
+
+        The cached map is a defaultdict, so indexing it directly would return an empty
+        mapping for a user outside the last prefetch instead of letting callers fall back.
+        """
+        roles_by_user = get_cache(cls.CACHE_NAMESPACE)[cls.CACHE_KEY]
+        if user.id not in roles_by_user:
+            raise KeyError(user.id)
+        return roles_by_user[user.id]
 
 
 class RoleCache:
