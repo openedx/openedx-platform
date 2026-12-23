@@ -80,20 +80,20 @@ bleach==6.4.0
     #   ora2
     #   xblock-drag-and-drop-v2
     #   xblock-poll
-boto3==1.45.0
+boto3==1.45.6
     # via
     #   django-ses
     #   fs-s3fs
     #   openedx-platform
     #   ora2
     #   snowflake-connector-python
-botocore==1.45.0
+botocore==1.45.6
     # via
     #   boto3
     #   openedx-platform
     #   s3transfer
     #   snowflake-connector-python
-bracex==3.3
+bracex==3.4
     # via wcmatch
 bridgekeeper==0.9
     # via openedx-platform
@@ -137,6 +137,7 @@ certifi==2026.11.20
     #   requests
     #   signxml
     #   snowflake-connector-python
+    #   tsp-client
 cffi==2.1.1
     # via
     #   cryptography
@@ -206,6 +207,7 @@ cryptography==51.0.1
     #   signxml
     #   snowflake-connector-python
     #   social-auth-core
+    #   tsp-client
 cssselect==1.6.0
     # via pyquery
 cssutils==2.15.0
@@ -374,7 +376,7 @@ django-model-utils==5.0.0
     #   openedx-platform
     #   ora2
     #   super-csv
-django-mptt==0.22.0
+django-mptt==0.25.0
     # via
     #   openedx-django-wiki
     #   openedx-platform
@@ -401,7 +403,7 @@ django-sekizai==4.1.0
     # via
     #   openedx-django-wiki
     #   openedx-platform
-django-ses==4.11.0
+django-ses==4.11.1
 django-simple-history==3.13.0
     # via
     #   edx-enterprise
@@ -470,7 +472,7 @@ docutils==0.22.4 ; python_full_version < '3.13'
     #   pydata-sphinx-theme
     #   sphinx
     #   sphinx-mdinclude
-docutils==0.23.1 ; python_full_version >= '3.13'
+docutils==0.23.2 ; python_full_version >= '3.13'
     # via
     #   pydata-sphinx-theme
     #   sphinx
@@ -650,11 +652,11 @@ event-tracking==4.1.5
 execnet==2.1.2
     # via pytest-xdist
 factory-boy==3.3.3
-faker==40.69.0
+faker==40.83.0
     # via factory-boy
 fastavro==1.14.0
     # via openedx-events
-filelock==4.6.1
+filelock==4.7.0
     # via
     #   python-discovery
     #   snowflake-connector-python
@@ -703,7 +705,7 @@ google-cloud-core==2.9.2
     #   google-cloud-storage
 google-cloud-firestore==2.34.3 ; platform_python_implementation != 'PyPy'
     # via firebase-admin
-google-cloud-storage==3.18.1
+google-cloud-storage==3.18.2
     # via firebase-admin
 google-crc32c==1.9.1
     # via
@@ -745,7 +747,7 @@ httpx==0.28.1
     # via
     #   firebase-admin
     #   typesense
-hyperframe==6.1.0
+hyperframe==6.2.1
     # via h2
 icalendar==7.3.3
     # via openedx-platform
@@ -759,7 +761,7 @@ idna==3.22
     #   yarl
 imagesize==2.0.1
     # via sphinx
-import-linter==2.17
+import-linter==2.18
 importlib-metadata==10.2.0
     # via openedx-platform
 importlib-resources==7.1.0
@@ -850,7 +852,7 @@ lxml==6.2.1
     #   xblock
     #   xblocks-core
     #   xmlsec
-lxml-html-clean==0.4.7
+lxml-html-clean==0.4.8
     # via lxml
 mailsnake==1.6.4
 mako==1.4.3
@@ -865,7 +867,7 @@ markdown==3.11.4
     #   openedx-platform
     #   staff-graded-xblock
     #   xblock-poll
-markdown-it-py==4.3.0
+markdown-it-py==4.4.0
     # via rich
 markupsafe==3.0.4
     # via
@@ -882,7 +884,7 @@ mccabe==0.7.0
     # via pylint
 mdurl==0.1.2
     # via markdown-it-py
-meilisearch==0.43.0
+meilisearch==0.43.2
     # via
     #   edx-search
     #   openedx-platform
@@ -949,7 +951,7 @@ openedx-calc==5.1.1
     # via
     #   openedx-platform
     #   xblocks-core
-openedx-core==1.44.0
+openedx-core==1.44.1
     # via openedx-platform
 openedx-django-pyfs==4.1.0
     # via xblock
@@ -957,7 +959,7 @@ openedx-django-require==3.1.0
     # via openedx-platform
 openedx-django-wiki==3.1.3
     # via openedx-platform
-openedx-events==11.3.0
+openedx-events==11.4.0
     # via
     #   edx-enterprise
     #   edx-event-bus-kafka
@@ -978,7 +980,7 @@ openedx-filters==3.16.0
     #   ora2
 openedx-forum==0.5.0
     # via openedx-platform
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via google-api-core
 optimizely-sdk==5.8.0
 ora2==7.1.4
@@ -993,8 +995,8 @@ packaging==26.4
     #   tox-uv-bare
     #   virtualenv
     #   wheel
-pact-python==4.2.0
-pact-python-ffi==0.5.13.0
+pact-python==4.3.0
+pact-python-ffi==0.5.14.0
     # via pact-python
 paramiko==5.1.0
     # via edx-enterprise
@@ -1023,7 +1025,7 @@ pillow==13.0.0
     #   edx-organizations
     #   edxval
     #   openedx-platform
-platformdirs==4.15.1
+platformdirs==4.16.0
     # via
     #   pylint
     #   snowflake-connector-python
@@ -1048,7 +1050,7 @@ proto-plus==1.29.0
     # via
     #   google-api-core
     #   google-cloud-firestore
-protobuf==7.37.0
+protobuf==7.37.1
     # via
     #   google-api-core
     #   google-cloud-firestore
@@ -1147,12 +1149,12 @@ pynliner==0.8.0
     # via openedx-platform
 pyopenssl==26.5.1
     # via snowflake-connector-python
-pyparsing==3.3.3
+pyparsing==3.3.4
     # via
     #   chem
     #   openedx-calc
     #   xblocks-core
-pyproject-api==1.14.1
+pyproject-api==1.14.2
     # via tox
 pyquery==2.1.0
 pyrsistent==0.20.0
@@ -1209,7 +1211,7 @@ python-dateutil==4.0.0 ; python_full_version < '3.13' or (python_full_version >=
     #   openedx-platform
     #   ora2
     #   xblock
-python-discovery==1.9.14
+python-discovery==1.9.15
     # via
     #   tox
     #   virtualenv
@@ -1273,7 +1275,7 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.12.10
+regex==2026.12.19
     # via openedx-platform
 requests==2.34.2
     # via
@@ -1302,6 +1304,7 @@ requests==2.34.2
     #   snowflake-connector-python
     #   social-auth-core
     #   sphinx
+    #   tsp-client
     #   xblock-google-drive
     #   xblocks-core
 requests-oauthlib==2.0.0
@@ -1317,14 +1320,14 @@ rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.7
+ruff==0.17.8
 rules==3.5
     # via
     #   edx-enterprise
     #   edx-proctoring
     #   openedx-core
     #   openedx-platform
-s3transfer==0.19.4
+s3transfer==0.19.5
     # via boto3
 sailthru-client==2.2.3
     # via edx-ace
@@ -1345,7 +1348,7 @@ shapely==2.2.0
     # via
     #   openedx-platform
     #   xblocks-core
-signxml==5.4.0
+signxml==5.6.1
     # via enterprise-integrated-channels
 simpleeval==1.0.8
     # via pycasbin
@@ -1406,7 +1409,7 @@ sortedcontainers==2.4.0
     # via
     #   openedx-platform
     #   snowflake-connector-python
-soupsieve==4.1.5
+soupsieve==4.1.6
     # via beautifulsoup4
 sphinx==9.1.1 ; python_full_version < '3.13'
     # via
@@ -1487,12 +1490,14 @@ tomlkit==0.15.3
     #   openedx-core
     #   pylint
     #   snowflake-connector-python
-tox==4.69.1
+tox==4.71.1
     # via tox-uv-bare
-tox-uv==1.39.3
-tox-uv-bare==1.39.3
+tox-uv==1.40.1
+tox-uv-bare==1.40.1
     # via tox-uv
-types-pyyaml==6.0.12.20261206
+tsp-client==1.3.0
+    # via signxml
+types-pyyaml==6.0.12.20261220
     # via
     #   django-stubs
     #   djangorestframework-stubs
@@ -1561,14 +1566,14 @@ urllib3==2.8.1
     #   requests
     #   responses
     #   types-requests
-uv==0.13.15
+uv==0.14.0
     # via tox-uv
 vine==5.1.0
     # via
     #   amqp
     #   celery
     #   kombu
-virtualenv==21.18.1
+virtualenv==21.19.0
     # via tox
 voluptuous==0.16.0
     # via ora2
@@ -1576,7 +1581,7 @@ vulture==2.16
 walrus==0.9.8
     # via edx-event-bus-redis
 watchdog==7.1.1
-wcmatch==13.0.1
+wcmatch==13.0.2
     # via pycasbin
 wcwidth==0.9.6
     # via prompt-toolkit
@@ -1598,7 +1603,7 @@ wrapt==2.5.2
     # via
     #   openedx-platform
     #   xblocks-core
-xblock==6.4.0
+xblock==6.4.1
     # via
     #   acid-xblock
     #   crowdsourcehinter-xblock
@@ -1617,7 +1622,7 @@ xblock==6.4.0
 xblock-drag-and-drop-v2==5.1.2
 xblock-google-drive==0.8.2
 xblock-poll==1.16.1
-xblocks-core==4.0.10
+xblocks-core==4.0.11
 xmlsec==1.3.18
     # via python3-saml
 xss-utils==1.1.0
