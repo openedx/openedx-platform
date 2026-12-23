@@ -110,6 +110,12 @@ def get_extended_profile_form(
     field_errors, kwargs = {}, {}
     extended_profile_model = get_extended_profile_model()
 
+    # Only PROFILE_EXTENSION_FORM saves custom fields to a model. With the deprecated
+    # REGISTRATION_EXTENSION_FORM, the fields are kept in UserProfile.meta only, so there
+    # is no form to validate or save here.
+    if extended_profile_model is None:
+        return None, field_errors
+
     try:
         kwargs["instance"] = extended_profile_model.objects.get(user=user)
     except AttributeError:
