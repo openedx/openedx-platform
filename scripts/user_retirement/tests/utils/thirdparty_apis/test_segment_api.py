@@ -6,7 +6,6 @@ from unittest import mock
 
 import pytest
 import requests
-from six import text_type
 
 from scripts.user_retirement.tests.retirement_helpers import get_fake_user_retirement
 from scripts.user_retirement.utils.thirdparty_apis.segment_api import BULK_REGULATE_URL, SegmentApi
@@ -83,7 +82,7 @@ def test_bulk_delete_success(setup_regulation_api):  # pylint: disable=redefined
 
     expected_learner = get_fake_user_retirement()
     learners_vals = [
-        text_type(expected_learner['user']['id']),
+        str(expected_learner['user']['id']),
         expected_learner['original_username'],
         expected_learner['ecommerce_segment_id'],
     ]

@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from urllib.parse import quote_plus, urlencode, urlparse, urlunparse
+from urllib.parse import quote_plus, unquote, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
@@ -89,12 +89,15 @@ from openedx.core.lib.teams_config import CONTENT_GROUPS_FOR_TEAMS, TEAM_SCHEME
 from openedx.features.content_type_gating.models import ContentTypeGatingConfig
 from openedx.features.content_type_gating.partitions import CONTENT_TYPE_GATING_SCHEME
 from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBAR_HTML
+from xmodule.contentstore.django import contentstore
 from xmodule.course_block import DEFAULT_START_DATE  # pylint: disable=wrong-import-order
 from xmodule.data import CertificatesDisplayBehaviors
 from xmodule.library_tools import LegacyLibraryToolsService
 from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
+from xmodule.modulestore.draft_and_published import DIRECT_ONLY_CATEGORIES  # pylint: disable=wrong-import-order
 from xmodule.modulestore.exceptions import ItemNotFoundError  # pylint: disable=wrong-import-order
+from xmodule.modulestore.store_utilities import rewrite_nonportable_content_links  # pylint: disable=wrong-import-order
 from xmodule.partitions.partitions_service import (
     get_all_partitions_for_course,  # pylint: disable=wrong-import-order
 )
@@ -2482,10 +2485,27 @@ def get_previous_run_course_key(course_key):
     return rerun_state.source_course_key
 
 
+def _course_reference_patterns(course_key):
+    """
+    Returns (regex, key prefix) pairs matching exact references to the course: its course key and, for
+    course-v1 keys, its block and asset keys (block-v1:<course>+type@..., asset-v1:<course>+type@...).
+    Other courses, including runs whose key starts with this one's, do not match.
+    """
+    key = str(course_key)
+    if not key.startswith('course-v1:'):
+        return [(re.compile(re.escape(key) + r'(?=/|$)', re.IGNORECASE), None)]
+    course_id = re.escape(key[len('course-v1:'):])
+    return [
+        (re.compile(r'course-v1:' + course_id + r'(?![\w\-~.:+%])', re.IGNORECASE), 'course-v1:'),
+        (re.compile(r'block-v1:' + course_id + r'(?=\+type@)', re.IGNORECASE), 'block-v1:'),
+        (re.compile(r'asset-v1:' + course_id + r'(?=\+type@)', re.IGNORECASE), 'asset-v1:'),
+    ]
+
+
 def contains_course_reference(url, course_key):
     """
-    Checks if a URL contains an exact reference to the specified course key.
-    Uses specific delimiter matching to ensure exact matching and avoid partial matches.
+    Checks if a URL contains an exact reference to the specified course key, or, for course-v1 keys, to one
+    of its blocks or files.
 
     Args:
         url: The URL to check
@@ -2496,10 +2516,202 @@ def contains_course_reference(url, course_key):
     """
     if not course_key or not url:
         return False
+    return any(pattern.search(url) for pattern, _prefix in _course_reference_patterns(course_key))
 
-    course_key_pattern = re.escape(str(course_key))
 
-    # Ensure the course key is followed by '/' or end of string
-    pattern = course_key_pattern + r'(?=/|$)'
+def replace_course_references(text, old_course_key, new_course_key):
+    """
+    Points exact references to the old course's pages, blocks and files at the new course:
+    course-v1:<old>, block-v1:<old>+type@... and asset-v1:<old>+type@... become the new course's keys.
+    For an old-style old key, only the key itself is replaced; a course-v1 old key is replaced only when the
+    new key is course-v1 too.
+    """
+    if not text or not old_course_key or not new_course_key:
+        return text
+    new_key = str(new_course_key)
+    new_course_id = new_key[len('course-v1:'):] if new_key.startswith('course-v1:') else None
+    for pattern, prefix in _course_reference_patterns(old_course_key):
+        if prefix is None:
+            replacement = new_key
+        elif new_course_id is None:
+            continue
+        else:
+            replacement = prefix + new_course_id
+        text = pattern.sub(lambda _match, replacement=replacement: replacement, text)
+    return text
 
-    return bool(re.search(pattern, url, re.IGNORECASE))
+
+def can_publish_alone(store, block, parent_location=None):
+    """
+    Returns whether publishing the block would publish nothing else: the block has no unpublished changes,
+    it is already a child of its published parent, and the draft parent has the published children in the
+    same order (it may have extra, unpublished children).
+
+    Publishing a block also syncs its published parent's children with the draft parent's (split's copy):
+    children the draft no longer has are dropped, the order follows the draft, and the block is added if
+    missing. That would publish a sibling's unpublished delete, a reorder, or a move of this block.
+    New unpublished siblings are not added, so they are allowed.
+
+    `parent_location` is the block's draft parent; it is looked up when not given.
+    """
+    if store.has_changes(block):
+        return False
+    parent_location = parent_location or store.get_parent_location(block.location)
+    if parent_location is None:
+        return True
+
+    def children(parent):
+        return [BlockKey.from_usage_key(child) for child in parent.children]
+
+    draft_children = children(store.get_item(parent_location))
+    with store.branch_setting(ModuleStoreEnum.Branch.published_only, block.location.course_key):
+        try:
+            published_children = children(store.get_item(parent_location))
+        except ItemNotFoundError:
+            return False
+    published = set(published_children)
+    return (
+        BlockKey.from_usage_key(block.location) in published
+        and [child for child in draft_children if child in published] == published_children
+    )
+
+
+def _point_other_run_files_at_source(text, source_course_key, file_names):
+    """
+    Points links to files of any other run of the source course at the source course, so that the rerun
+    treats them as links to the source course's own files.
+
+    Courses rerun before links were rewritten still link to the runs they were copied from. Only files in
+    `file_names`, the files the rerun has, are repointed: the other run may hold the only copy of the rest.
+    Links to another site are left alone too, because it does not have the rerun.
+    """
+    if source_course_key.deprecated:
+        return text
+    course_prefix = re.escape(f'{source_course_key.org}+{source_course_key.course}+')
+    pattern = re.compile(
+        r'((?://(?P<host>[^/\s"\'<>]+)(?:/assets/courseware/v1/[0-9a-f]+)?/)?'
+        rf'asset-v1:{course_prefix})'
+        r'[^+\s"\'<>]+'
+        # The name can't end in "." or ":", which would be punctuation after the link.
+        r'(\+type@asset\+block[@/])([\w\-~.:%]*[\w\-~%])'
+    )
+    own_hosts = (None, settings.LMS_BASE, settings.CMS_BASE)
+
+    def replace(match):
+        prefix, host, block_prefix, name = match.groups()
+        if host not in own_hosts or unquote(name) not in file_names:
+            return match.group(0)
+        return prefix + source_course_key.run + block_prefix + name
+
+    return pattern.sub(replace, text)
+
+
+def _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, file_names):
+    """
+    Points the block's links to the source course at the rerun, and returns whether any changed. Links to
+    files of other runs of the source course are included when the rerun has the file (`file_names`).
+
+    In the `data` field (HTML and problem content), quoted links to the source course's files first become
+    portable, as on course import, except in about pages. Then, in every content and settings field, including
+    nested values such as course update content or PDF textbook chapter URLs, the remaining references to
+    the source course's keys become the rerun's keys.
+    """
+    def rewrite_value(value):
+        if isinstance(value, str):
+            value = _point_other_run_files_at_source(value, source_course_key, file_names)
+            return replace_course_references(value, source_course_key, dest_course_key)
+        if isinstance(value, list):
+            return [rewrite_value(item) for item in value]
+        if isinstance(value, dict):
+            return {key: rewrite_value(item) for key, item in value.items()}
+        return value
+
+    changed = False
+    for name, field in block.fields.items():
+        if field.scope not in (Scope.content, Scope.settings) or not field.is_set_on(block):
+            continue
+        value = getattr(block, name)
+        new_value = value
+        # About pages are served raw by the courses API, where a /static/ link would not resolve.
+        if name == 'data' and isinstance(value, str) and block.location.block_type != 'about':
+            new_value = _point_other_run_files_at_source(value, source_course_key, file_names)
+            new_value = rewrite_nonportable_content_links(source_course_key, dest_course_key, new_value)
+        new_value = rewrite_value(new_value)
+        if new_value != value:
+            setattr(block, name, new_value)
+            changed = True
+    return changed
+
+
+def _rewrite_rerun_block_links(
+    store, block, parent_location, source_course_key, dest_course_key, file_names, user_id
+):
+    """
+    Points one rerun block's links to the source course at the rerun, in its draft and published versions.
+    """
+    changed = _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, file_names)
+    # These categories have no draft: updating one publishes it.
+    if block.location.block_type in DIRECT_ONLY_CATEGORIES:
+        if changed:
+            store.update_item(block, user_id)
+        return
+    # Check before updating: updating the draft makes it differ from the published version.
+    publish_alone = changed and can_publish_alone(store, block, parent_location)
+    update_published = not publish_alone and (changed or store.has_changes(block))
+    if changed:
+        store.update_item(block, user_id)
+        if publish_alone:
+            store.publish(block.location, user_id)
+    if update_published:
+        # Update the published version on its own, so unpublished edits stay unpublished.
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only, dest_course_key):
+            try:
+                published = store.get_item(block.location)
+            except ItemNotFoundError:
+                return
+            if _rewrite_block_links_for_rerun(published, source_course_key, dest_course_key, file_names):
+                store.update_item(published, user_id)
+
+
+def rewrite_rerun_course_links(source_course_key, dest_course_key, user_id):
+    """
+    Points a new rerun's links to the source course at the rerun itself, in both the draft and published
+    versions, so they keep working when the source course's files are deleted or locked. Links to files of
+    the course's other runs, left by reruns made before this rewrite existed, are included when the rerun has
+    the file.
+
+    A block is updated and published again only when that publishes nothing else, so it still shows no
+    changes. Otherwise its draft and its published version are updated separately, so the author's
+    unpublished edits, deletes and moves stay unpublished. Blocks deleted in the draft only are updated in
+    the published version. A failure on one block is logged and the others are still updated.
+    """
+    store = modulestore()
+    assets, __ = contentstore().get_all_content_for_course(dest_course_key)
+    file_names = {asset['asset_key'].block_id for asset in assets}
+    with store.bulk_operations(dest_course_key):
+        with store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, dest_course_key):
+            draft_blocks = store.get_items(dest_course_key)
+            # Looking parents up one by one scans the whole course each time.
+            parents = {
+                BlockKey.from_usage_key(child): block.location
+                for block in draft_blocks for child in getattr(block, 'children', [])
+            }
+            for block in draft_blocks:
+                try:
+                    parent_location = parents.get(BlockKey.from_usage_key(block.location))
+                    _rewrite_rerun_block_links(
+                        store, block, parent_location, source_course_key, dest_course_key, file_names, user_id
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    log.exception(f'Could not point the links in {block.location} at rerun {dest_course_key}')
+        # Blocks deleted in the draft only are still published.
+        draft_keys = {BlockKey.from_usage_key(block.location) for block in draft_blocks}
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only, dest_course_key):
+            for block in store.get_items(dest_course_key):
+                if BlockKey.from_usage_key(block.location) in draft_keys:
+                    continue
+                try:
+                    if _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, file_names):
+                        store.update_item(block, user_id)
+                except Exception:  # pylint: disable=broad-except
+                    log.exception(f'Could not point the links in {block.location} at rerun {dest_course_key}')

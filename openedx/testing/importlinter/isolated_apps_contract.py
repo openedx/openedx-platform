@@ -15,7 +15,7 @@ class IsolatedAppsContract(Contract):
     # List of allowed modules (like ["api", "urls"] to allow "import x.api")
     allowed_modules = fields.ListField(subfield=fields.StringField())
 
-    def check(self, graph, verbose):
+    def check(self, graph, verbose, **kwargs):
         forbidden_imports_found = []
 
         for package in self.isolated_apps:

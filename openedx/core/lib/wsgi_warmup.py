@@ -5,8 +5,9 @@ Web server workers import those modules once and then serve requests for a long 
 so it pays to do two things before the first request arrives:
 
 * Warm up: load the code that every worker's first requests would otherwise load
-  (the URLconf, and the modulestore classes along with every installed XBlock class).
-  The steps are in ``warmup.py``, which Celery workers run too.
+  (the URLconf, and the modulestore classes along with every installed XBlock class,
+  mixed with each runtime's mixins). The steps are in ``warmup.py``, which Celery
+  workers run too.
 * Tune garbage collection: startup leaves roughly 700,000 long-lived objects behind.
   With default settings, every full collection walks all of them again, which costs
   hundreds of milliseconds per collection. Freezing them after startup takes them out
@@ -31,7 +32,7 @@ import logging
 
 from django.conf import settings
 
-from openedx.core.lib.warmup import import_stores, load_urls
+from openedx.core.lib.warmup import import_stores, load_urls, mix_xblock_classes
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def warm_up_service_and_freeze_gc(thresholds=GC_THRESHOLDS):
         return
 
     try:
-        for step in (load_urls, import_stores):
+        for step in (load_urls, import_stores, mix_xblock_classes):
             try:
                 step()
             except Exception:  # pylint: disable=broad-exception-caught
