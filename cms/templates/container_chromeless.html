@@ -38,8 +38,6 @@ from openedx.core.release import RELEASE_LINE
             % if context_course:
             <% ctx_loc = context_course.location %>
             ${context_course.display_name_with_default} |
-            % elif context_library:
-            ${context_library.display_name_with_default} |
             % endif
             ${settings.STUDIO_NAME}
         </title>

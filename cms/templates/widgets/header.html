@@ -170,18 +170,6 @@
           </li>
         </ol>
       </nav>
-      % elif context_library:
-       <%
-            library_key = context_library.location.course_key
-            index_url = reverse('library_handler', kwargs={'library_key_string': str(library_key)})
-      %>
-      <h2 class="info-course">
-        <span class="sr">${_("Current Library:")}</span>
-        <a class="course-link" href="${index_url}">
-          <span class="course-org">${context_library.display_org_with_default}</span><span class="course-number">${context_library.display_number_with_default}</span>
-          <span class="course-title" title="${context_library.display_name_with_default}">${context_library.display_name_with_default}</span>
-        </a>
-      </h2>
       % endif
     </div>
 

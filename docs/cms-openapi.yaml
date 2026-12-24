@@ -4899,7 +4899,6 @@ paths:
                 {
                 "display_name": "My First Library",
                 "library_key": "library-v1:new+CPSPR",
-                "url": "/library/library-v1:new+CPSPR",
                 "org": "new",
                 "number": "CPSPR",
                 "can_edit": true
@@ -8720,8 +8719,6 @@ components:
           type: string
         library_key:
           type: string
-        url:
-          type: string
         org:
           type: string
         number:
@@ -8745,7 +8742,6 @@ components:
       - library_key
       - number
       - org
-      - url
     LinkCheck.v1:
       type: object
       description: The latest link check of a course that the requester may see.
