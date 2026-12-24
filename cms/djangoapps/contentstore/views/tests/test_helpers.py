@@ -132,6 +132,11 @@ class HelpersTestCase(CourseTestCase):
         self.assertEqual(xblock_type_display_name(split_test), 'Content Experiment')  # noqa: PT009
         self.assertEqual(xblock_type_display_name('split_test'), 'Content Experiment')  # noqa: PT009
 
+        # Verify the legacy Randomized Content Block is labelled as deprecated
+        self.assertEqual(  # noqa: PT009
+            xblock_type_display_name('library_content'), 'Legacy Randomized Content Block (Deprecated)'
+        )
+
 
 @ddt.ddt
 class ImportTranscriptsTestCase(TestCase):
