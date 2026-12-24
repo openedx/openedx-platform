@@ -18,6 +18,7 @@ from fs.memoryfs import MemoryFS
 from openedx_filters import PipelineStep
 from openedx_filters.learning.filters import VerticalBlockChildRenderStarted, VerticalBlockRenderCompleted
 
+from ..vertical_block import VerticalBlock
 from ..x_module import AUTHOR_VIEW, PUBLIC_VIEW, STUDENT_VIEW
 from . import prepare_block_runtime
 from .helpers import StubUserService
@@ -303,6 +304,18 @@ class VerticalBlockTestCase(BaseVerticalBlockTest):
         should_block = self.vertical.block_has_access_error(self.vertical)
 
         assert should_block == has_access_error
+
+    def test_access_not_checked_unless_hiding_blocks(self):
+        """ Tests that we skip checking blocks for access errors when hide_access_error_blocks isn't set """
+        self.course.runtime._services['bookmarks'] = Mock()
+        self.course.runtime._services['user'] = StubUserService(user=Mock())
+        self.nested_problem_block.has_access_error = True
+
+        with patch.object(VerticalBlock, 'block_has_access_error') as mock_block_has_access_error:
+            html = self.course.runtime.render(self.vertical, STUDENT_VIEW, self.default_context).content
+
+        mock_block_has_access_error.assert_not_called()
+        assert self.test_problem_nested in html
 
     @ddt.unpack
     @ddt.data(

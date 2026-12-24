@@ -110,8 +110,7 @@ class VerticalBlock(
 
         # pylint: disable=no-member
         for child in child_blocks:
-            child_has_access_error = self.block_has_access_error(child)
-            if context.get('hide_access_error_blocks') and child_has_access_error:
+            if context.get('hide_access_error_blocks') and self.block_has_access_error(child):
                 continue
             child_block_context = copy(child_context)
             if child in list(child_blocks_to_complete_on_view):
@@ -190,7 +189,14 @@ class VerticalBlock(
             return True
 
         # Check child nodes if they exist (e.g. randomized library question aka LegacyLibraryContentBlock)
-        for child in block.get_children():
+        if block.has_dynamic_children():
+            # Check only the children this learner was given. An item bank can have many more, and an error on one that
+            # the learner won't see is no reason to hide the bank. A child is None if the learner can't load it at all.
+            children = [child for child in block.get_child_blocks() if child is not None]
+        else:
+            children = block.get_children()
+
+        for child in children:
             has_access_error = getattr(child, 'has_access_error', False)
             if has_access_error:
                 return True
