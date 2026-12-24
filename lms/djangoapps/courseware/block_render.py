@@ -18,10 +18,12 @@ from django.core.cache import cache
 from django.db import transaction
 from django.http import Http404, HttpResponseForbidden
 from django.middleware.csrf import CsrfViewMiddleware
+from django.shortcuts import redirect
 from django.template.context_processors import csrf
 from django.urls import reverse
 from django.utils.module_loading import import_string
 from django.utils.text import slugify
+from django.utils.translation import gettext
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.csrf import csrf_exempt
 from edx_django_utils.cache import DEFAULT_REQUEST_CACHE, RequestCache
@@ -35,7 +37,7 @@ from eventtracking import tracker
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from rest_framework.decorators import api_view
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 from web_fragments.fragment import Fragment
 from xblock.django.request import django_to_webob_request, webob_to_django_response
 from xblock.exceptions import NoSuchHandlerError, NoSuchViewError, NotFoundError, ProcessingError
@@ -62,6 +64,7 @@ from lms.djangoapps.courseware.masquerade import (
 )
 from lms.djangoapps.courseware.model_data import DjangoKeyValueStore, FieldDataCache
 from lms.djangoapps.courseware.services import UserStateService
+from lms.djangoapps.courseware.toggles import incremental_assessment_load_is_enabled
 from lms.djangoapps.edxnotes.wrappers import wrap_with_edxnotes
 from lms.djangoapps.grades.api import GradesUtilService
 from lms.djangoapps.lms_xblock.field_data import LmsFieldData
@@ -80,7 +83,9 @@ from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiv
 from openedx.core.lib.api.view_utils import view_auth_classes
 from openedx.core.lib.cache_utils import CacheService
 from openedx.core.lib.gating.services import GatingService
+from openedx.core.lib.jwt import unpack_jwt
 from openedx.core.lib.license import wrap_with_license
+from openedx.core.lib.mobile_utils import is_request_from_mobile_app
 from openedx.core.lib.url_utils import quote_slashes, unquote_slashes
 from openedx.core.lib.xblock_services.call_to_action import CallToActionService
 from openedx.core.lib.xblock_utils import (
@@ -108,6 +113,8 @@ from xmodule.services import (
     XQueueService,
 )
 from xmodule.util.sandboxing import SandboxService
+from xmodule.vertical_block import VerticalBlock
+from xmodule.x_module import STUDENT_VIEW
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
@@ -862,9 +869,20 @@ def _get_block_by_usage_key(usage_key):
 
 
 def get_block_by_usage_id(request, course_id, usage_id, disable_staff_debug_info=False, course=None,
-                          will_recheck_access=False):
+                          will_recheck_access=False, field_data_cache_depth=None, field_data_cache=None):
     """
     Gets a block instance based on its `usage_id` in a course, for a given request/user
+
+    Arguments:
+        field_data_cache_depth: depth passed through to
+            FieldDataCache.cache_for_block_descendents. None (the default) prefetches every
+            descendant, matching historical behavior. Used by the incremental assessment load
+            (see render_xblock_children) so a batch of children only prefetches state for
+            themselves, not their own descendants.
+        field_data_cache: optional FieldDataCache to populate and bind the block with,
+            instead of building a new one. The runtime binding the block is shared with
+            every block loaded through it later in the request, so a caller that adds more
+            state to this cache afterwards makes that state visible to those blocks too.
 
     Returns (instance, tracking_context)
     """
@@ -873,12 +891,16 @@ def get_block_by_usage_id(request, course_id, usage_id, disable_staff_debug_info
     block, tracking_context = _get_block_by_usage_key(usage_key)
 
     _, user = setup_masquerade(request, course_key, has_access(request.user, 'staff', block, course_key))
-    field_data_cache = FieldDataCache.cache_for_block_descendents(
-        course_key,
-        user,
-        block,
-        read_only=CrawlersConfig.is_crawler(request),
-    )
+    if field_data_cache is None:
+        field_data_cache = FieldDataCache.cache_for_block_descendents(
+            course_key,
+            user,
+            block,
+            depth=field_data_cache_depth,
+            read_only=CrawlersConfig.is_crawler(request),
+        )
+    else:
+        field_data_cache.add_block_descendents(block, depth=field_data_cache_depth)
     instance = get_block_for_descriptor(
         user,
         request,
@@ -1089,3 +1111,428 @@ def append_data_to_webob_response(response, data):
         response_data.update(data)
         response.body = json.dumps(response_data).encode('utf-8')
     return response
+
+
+def get_student_view_context(request, is_learning_mfe):
+    """
+    Return the context render_xblock renders a block with, built from `request`.
+
+    The page that shows the block passes its display settings as query parameters, and
+    they all go into the context. render_xblock_children uses this too, so the children it
+    renders get the same context as those the unit page rendered itself.
+
+    Arguments:
+        is_learning_mfe (bool): whether the block is shown in the Learning MFE. Callers
+            pass it in because only the request for the unit page itself can tell, from
+            its Referer (see is_request_from_learning_mfe).
+    """
+    student_view_context = request.GET.dict()
+    student_view_context['show_bookmark_button'] = request.GET.get('show_bookmark_button', '0') == '1'
+    student_view_context['show_title'] = request.GET.get('show_title', '1') == '1'
+    student_view_context['is_learning_mfe'] = is_learning_mfe
+    # Right now, we only care about this in regards to the Learning MFE because it results
+    # in a bad UX if we display blocks with access errors (repeated upgrade messaging).
+    # If other use cases appear, consider removing the is_learning_mfe check or switching this
+    # to be its own query parameter that can toggle the behavior.
+    student_view_context['hide_access_error_blocks'] = is_learning_mfe and request.GET.get('recheck_access') == '1'
+    student_view_context['is_mobile_app'] = is_request_from_mobile_app(request)
+    return student_view_context
+
+
+def enclosing_sequence_for_gating_checks(block):
+    """
+    Return the first ancestor of this block that is a SequenceDescriptor.
+
+    Returns None if there is no such ancestor. Returns None if you call it on a
+    SequenceDescriptor directly.
+
+    We explicitly test against the three known tag types that map to sequences
+    (even though two of them have been long since deprecated and are never
+    used). We _don't_ test against SequentialDescriptor directly because:
+
+    1. A direct comparison on the type fails because we magically mix it into a
+       SequenceDescriptorWithMixins object.
+    2. An isinstance check doesn't give us the right behavior because Courses
+       and Sections both subclass SequenceDescriptor. >_<
+
+    Also important to note that some content isn't contained in Sequences at
+    all. LabXchange uses learning pathways, but even content inside courses like
+    `static_tab`, `book`, and `about` live outside the sequence hierarchy.
+    """
+    seq_tags = ['sequential']
+
+    # If it's being called on a Sequence itself, then don't bother crawling the
+    # ancestor tree, because all the sequence metadata we need for gating checks
+    # will happen automatically when rendering the render_xblock view anyway,
+    # and we don't want weird, weird edge cases where you have nested Sequences
+    # (which would probably "work" in terms of OLX import).
+    if block.location.block_type in seq_tags:
+        return None
+
+    ancestor = block
+    while ancestor and ancestor.location.block_type not in seq_tags:
+        ancestor = ancestor.get_parent()  # Note: CourseBlock's parent is None
+
+    if ancestor:
+        # get_parent() returns a parent block instance cached on the block which does not
+        # have user data bound to it so we need to get it again with get_block() which will set up everything.
+        return block.runtime.get_block(ancestor.location)
+    return None
+
+
+def _check_sequence_exam_access(request, location, leeway=0):
+    """
+    Checks the client request for an exam access token for a sequence.
+    Exam access is always granted at the sequence block. This method of gating is
+    only used by the edx-exams system and NOT edx-proctoring.
+
+    A token that expired at most `leeway` seconds ago is still accepted.
+    """
+    if request.user.is_staff or is_masquerading_as_specific_student(request.user, location.course_key):
+        return True
+
+    exam_access_token = request.GET.get('exam_access')
+    if exam_access_token:
+        try:
+            # unpack will validate both expiration (with the leeway) and the requesting user
+            # matches the token user
+            exam_access_unpacked = unpack_jwt(exam_access_token, request.user.id, leeway=leeway)
+        except:  # pylint: disable=bare-except
+            log.exception(f"Failed to validate exam access token. user_id={request.user.id} location={location}")
+            return False
+
+        return str(location) == exam_access_unpacked.get('content_id')
+
+    return False
+
+
+def get_sequence_gating_response(request, block, course, exam_access_leeway=0):
+    """
+    Return the response to send instead of `block` when its sequence is gated for this
+    learner, or None when the block may be rendered.
+
+    render_xblock sends this response. render_xblock_children refuses the whole batch
+    instead, so the incremental assessment load can't be used to read gated content.
+
+    `exam_access_leeway` is how many seconds after it expires an edx-exams access token is
+    still accepted.
+    """
+    # Some content gating happens only at the Sequence level (e.g. "has this
+    # timed exam started?").
+    ancestor_sequence_block = enclosing_sequence_for_gating_checks(block)
+    if ancestor_sequence_block:
+        context = {'specific_masquerade': is_masquerading_as_specific_student(request.user, course.id)}
+        # If the SequenceModule feels that gating is necessary, redirect
+        # there so we can have some kind of error message at any rate.
+        if ancestor_sequence_block.descendants_are_gated(context):
+            return redirect(
+                reverse(
+                    'render_xblock',
+                    kwargs={'usage_key_string': str(ancestor_sequence_block.location)}
+                )
+            )
+
+    # For courses using an LTI provider managed by edx-exams:
+    # Access to exam content is determined by edx-exams and passed to the LMS using a
+    # JWT url param. There is no longer a need for exam gating or logic inside the
+    # sequence block or its render call. descendants_are_gated shoule not return true
+    # for these timed exams. Instead, sequences are assumed gated by default and we look for
+    # an access token on the request to allow rendering to continue.
+    if course.proctoring_provider == 'lti_external':
+        seq_block = ancestor_sequence_block if ancestor_sequence_block else block
+        if getattr(seq_block, 'is_time_limited', None):
+            if not _check_sequence_exam_access(request, seq_block.location, leeway=exam_access_leeway):
+                return HttpResponseForbidden("Access to exam content is restricted")
+
+    return None
+
+
+# Leaf block types counted by count_renderable_descendants. Only types whose render cost
+# is significant are counted -- a unit with fifty short HTML blocks renders quickly and
+# gains nothing from being split up.
+INCREMENTAL_LOAD_COUNTED_BLOCK_TYPES = frozenset(['problem'])
+
+
+def count_renderable_descendants(block, depth=4):
+    """
+    Estimate how many leaf blocks a learner will actually be shown under `block`.
+
+    Used only to decide whether a unit is large enough to be worth loading incrementally.
+    For randomized banks (blocks whose has_dynamic_children() is True, such as
+    library_content / item_bank) this counts what the learner will see -- `max_count`, or
+    the whole pool when it is unset or -1 -- rather than the full candidate pool.
+    """
+    if block is None or depth < 0:
+        return 0
+
+    has_dynamic_children = getattr(block, 'has_dynamic_children', None)
+    if callable(has_dynamic_children) and has_dynamic_children():
+        max_count = getattr(block, 'max_count', None)
+        pool_size = len(getattr(block, 'children', None) or [])
+        if isinstance(max_count, int) and max_count > 0:
+            return min(max_count, pool_size) if pool_size else max_count
+        # max_count of -1 (or unset) means "show all of them".
+        # Dynamic blocks without max_count (e.g. split_test, randomize) are estimated
+        # by their number of children, which can under- or over-count. This shifts the count
+        # compared to the threshold, and may skip this enhancement where it might be
+        # warranted. This could be improved in the future.
+        return pool_size
+
+    block_type = getattr(getattr(block, 'location', None), 'block_type', None)
+    get_children = getattr(block, 'get_children', None)
+    if not callable(get_children):
+        return 1 if block_type in INCREMENTAL_LOAD_COUNTED_BLOCK_TYPES else 0
+
+    children = get_children()
+    if not children:
+        return 1 if block_type in INCREMENTAL_LOAD_COUNTED_BLOCK_TYPES else 0
+
+    return sum(count_renderable_descendants(child, depth=depth - 1) for child in children)
+
+
+def should_use_incremental_load(request, block):
+    """
+    Return True when `block` should be rendered as a shell -- the first
+    settings.INCREMENTAL_LOAD_EAGER_COUNT children rendered inline and the rest left as
+    placeholders for XBlockChildren to fill in batches -- instead of rendering every
+    child in one response.
+
+    All of the following must hold:
+    1. courseware.incremental_assessment_load is enabled for the course (kill switch,
+       off by default).
+    2. `block` is a vertical -- the only block the courseware iframe renders as a unit,
+       and the only place a shell makes sense.
+    3. The unit is big enough that a single render risks the upstream request timeout.
+    4. The request is not from a mobile app -- mobile webviews have not been validated
+       against the incremental-load bootstrap.
+    """
+    block_type = getattr(getattr(block, 'location', None), 'block_type', None)
+    if block_type not in ('vertical', 'unit'):
+        return False
+
+    if is_request_from_mobile_app(request):
+        return False
+
+    course_key = block.location.course_key
+    if not incremental_assessment_load_is_enabled(course_key):
+        return False
+
+    return count_renderable_descendants(block) > settings.INCREMENTAL_LOAD_PROBLEM_THRESHOLD
+
+
+def _allowed_child_usage_keys(parent):
+    """
+    Return the set of usage keys the current learner is allowed to load under `parent`.
+
+    This is the batch endpoint's security boundary: without it, a learner could ask for
+    any usage key under a randomized bank, including problems it never assigned them.
+    Dynamic blocks (has_dynamic_children() is True, such as library_content / item_bank)
+    expose only the learner's persisted selection via get_child_blocks(); everything else
+    exposes its ordinary children.
+    """
+    has_dynamic_children = getattr(parent, 'has_dynamic_children', None)
+    get_child_blocks = getattr(parent, 'get_child_blocks', None)
+    if callable(has_dynamic_children) and has_dynamic_children() and callable(get_child_blocks):
+        children = get_child_blocks()
+        return {child.location for child in children if child is not None}
+
+    # ``children`` is a content-scoped field containing UsageKeys. Reading it does not
+    # instantiate/bind the child blocks. Calling ``parent.get_children()`` here would
+    # create child instances through the parent's shallow field-data cache; those
+    # instances must not later be rendered with a different learner-state cache.
+    child_usage_keys = getattr(parent, 'children', None)
+    if isinstance(child_usage_keys, (list, tuple)):
+        return {child_usage_key for child_usage_key in child_usage_keys if child_usage_key is not None}
+
+    # Keep compatibility with XBlocks that do not expose their children as a normal
+    # UsageKey list (and with older test doubles). This fallback is only an access check;
+    # the endpoint still resolves the objects it renders from the modulestore below.
+    children = parent.get_children()
+    return {child.location for child in children if child is not None}
+
+
+def _load_unbound_child_descriptors(child_usage_keys, parent=None):
+    """
+    Resolve child usage keys to fresh, unbound XBlock descriptors.
+
+    The parent is intentionally not used for this lookup. A parent loaded with a shallow
+    FieldDataCache can already have child instances bound to that cache. Reusing one of
+    those instances and then passing a second cache to ``get_block_for_descriptor`` is
+    unsafe because ``bind_for_student`` skips rebinding when the user id is unchanged.
+
+    ``parent`` is optional and is used only to carry over the runtime's export filesystem
+    setting, which ``XModuleMixin.get_child()`` normally copies to child instances.
+    """
+    descriptors = {}
+    missing = []
+    store = modulestore()
+    for child_usage_key in child_usage_keys:
+        try:
+            descriptor = store.get_item(child_usage_key)
+        except ItemNotFoundError:
+            missing.append(child_usage_key)
+            continue
+        if descriptor is None:
+            missing.append(child_usage_key)
+            continue
+        if parent is not None:
+            descriptor.runtime.export_fs = parent.runtime.export_fs
+        descriptors[child_usage_key] = descriptor
+    return descriptors, missing
+
+
+# edx-exams access tokens last a minute and the page forwards the one it was rendered with, so
+# the batches accept it for a few minutes after it expires, so they can finish.
+XBLOCK_CHILDREN_EXAM_ACCESS_LEEWAY = 5 * 60
+
+
+def render_xblock_children(request, parent_usage_key, child_usage_keys, course=None):
+    """
+    Render a bounded batch of a unit's children and return their HTML and resources.
+
+    Backs the XBlockChildren API that the incremental assessment load bootstrap calls
+    repeatedly to fill in the placeholders VerticalBlock leaves for children past its
+    eager-render window. One FieldDataCache is built for the whole batch, and the
+    masquerade user is resolved once and reused for every child in it -- building a
+    separate cache, or re-resolving masquerade, per child would multiply exactly the
+    per-child render cost this feature exists to bound.
+
+    The bootstrap forwards the unit page's query parameters (such as `recheck_access` and
+    `exam_access`) and whether the page is in the Learning MFE (`is_learning_mfe`). With
+    them, the batch gets the sequence gating render_xblock applies, and each child is
+    rendered by the unit itself (VerticalBlock.render_child_blocks), with the context the
+    unit page gave its own children.
+
+    A child the unit would leave out (missing, not accessible to the learner, or skipped
+    by a filter) comes back with empty HTML. A child that fails to render is reported in
+    `errors` rather than failing the whole batch, so one bad problem doesn't cost the
+    learner the rest of the batch.
+
+    Returns:
+        dict with `parent_usage_key`, `results` (list of `{usage_key, html}`), `errors`
+        (list of `{usage_key, error, message}`) and `resources` (list of
+        `[hash, {kind, data, mimetype, placement}]` for the JS and CSS the rendered
+        children need).
+
+    Raises:
+        ValueError: the request is malformed, the batch is too large, or the parent is not
+            a unit. Callers should map this to a 400.
+        PermissionDenied: the unit's sequence is gated for this learner, for example a timed
+            exam they haven't started.
+    """
+    if not child_usage_keys:
+        raise ValueError('child_usage_keys is required')
+
+    max_batch = settings.XBLOCK_CHILDREN_BATCH_MAX
+    if len(child_usage_keys) > max_batch:
+        raise ValueError(f'At most {max_batch} child_usage_keys are allowed per request')
+
+    course_key = parent_usage_key.course_key
+    staff_access = bool(has_access(request.user, 'staff', course_key))
+    _, user = setup_masquerade(request, course_key, staff_access)
+    recheck_access = request.GET.get('recheck_access') == '1'
+
+    # One cache for the parent and the whole batch. Binding the parent prepares the shared
+    # runtime around this cache, and blocks a child loads itself through that runtime --
+    # e.g. the problem an item_bank / library_content child selected -- are bound with it
+    # too, so they only see the learner's state if it is added to this same cache.
+    field_data_cache = FieldDataCache([], course_key, user, read_only=CrawlersConfig.is_crawler(request))
+
+    with modulestore().bulk_operations(course_key):
+        parent, _ = get_block_by_usage_id(
+            request,
+            str(course_key),
+            str(parent_usage_key),
+            course=course,
+            field_data_cache_depth=0,
+            will_recheck_access=recheck_access,
+            field_data_cache=field_data_cache,
+        )
+        if not isinstance(parent, VerticalBlock):
+            raise ValueError('The parent must be a unit (vertical).')
+        if get_sequence_gating_response(request, parent, course, XBLOCK_CHILDREN_EXAM_ACCESS_LEEWAY) is not None:
+            raise PermissionDenied('The sequence this unit belongs to is gated for this learner.')
+
+        requested = []
+        errors = []
+        allowed_keys = _allowed_child_usage_keys(parent)
+        for child_key in child_usage_keys:
+            if child_key in allowed_keys:
+                requested.append(child_key)
+            else:
+                errors.append({
+                    'usage_key': str(child_key),
+                    'error': 'forbidden',
+                    'message': "Block is not among this learner's children for that parent.",
+                })
+
+        results = []
+        if not requested:
+            return {'parent_usage_key': str(parent_usage_key), 'results': results, 'errors': errors, 'resources': []}
+
+        # Resolve from the modulestore rather than reusing parent.get_children() instances.
+        # The latter may already be bound to the parent's depth-0 cache for this same user.
+        # Those instances would then skip rebinding when get_block_for_descriptor() is
+        # called with the batch cache, causing a valid StudentModule row to look absent.
+        children_by_key, _ = _load_unbound_child_descriptors(requested, parent=parent)
+
+        renderable_children = [
+            children_by_key[child_key] for child_key in requested if child_key in children_by_key
+        ]
+
+        # One state lookup for the whole batch, not one per child. Depth=1 also covers the
+        # problems inside each library_content/item_bank child, without recursing further.
+        field_data_cache.add_block_descendents_batch(renderable_children, depth=1)
+
+        # The context the unit page gave its own children: the same query parameters, which
+        # the bootstrap forwards, minus this API's own.
+        context = get_student_view_context(request, request.GET.get('is_learning_mfe') == '1')
+        context.pop('child_usage_keys', None)
+        child_context = parent.get_child_context(context, STUDENT_VIEW)
+        fragment = Fragment()
+
+        for child_key in requested:
+            descriptor = children_by_key.get(child_key)
+            if descriptor is None:
+                # A child that can't be loaded: the unit's own render leaves it out too.
+                results.append({'usage_key': str(child_key), 'html': ''})
+                continue
+            try:
+                # Bind each fresh descriptor exactly once, after the cache containing the
+                # learner's state has been populated.
+                child = get_block_for_descriptor(
+                    user,
+                    request,
+                    descriptor,
+                    field_data_cache,
+                    course_key,
+                    course=course,
+                    will_recheck_access=recheck_access,
+                )
+                # One child at a time, so one that fails doesn't cost the learner the rest of
+                # the batch. None is a child the learner can't access, which the unit leaves
+                # out too.
+                contents = [] if child is None else parent.render_child_blocks(
+                    [child], child_context, STUDENT_VIEW, fragment
+                )
+            except Exception:  # pylint: disable=broad-except
+                log.exception('Incremental load: child %s under %s failed to render', child_key, parent_usage_key)
+                errors.append({
+                    'usage_key': str(child_key),
+                    'error': 'render_failed',
+                    'message': gettext('This question could not be loaded.'),
+                })
+                continue
+            # No content is a child the unit's own render skips (see render_child_blocks).
+            results.append({'usage_key': str(child_key), 'html': contents[0]['content'] if contents else ''})
+
+    hashed_resources = OrderedDict()
+    for resource in fragment.resources:
+        hashed_resources[hash_resource(resource)] = resource._asdict()
+
+    return {
+        'parent_usage_key': str(parent_usage_key),
+        'results': results,
+        'errors': errors,
+        'resources': list(hashed_resources.items()),
+    }
