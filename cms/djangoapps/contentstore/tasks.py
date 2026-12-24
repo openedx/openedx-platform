@@ -1748,7 +1748,7 @@ def _update_course_rerun_links(
         artifact.save()
 
         # Update the existing broken links file to reflect the updated links
-        _update_broken_links_file_with_updated_links(course_key, updated_links)
+        _update_broken_links_file_with_updated_links(course_key, updated_links, user)
 
         task_instance.status.succeed()
 
@@ -2033,21 +2033,24 @@ def _update_block_content_with_new_url(block_id, old_url, new_url, link_type, co
         _update_course_content_link(block_id, old_url, new_url, course_key, user)
 
 
-def _update_broken_links_file_with_updated_links(course_key, updated_links):
+def _update_broken_links_file_with_updated_links(course_key, updated_links, user):
     """
     Updates the existing broken links file to reflect the status of updated links.
 
-    This function finds the latest broken links file for the course and updates it
-    to remove successfully updated links or update their status.
+    This function finds the user's latest broken links file for the course, the one the
+    user is shown, and updates it to remove successfully updated links or update their status.
 
     Args:
         course_key: The current course key
         updated_links: List of updated link results from the link update task
+        user: The user who updated the links
     """
     try:
-        # Find the latest broken links task artifact for this course
+        # Find the user's latest link check of exactly this course, as the link check status reads it.
         latest_artifact = UserTaskArtifact.objects.filter(
-            name="BrokenLinks", status__name__contains=str(course_key)
+            name="BrokenLinks",
+            status__name=CourseLinkCheckTask.generate_name({"course_key_string": str(course_key)}),
+            status__user=user,
         ).order_by("-created").first()
 
         if not latest_artifact or not latest_artifact.file:

@@ -13,6 +13,7 @@ import pytest
 from celery import Task
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+from django.core.files.base import ContentFile
 from django.db import models
 from django.test.utils import override_settings
 from edx_toggles.toggles.testutils import override_waffle_flag
@@ -39,6 +40,7 @@ from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-impor
 )
 
 from ..tasks import (
+    CourseLinkCheckTask,
     CourseLinkUpdateTask,
     LinkState,
     _check_broken_links,
@@ -950,6 +952,44 @@ class UpdateCourseRerunLinksTaskTest(ModuleStoreTestCase):
         ]
         assert self._data(foreign.location) == foreign_before
         assert self._data(own.location) == (f'<a href="{self.NEW_URL}">info</a>',) * 2
+
+    def _record_link_check(self, user, course_key, block_id):
+        """Store a link check of ``course_key`` by ``user`` that reported OLD_URL in ``block_id``."""
+        run = UserTaskStatus.objects.create(
+            user=user,
+            task_id=str(uuid4()),
+            task_class="cms.djangoapps.contentstore.tasks.check_broken_links",
+            name=CourseLinkCheckTask.generate_name({"course_key_string": str(course_key)}),
+            total_steps=1,
+            state=UserTaskStatus.SUCCEEDED,
+        )
+        links = [[block_id, self.OLD_URL, LinkState.PREVIOUS_RUN]]
+        UserTaskArtifact.objects.create(
+            status=run, name="BrokenLinks", file=ContentFile(json.dumps(links).encode(), name="links.json"),
+        )
+        return run
+
+    def _report(self, run):
+        """The links the link check ``run`` reports."""
+        with UserTaskArtifact.objects.get(status=run, name="BrokenLinks").file as file:
+            return json.loads(file.read())
+
+    def test_the_users_report_of_the_course_is_updated(self):
+        """
+        Updated links are marked in the user's latest link check of the course, which is the report the user
+        is shown, and not in a later check of a course whose key extends this one, nor in another user's check.
+        """
+        block_id = str(self._block_with_link(self.course, "html").location)
+        report = self._record_link_check(self.user, self.course.id, block_id)
+        longer_key = CourseKey.from_string(f"{self.course.id}_T2")
+        other_course_report = self._record_link_check(self.user, longer_key, block_id)
+        other_user_report = self._record_link_check(UserFactory.create(), self.course.id, block_id)
+
+        self._update([{"id": block_id, "type": "course_content", "url": self.OLD_URL}])
+
+        assert self._report(report) == [[block_id, self.NEW_URL, LinkState.PREVIOUS_RUN]]
+        assert self._report(other_course_report) == [[block_id, self.OLD_URL, LinkState.PREVIOUS_RUN]]
+        assert self._report(other_user_report) == [[block_id, self.OLD_URL, LinkState.PREVIOUS_RUN]]
 
 
 @ddt.ddt
