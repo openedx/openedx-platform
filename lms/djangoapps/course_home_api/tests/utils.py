@@ -53,6 +53,12 @@ class BaseCourseHomeTests(ModuleStoreTestCase, MasqueradeMixin):
         self.user, password = self.create_non_staff_user()
         self.client.login(username=self.user.username, password=password)
 
+    def update_course_outline(self):
+        """
+        Update the course's learning_sequences outline from the modulestore, as publishing does.
+        """
+        update_outline_from_modulestore(self.course.id)
+
     def switch_to_staff(self):
         self.user = self.staff_user
         self.client.login(username=self.user.username, password=self.user_password)
