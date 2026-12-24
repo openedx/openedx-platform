@@ -569,6 +569,10 @@ body,
     }
   }
 
+  .openassessment_modal_window #openassessment_editor_header {
+    padding-right: 80px; // make space for fullscreen button
+  }
+
   // Additions for the xblock editor on the Library Authoring
   &.xblock-iframe-content {
     height: 100%;
@@ -1017,7 +1021,7 @@ select {
 
     .setting-help,
     .ti.wrapper-comp-settings .list-input.settings-list .setting-help {
-      color: $border-color;
+      color: $text-color;
       font-size: 14px;
       line-height: $base-font-size;
     }
