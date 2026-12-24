@@ -11,7 +11,7 @@ from django.urls import reverse
 
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from xmodule.modulestore.tests.factories import BlockFactory
-from xmodule.tabs import CourseTabList
+from xmodule.tabs import CourseTab, CourseTabList
 
 
 @ddt.ddt
@@ -124,6 +124,36 @@ class TabsAPITests(CourseTestCase):
         reordered_tab_ids = [tab.tab_id for tab in course_tabs]
         new_tab_ids = [tab.tab_id for tab in self.course.tabs]
         assert new_tab_ids == reordered_tab_ids
+
+    @ddt.data(("external_link", 5), ("external_discussion", 1))
+    @ddt.unpack
+    def test_reorder_static_tabs_with_link_tabs(self, link_tab_type, count):
+        """
+        Test that static tabs can be re-ordered in a course that has link tabs, and that the link tabs keep their order.
+        """
+        second_tab = BlockFactory.create(
+            parent_location=self.course.location,
+            category="static_tab",
+            display_name="Static_2",
+        )
+        self.reload_course()
+        link_names = [f"Link {num}" for num in range(count)]
+        # A course can have only one discussion tab, so drop the default one.
+        self.course.tabs = [tab for tab in self.course.tabs if tab.type != "discussion"] + [
+            CourseTab.load(link_tab_type, name=name, link="https://example.com") for name in link_names
+        ]
+        self.save_course()
+
+        resp = self.make_reorder_tabs_request(
+            [{"tab_locator": str(tab.location)} for tab in (second_tab, self.test_tab)]
+        )
+        assert resp.status_code == 204
+
+        self.reload_course()
+        assert [tab.url_slug for tab in self.course.tabs if tab.type == "static_tab"] == [
+            second_tab.location.block_id, self.test_tab.location.block_id
+        ]
+        assert [tab.name for tab in self.course.tabs if tab.type == link_tab_type] == link_names
 
     def test_reorder_tabs_invalid_tab_ids(self):
         """
