@@ -8376,7 +8376,7 @@ wheels = [
 
 [[package]]
 name = "xblocks-core"
-version = "4.0.11"
+version = "4.0.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -8407,9 +8407,9 @@ dependencies = [
     { name = "wrapt" },
     { name = "xblock" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/10/b2c0a22308c1d47cd064879e261a870f989366abe994a0888eb1b33eccd1/xblocks_core-4.0.11.tar.gz", hash = "sha256:476ef7ce7f38a5c16ad415f72579242f5d1774db602b0fa5ed8fa4f81ab15444", size = 3963523, upload-time = "2026-12-22T05:10:03.988Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/db/5b/e04030f91fd932dbcf903579f2fa906089e21beac7fb0ad8039c01ccdfd8/xblocks_core-4.0.12.tar.gz", hash = "sha256:ab3955d79e1d2edba0f05502e35b788a02c850f01adeebdf231d6fe4265c9979", size = 3965888, upload-time = "2026-12-23T09:59:26.607Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/97/5f/7c33cdd9a1be26b256b4f2b1eda22a9af2629b60547b0b4ca9b9d7961baf/xblocks_core-4.0.11-py3-none-any.whl", hash = "sha256:ec7fb165e668d72983885067b41174556de833132591d7450d8fff885e7f3774", size = 3752987, upload-time = "2026-12-22T05:10:02.271Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/57/94b3f184a8674bb573ebf97bd78ad77ceb2e5f00d780650737baa10ab263/xblocks_core-4.0.12-py3-none-any.whl", hash = "sha256:a88f1179b8019a56016dbcb30b79b9e61f0ed923cffa4485dcc7c02382f6ab8d", size = 3755600, upload-time = "2026-12-23T09:59:24.707Z" },
 ]
 
 [[package]]
