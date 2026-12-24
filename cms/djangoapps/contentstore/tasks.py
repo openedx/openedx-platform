@@ -33,7 +33,7 @@ from olxcleaner.exceptions import ErrorLevel
 from olxcleaner.reporting import report_error_summary, report_errors
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocator
+from opaque_keys.edx.locator import CourseLocator, LibraryContainerLocator, LibraryLocator
 from openedx_events.content_authoring.data import CourseData
 from openedx_events.content_authoring.signals import COURSE_RERUN_COMPLETED
 from organizations.api import add_organization_course, ensure_organization
@@ -1811,6 +1811,25 @@ def _determine_link_type(block_id):
     return "course_content"
 
 
+def check_link_block_in_course(block_id, link_type, course_key):
+    """
+    Raise ``ValueError`` unless ``block_id`` names a place in the course ``course_key`` that holds links.
+
+    Components, custom pages and handouts are named by usage key, which must be in this course; its
+    branch and version are ignored. A course update may also be named by its number. Link updates
+    check this before reading or changing anything, so they never reach another course's content.
+    """
+    if link_type == "course_updates" and re.fullmatch(r"[0-9]+", str(block_id)):
+        return
+    try:
+        usage_key = UsageKey.from_string(str(block_id))
+    except InvalidKeyError as exc:
+        raise ValueError(f"{block_id!r} is not a usage key") from exc
+    context_key = usage_key.context_key
+    if not isinstance(context_key, CourseLocator) or context_key.for_branch(None) != course_key.for_branch(None):
+        raise ValueError(f"{block_id} is not in course {course_key}")
+
+
 def _update_link_to_latest_rerun(link_data, course_key, prev_run_course_key, user):
     """
     Updates a single link to point to the latest course re-run.
@@ -1823,10 +1842,14 @@ def _update_link_to_latest_rerun(link_data, course_key, prev_run_course_key, use
 
     Returns:
         str: The updated URL
+
+    Raises:
+        ValueError: if the link's id does not name a place in the course (see `check_link_block_in_course`)
     """
     original_url = link_data.get("url", "")
     block_id = link_data.get("id", "")
     link_type = link_data.get("type", "course_content")
+    check_link_block_in_course(block_id, link_type, course_key)
 
     if not original_url:
         return original_url

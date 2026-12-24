@@ -5,9 +5,14 @@ from collections.abc import Mapping
 from rest_framework import serializers
 
 from cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service import ALL_LINKS, RUN_STATES, SINGLE_LINKS
+from cms.djangoapps.contentstore.tasks import check_link_block_in_course
 
 MINIMAL_VIEW = "minimal"
 FULL_VIEW = "full"
+# Limits on a request to change the links it names. The user interface sends one link at a time.
+MAX_LINKS_PER_UPDATE = 1000
+MAX_LINK_ID_LENGTH = 255
+MAX_LINK_URL_LENGTH = 2048
 
 
 class QueuedRunSerializer(serializers.Serializer):  # pylint: disable=abstract-method
@@ -161,7 +166,7 @@ class LinkCheckSerializer(serializers.Serializer):  # pylint: disable=abstract-m
 class LinkToUpdateSerializer(serializers.Serializer):  # pylint: disable=abstract-method
     """A link to change so that it points at this run instead of the previous one."""
 
-    url = serializers.CharField(help_text="The link as it appears in the content.")
+    url = serializers.CharField(max_length=MAX_LINK_URL_LENGTH, help_text="The link as it appears in the content.")
     type = serializers.ChoiceField(
         choices=["course_content", "course_updates", "handouts", "custom_pages"],
         help_text=(
@@ -171,15 +176,31 @@ class LinkToUpdateSerializer(serializers.Serializer):  # pylint: disable=abstrac
         ),
     )
     id = serializers.CharField(
-        help_text="Usage key of the component or page holding the link, or the course update id.",
+        max_length=MAX_LINK_ID_LENGTH,
+        help_text=(
+            "Usage key of the component or page holding the link, or the course update id. "
+            "It must name content of this course."
+        ),
     )
 
     class Meta:
         ref_name = "LinkToUpdate.v1"
 
+    def validate(self, attrs):
+        """Refuse an id that does not name content of the course in ``context["course_key"]``."""
+        try:
+            check_link_block_in_course(attrs["id"], attrs["type"], self.context["course_key"])
+        except ValueError as exc:
+            raise serializers.ValidationError({"id": ["This id does not name content of this course."]}) from exc
+        return attrs
+
 
 class PreviousRunLinkUpdateRequestSerializer(serializers.Serializer):  # pylint: disable=abstract-method
-    """Which links to the previous run of the course to change."""
+    """
+    Which links to the previous run of the course to change.
+
+    Needs the course in ``context["course_key"]``: each link must name content of that course.
+    """
 
     action = serializers.ChoiceField(
         choices=[ALL_LINKS, SINGLE_LINKS],
@@ -188,9 +209,11 @@ class PreviousRunLinkUpdateRequestSerializer(serializers.Serializer):  # pylint:
     data = LinkToUpdateSerializer(
         many=True,
         required=False,
+        max_length=MAX_LINKS_PER_UPDATE,
         help_text=(
             "The links to change, as a link check reports them. Required, and not empty, when action is "
-            "'single'. Not read when action is 'all', so it is neither validated nor used then."
+            f"'single', with at most {MAX_LINKS_PER_UPDATE} links. Not read when action is 'all', so it is "
+            "neither validated nor used then."
         ),
     )
 

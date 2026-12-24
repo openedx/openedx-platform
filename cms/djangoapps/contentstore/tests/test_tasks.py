@@ -39,6 +39,7 @@ from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-impor
 )
 
 from ..tasks import (
+    CourseLinkUpdateTask,
     LinkState,
     _check_broken_links,
     _convert_to_standard_url,
@@ -51,6 +52,7 @@ from ..tasks import (
     extract_content_URLs_from_course,
     rerun_course,
     sync_discussion_settings,
+    update_course_rerun_links,
     update_special_exams_and_publish,
 )
 from ..utils import replace_course_references
@@ -873,6 +875,81 @@ class CheckBrokenLinksTaskTest(ModuleStoreTestCase):
             "https://another-valid.com"
         ]
         self.assertEqual(extract_content_URLs_from_course(content), set(expected))  # noqa: PT009
+
+
+@ddt.ddt
+class UpdateCourseRerunLinksTaskTest(ModuleStoreTestCase):
+    """Tests for updating a course's links to its previous run, through the task."""
+
+    OLD_URL = "/courses/course-v1:org+course+run1/info"
+    NEW_URL = "/courses/course-v1:org+course+run2/info"
+
+    def setUp(self):
+        super().setUp()
+        self.user = UserFactory.create()
+        self.course = CourseFactory.create(org="org", course="course", run="run2")
+        CourseRerunState.objects.initiated(
+            CourseKey.from_string("course-v1:org+course+run1"), self.course.id, self.user, "Run 2",
+        )
+        self.other_course = CourseFactory.create(org="other", course="course", run="run1")
+
+    def _block_with_link(self, course, category):
+        """A published block of ``category`` in ``course`` whose content holds OLD_URL."""
+        data = f'<a href="{self.OLD_URL}">info</a>'
+        if category == "static_tab":
+            return BlockFactory.create(category=category, parent_location=course.location, data=data)
+        vertical = BlockFactory.create(category="vertical", parent_location=course.location)
+        return BlockFactory.create(category=category, parent_location=vertical.location, data=data, publish_item=True)
+
+    def _data(self, location):
+        """The block's content, as (draft, published)."""
+        store = modulestore()
+        draft = store.get_item(location).data
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only, location.course_key):
+            return draft, store.get_item(location).data
+
+    def _update(self, links):
+        """Run the task on ``links`` (action 'single') and return the results it stored."""
+        update_course_rerun_links.delay(self.user.id, str(self.course.id), "single", links, "en")
+        run = UserTaskStatus.objects.get(name=CourseLinkUpdateTask.generate_name({"course_id": str(self.course.id)}))
+        with UserTaskArtifact.objects.get(status=run, name="LinkUpdateResults").file as file:
+            return json.loads(file.read())
+
+    @ddt.data(("html", "course_content"), ("static_tab", "custom_pages"))
+    @ddt.unpack
+    def test_a_block_of_another_course_is_left_unchanged(self, category, link_type):
+        """
+        A link update names blocks of its own course only. One naming a block of another course is reported
+        as not updated, and that block is neither changed nor published; the course's own block still is.
+        """
+        foreign = self._block_with_link(self.other_course, category)
+        own = self._block_with_link(self.course, category)
+        foreign_before = self._data(foreign.location)
+
+        results = self._update([
+            {"id": str(foreign.location), "type": link_type, "url": self.OLD_URL},
+            {"id": str(own.location), "type": link_type, "url": self.OLD_URL},
+        ])
+
+        assert results == [
+            {
+                "original_url": self.OLD_URL,
+                "new_url": self.OLD_URL,
+                "type": link_type,
+                "id": str(foreign.location),
+                "success": False,
+                "error_message": f"{foreign.location} is not in course {self.course.id}",
+            },
+            {
+                "original_url": self.OLD_URL,
+                "new_url": self.NEW_URL,
+                "type": link_type,
+                "id": str(own.location),
+                "success": True,
+            },
+        ]
+        assert self._data(foreign.location) == foreign_before
+        assert self._data(own.location) == (f'<a href="{self.NEW_URL}">info</a>',) * 2
 
 
 @ddt.ddt

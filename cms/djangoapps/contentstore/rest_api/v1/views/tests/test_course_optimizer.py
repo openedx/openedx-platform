@@ -1039,22 +1039,26 @@ class CourseOptimizerReadTest(ModuleStoreTestCase):
 # Starting runs
 # ---------------------------------------------------------------------------
 
+@ddt.ddt
 @previous_run_links(True)
 class CourseOptimizerStartTest(_PatchedTasksMixin, ModuleStoreTestCase):
     """What starting a run queues, accepts and refuses."""
 
-    LINKS = [
-        {"url": "https://studio.example.com/course/course-v1:Old+Run+2025/info", "type": "course_updates", "id": "1"},
-        {
-            "url": "/course/course-v1:Old+Run+2025/progress",
-            "type": "custom_pages",
-            "id": "block-v1:Old+Run+2025+type@static_tab+block@syllabus",
-        },
-    ]
-
     def setUp(self):
         super().setUp()
         self.course = CourseFactory.create()
+        self.links = [
+            {
+                "url": "https://studio.example.com/course/course-v1:Old+Run+2025/info",
+                "type": "course_updates",
+                "id": "1",
+            },
+            {
+                "url": "/course/course-v1:Old+Run+2025/progress",
+                "type": "custom_pages",
+                "id": str(self.course.id.make_usage_key("static_tab", "syllabus")),
+            },
+        ]
         self.editor = UserFactory()
         CourseStaffRole(self.course.id).add_users(self.editor)
         self.client = api_client(self.editor)
@@ -1089,16 +1093,16 @@ class CourseOptimizerStartTest(_PatchedTasksMixin, ModuleStoreTestCase):
         assert self.delay("v0", "start_update").call_args == delay.call_args
 
     def test_the_named_links_are_queued_as_v0_queues_them(self):
-        body = {"action": "single", "data": self.LINKS}
+        body = {"action": "single", "data": self.links}
         assert self.start("start_update", body).status_code == 202
         delay = self.delay("v1", "start_update")
-        assert delay.call_args.args[:4] == (self.editor.id, str(self.course.id), "single", self.LINKS)
+        assert delay.call_args.args[:4] == (self.editor.id, str(self.course.id), "single", self.links)
         assert self.start("start_update", body, legacy=True).status_code == 200
         assert self.delay("v0", "start_update").call_args == delay.call_args
 
     def test_links_sent_with_action_all_are_not_read(self):
         """Every link is changed then, so links in the body are neither validated nor queued, as on v0."""
-        for links in ("not a list", [{"type": "course_updates"}], self.LINKS):
+        for links in ("not a list", [{"type": "course_updates"}], self.links):
             self.reset_tasks()
             body = {"action": "all", "data": links}
             assert self.start("start_update", body).status_code == 202, links
@@ -1131,15 +1135,15 @@ class CourseOptimizerStartTest(_PatchedTasksMixin, ModuleStoreTestCase):
     def test_each_link_needs_a_url_a_type_and_an_id(self):
         errors = self._refused({"action": "single", "data": [{"type": "course_updates", "id": "1"}]})
         assert errors == {"data": ["{'url': [ErrorDetail(string='This field is required.', code='required')]}"]}
-        link, blank_type = self.LINKS[0], {**self.LINKS[0], "type": ""}
+        link, blank_type = self.links[0], {**self.links[0], "type": ""}
         errors = self._refused({"action": "single", "data": [link, blank_type]})
         assert errors == {
             "data": ["{}", "{'type': [ErrorDetail(string='\"\" is not a valid choice.', code='invalid_choice')]}"],
         }
 
     def test_a_link_of_an_unknown_type_is_refused(self):
-        misspelt = {**self.LINKS[0], "type": "course_contnet"}
-        errors = self._refused({"action": "single", "data": [self.LINKS[1], misspelt]})
+        misspelt = {**self.links[0], "type": "course_contnet"}
+        errors = self._refused({"action": "single", "data": [self.links[1], misspelt]})
         assert errors == {
             "data": [
                 "{}",
@@ -1159,6 +1163,80 @@ class CourseOptimizerStartTest(_PatchedTasksMixin, ModuleStoreTestCase):
         assert assert_invalid(response) == {"non_field_errors": ["Invalid data. Expected a dictionary, but got list."]}
         self.delay("v1", "start_update").assert_not_called()
 
+    def _refused_on_both(self, body):
+        """Assert both versions refuse ``body`` without queuing a run; return the v1 and v0 errors."""
+        self.reset_tasks()
+        errors = self._refused(body)
+        legacy = self.start("start_update", body, legacy=True)
+        assert legacy.status_code == 400, legacy.content
+        self.delay("v0", "start_update").assert_not_called()
+        return errors, legacy.json()
+
+    @ddt.data(
+        ("course_content", "block-v1:Other+Course+Run+type@html+block@intro"),
+        ("custom_pages", "block-v1:Other+Course+Run+type@static_tab+block@syllabus"),
+        ("handouts", "block-v1:Other+Course+Run+type@course_info+block@handouts"),
+        ("course_updates", "lb:Other:Library:html:intro"),
+        ("course_content", "not-a-usage-key"),
+        ("course_content", "1"),
+    )
+    @ddt.unpack
+    def test_a_link_that_is_not_in_the_course_is_refused(self, link_type, block_id):
+        """Only content of the course may be named: the usage key of a block in it, or a course update's number."""
+        link = {**self.links[0], "type": link_type, "id": block_id}
+        errors, legacy_errors = self._refused_on_both({"action": "single", "data": [self.links[1], link]})
+        assert errors == {
+            "data": [
+                "{}",
+                "{'id': [ErrorDetail(string='This id does not name content of this course.', code='invalid')]}",
+            ],
+        }
+        assert legacy_errors == {"data": [{}, {"id": ["This id does not name content of this course."]}]}
+
+    @ddt.data(
+        ("course_updates", "7"),
+        ("course_updates", "block-v1:{course}+type@course_info+block@handouts"),
+        ("handouts", "block-v1:{course}+type@course_info+block@handouts"),
+        ("course_content", "block-v1:{course}+type@html+block@intro"),
+        ("course_content", "block-v1:{course}+branch@draft-branch+type@html+block@intro"),
+    )
+    @ddt.unpack
+    def test_a_link_in_the_course_is_queued_on_both_versions(self, link_type, block_id):
+        """A usage key of the course is accepted whatever branch it names."""
+        course = str(self.course.id).removeprefix("course-v1:")
+        links = [{**self.links[0], "type": link_type, "id": block_id.format(course=course)}]
+        assert self.start("start_update", {"action": "single", "data": links}).status_code == 202
+        assert self.delay("v1", "start_update").call_args.args[3] == links
+        assert self.start("start_update", {"action": "single", "data": links}, legacy=True).status_code == 200
+        assert self.delay("v0", "start_update").call_args == self.delay("v1", "start_update").call_args
+
+    def test_a_request_names_at_most_1000_links_of_bounded_length(self):
+        link = self.links[0]
+        assert self._refused_on_both({"action": "single", "data": [link] * 1001})[0] == {
+            "data": ["{'non_field_errors': [ErrorDetail(string='Ensure this field has no more than 1000 elements.', "
+                     "code='max_length')]}"],
+        }
+        assert self._refused_on_both({"action": "single", "data": [{**link, "url": "/" + "a" * 2048}]})[1] == {
+            "data": [{"url": ["Ensure this field has no more than 2048 characters."]}],
+        }
+        assert self._refused_on_both({"action": "single", "data": [{**link, "id": "1" * 256}]})[1] == {
+            "data": [{"id": ["Ensure this field has no more than 255 characters."]}],
+        }
+        self.reset_tasks()
+        assert self.start("start_update", {"action": "single", "data": [link] * 1000}).status_code == 202
+
+    def test_a_link_missing_a_member_is_refused_on_both_versions(self):
+        complete = self.links[0]
+        for link in (
+            {"type": "course_updates", "id": "1"},
+            {"url": complete["url"], "id": "1"},
+            {"url": complete["url"], "type": "course_updates"},
+            {**complete, "type": ""},
+            {**complete, "id": ""},
+        ):
+            errors, _ = self._refused_on_both({"action": "single", "data": [link]})
+            assert list(errors) == ["data"], link
+
 
 # ---------------------------------------------------------------------------
 # Differences from v0
@@ -1173,8 +1251,6 @@ RESPONSE_DIFFERENCES = [
      "test_reads_of_an_unknown_course"),
     ("read either of an unknown course, without a role", "403", "404", "test_reads_of_an_unknown_course"),
     ("start or read a link update where the feature is off", "400", "404", "test_the_feature_off"),
-    ("start a link update naming a link with a missing or blank url, type or id", "200, queued", "400",
-     "test_a_link_missing_a_member"),
     ("start a link update whose body is not a JSON object", "500", "400", "test_a_body_that_is_not_an_object"),
     ("read with a view other than minimal or full", "200, view ignored", "400", "test_an_unknown_view"),
     ("read a link check after a status was stored in the session", "the stored status", "Uninitiated",
@@ -1234,22 +1310,6 @@ class CourseOptimizerResponseDifferencesTest(_PatchedTasksMixin, ModuleStoreTest
                 legacy, new = self.both(operation)
                 assert legacy.status_code == 400
                 assert_feature_off(new)
-
-    def test_a_link_missing_a_member(self):
-        complete = {"url": "/course/course-v1:Old+Run+2025/info", "type": "course_updates", "id": "1"}
-        for link in (
-            {"type": "course_updates", "id": "1"},
-            {"url": complete["url"], "id": "1"},
-            {"url": complete["url"], "type": "course_updates"},
-            {**complete, "type": ""},
-            {**complete, "id": ""},
-        ):
-            self.reset_tasks()
-            legacy, new = self.both("start_update", body={"action": "single", "data": [link]})
-            assert legacy.status_code == 200, link
-            self.delay("v0", "start_update").assert_called_once()
-            assert list(assert_invalid(new)) == ["data"], link
-            self.delay("v1", "start_update").assert_not_called()
 
     def test_a_body_that_is_not_an_object(self):
         address = {"legacy": legacy_url("rerun_link_update", self.course.id), "new": url(LINK_UPDATE, self.course.id)}
