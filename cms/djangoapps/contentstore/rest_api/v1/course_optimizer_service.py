@@ -2,7 +2,6 @@
 
 import json
 
-from rest_framework.exceptions import NotFound
 from user_tasks.models import UserTaskArtifact, UserTaskStatus
 
 from cms.djangoapps.contentstore.core.course_optimizer_provider import (
@@ -13,7 +12,6 @@ from cms.djangoapps.contentstore.core.course_optimizer_provider import (
     sort_course_sections,
 )
 from cms.djangoapps.contentstore.tasks import check_broken_links, update_course_rerun_links
-from cms.djangoapps.contentstore.toggles import enable_course_optimizer_check_prev_run_links
 
 # The state of a resource no run of which the caller may see.
 UNINITIATED = "Uninitiated"
@@ -44,7 +42,6 @@ LINK_CHECK_ERROR_MESSAGE = "The link check could not be completed."
 # Reported for each link an update run could not change, in place of the
 # recorded reason, which can be an exception's text.
 LINK_NOT_UPDATED_MESSAGE = "The link could not be updated."
-PREVIOUS_RUN_LINK_UPDATES_DISABLED_MESSAGE = "Updating links to a previous course run is not enabled for this course."
 
 _FAILED_STATES = (UserTaskStatus.FAILED, UserTaskStatus.CANCELED)
 
@@ -90,19 +87,12 @@ def _link_check_report(user, course_key, run):
     return sort_course_sections(course_key, {"LinkCheckOutput": report})["LinkCheckOutput"]
 
 
-def ensure_previous_run_link_updates_enabled(course_key):
-    """Raise ``NotFound`` unless links to a previous run may be updated in the course."""
-    if not enable_course_optimizer_check_prev_run_links(course_key):
-        raise NotFound(PREVIOUS_RUN_LINK_UPDATES_DISABLED_MESSAGE)
-
-
 def start_previous_run_link_update(course_key, user, action, links, language):
     """
     Queue an update of the course's links to its previous run, as ``user``.
 
     ``action`` is ``all`` (every such link the course has) or ``single`` (the
-    ``links`` given). Returns the state of the queued run. Callers check
-    ``ensure_previous_run_link_updates_enabled`` first.
+    ``links`` given). Returns the state of the queued run.
     """
     update_course_rerun_links.delay(user.id, str(course_key), action, [dict(link) for link in links], language)
     return {"status": UserTaskStatus.PENDING}
@@ -114,7 +104,6 @@ def previous_run_link_update_status(request, course_key, full=False):
 
     Visibility is as for link checks. With ``full``, the outcome of each link
     of a run that succeeded is added under ``results`` (empty otherwise).
-    Callers check ``ensure_previous_run_link_updates_enabled`` first.
     """
     if not full:
         run = _latest_course_link_update_task_status(request, str(course_key))

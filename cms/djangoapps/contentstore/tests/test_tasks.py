@@ -346,6 +346,44 @@ class CheckBrokenLinksTaskTest(ModuleStoreTestCase):
         # Check that _save_broken_links_file was called with the correct arguments
         mock_save_broken_links_file.assert_called_once_with(mock_user_task_artifact.return_value, mock.ANY)
 
+    @mock.patch('cms.djangoapps.contentstore.tasks.UserTaskArtifact', autospec=True)
+    @mock.patch('cms.djangoapps.contentstore.tasks._scan_course_for_links')
+    @mock.patch('cms.djangoapps.contentstore.tasks._save_broken_links_file', autospec=True)
+    @mock.patch('cms.djangoapps.contentstore.tasks._write_broken_links_to_file', autospec=True)
+    @mock.patch('cms.djangoapps.contentstore.tasks._validate_urls_access_in_batches', autospec=True)
+    def test_check_broken_links_reports_previous_run_links_of_a_rerun(
+        self,
+        mock_validate_urls,
+        mock_write_broken_links_to_file,
+        mock_save_broken_links_file,  # pylint: disable=unused-argument
+        mock_scan_course_for_links,
+        mock_user_task_artifact,  # pylint: disable=unused-argument
+    ):
+        """
+        In a rerun, links to the previous run are reported as previous-run
+        links and are not validated.
+        """
+        user = UserFactory.create()
+        course_key = CourseKey.from_string("course-v1:edX+DemoX+Demo_Course")
+        previous_run_key = CourseKey.from_string("course-v1:edX+DemoX+2025")
+        CourseRerunState.objects.initiated(previous_run_key, course_key, user, "Demo Course")
+        block_id = "block-v1:edX+DemoX+Demo_Course+type@vertical+block@1"
+        previous_run_link = f"http://{settings.CMS_BASE}/course/{previous_run_key}/progress"
+        other_link = "http://example.com/invalid"
+        mock_scan_course_for_links.return_value = [[block_id, previous_run_link], [block_id, other_link]]
+        mock_validate_urls.return_value = [{"block_id": block_id, "url": other_link, "status": 400}]
+
+        _check_broken_links(MockCourseLinkCheckTask(), user.id, str(course_key), 'en')  # pylint: disable=no-value-for-parameter
+
+        mock_validate_urls.assert_called_once_with([[block_id, other_link]], course_key, batch_size=100)
+        mock_write_broken_links_to_file.assert_called_once_with(
+            [
+                [block_id, other_link, LinkState.BROKEN],
+                [block_id, previous_run_link, LinkState.PREVIOUS_RUN],
+            ],
+            mock.ANY,
+        )
+
     def test_hash_tags_stripped_from_url_lists(self):
         NUM_HASH_TAG_LINES = 2
         url_list = '''

@@ -37,7 +37,6 @@
             tabs_url = reverse('tabs_handler', kwargs={'course_key_string': str(course_key)})
             checklists_url = reverse('checklists_handler', kwargs={'course_key_string': str(course_key)})
             pages_and_resources_mfe_enabled = ENABLE_PAGES_AND_RESOURCES_MICROFRONTEND.is_enabled(context_course.id)
-            optimizer_enabled = toggles.enable_course_optimizer(context_course.id)
             libraries_v2_enabled = toggles.libraries_v2_enabled()
 
       %>
@@ -159,11 +158,9 @@
                   <li class="nav-item nav-course-tools-checklists">
                     <a href="${checklists_url}">${_("Checklists")}</a>
                   </li>
-                  % if optimizer_enabled:
                   <li class="nav-item">
                     <a href="${get_optimizer_url(course_key)}">${_("Course Optimizer")}</a>
                   </li>
-                  % endif
                 </ul>
               </div>
             </div>

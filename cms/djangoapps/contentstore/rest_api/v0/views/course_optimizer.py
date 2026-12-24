@@ -22,7 +22,6 @@ from cms.djangoapps.contentstore.rest_api.v0.serializers.course_optimizer import
     LinkCheckSerializer,
 )
 from cms.djangoapps.contentstore.tasks import check_broken_links, update_course_rerun_links
-from cms.djangoapps.contentstore.toggles import enable_course_optimizer_check_prev_run_links
 from common.djangoapps.util.json_request import JsonResponse
 from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
 from openedx.core.djangoapps.authz.decorators import user_has_course_permission
@@ -301,14 +300,6 @@ class RerunLinkUpdateView(DeveloperErrorViewMixin, APIView):
         ):
             self.permission_denied(request)
 
-        if not enable_course_optimizer_check_prev_run_links(course_key):
-            return JsonResponse(
-                {
-                    "error": "Course optimizer check for previous run links is not enabled."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         action = request.data.get("action")
         if not action or action not in ["all", "single"]:
             return JsonResponse(
@@ -425,14 +416,6 @@ class RerunLinkUpdateStatusView(DeveloperErrorViewMixin, APIView):
             LegacyAuthoringPermission.WRITE,
         ):
             self.permission_denied(request)
-
-        if not enable_course_optimizer_check_prev_run_links(course_key):
-            return JsonResponse(
-                {
-                    "error": "Course optimizer check for previous run links is not enabled."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         data = get_course_link_update_data(request, course_id)
         serializer = CourseRerunLinkUpdateStatusSerializer(data)
