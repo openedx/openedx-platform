@@ -18,12 +18,13 @@ from bson.objectid import ObjectId
 from bson.tz_util import FixedOffset, utc
 from django.core.cache import caches
 from django.test import override_settings
+from edx_django_utils.cache import RequestCache
 
 from openedx.core.djangolib.testing.utils import CacheIsolationMixin
 from xmodule.modulestore import BlockData
 from xmodule.modulestore.split_mongo import BlockKey, flat_structure
 from xmodule.modulestore.split_mongo.flat_structure import FlatBlocks, FlatStructureUnsupported
-from xmodule.modulestore.split_mongo.mongo_connection import CourseStructureCache
+from xmodule.modulestore.split_mongo.mongo_connection import FLAT_READERS, CourseStructureCache
 from xmodule.modulestore.tests import test_split_modulestore as split_tests
 from xmodule.modulestore.tests.factories import check_mongo_calls
 
@@ -358,6 +359,29 @@ class TestFlatStructureFormat(TestCase):
             assert_same_block(loaded["blocks"][key], block)
         assert loaded["blocks"][list(self.blocks)[4]].edit_info.edited_on.tzinfo is datetime.UTC
 
+    def test_a_lone_surrogate_in_a_key_round_trips(self):
+        key = BlockKey("html", "lone\ud800surrogate")
+        self.blocks[key] = BlockData(block_type="html")
+        blocks = round_trip(self.structure)["blocks"]
+        assert key in blocks
+        assert_same_block(blocks[key], self.blocks[key])
+
+    def test_a_nul_in_a_lookup_type_finds_nothing(self):
+        # A stored id can hold a NUL, so "html\0x" + "\0" + "y" is also the key string of ("html", "x\0y").
+        stored = BlockKey("html", "x\0y")
+        self.blocks[stored] = BlockData(block_type="html")
+        self.blocks[self.structure["root"]].fields["children"].append(stored)
+        blocks = round_trip(self.structure)["blocks"]
+        assert stored in blocks
+        assert blocks.parents_of(stored) == [self.structure["root"]]
+        lookup = BlockKey("html\0x", "y")
+        assert lookup not in blocks
+        assert blocks.get(lookup) is None
+        with pytest.raises(KeyError):
+            blocks[lookup]  # pylint: disable=pointless-statement
+        assert not blocks.parents_of(lookup)
+        assert blocks.last_parent_of(lookup) is None
+
     def test_empty_structure(self):
         structure = {"_id": ObjectId(), "root": BlockKey("course", "course"), "blocks": {}}
         loaded = round_trip(structure)
@@ -478,6 +502,44 @@ class TestFlatStructureCache(CacheIsolationMixin, split_tests.SplitModuleTest):
         with flag_off, check_mongo_calls(0):
             # pylint: disable-next=unidiomatic-typecheck
             assert type(self.get_structure()["blocks"]) is dict
+
+    def test_reads_in_one_request_share_a_reader(self):
+        self.get_structure()  # from Mongo, and cached
+        with patch.object(self.cache, "get", wraps=self.cache.get) as cache_get, check_mongo_calls(0):
+            first = self.get_structure()
+            second = self.get_structure()
+        assert cache_get.call_count == 1
+        assert first["blocks"] is not second["blocks"]
+        assert first["blocks"]._reader is second["blocks"]._reader  # pylint: disable=protected-access
+        assert first == second
+        # each read has a structure of its own
+        root = first["root"]
+        first["blocks"][root].fields["display_name"] = "changed"
+        first["blocks"][BlockKey("html", "added")] = BlockData(block_type="html")
+        first["previous_version"] = ObjectId()
+        assert second["blocks"][root].fields.get("display_name") != "changed"
+        assert BlockKey("html", "added") not in second["blocks"]
+        assert second["previous_version"] != first["previous_version"]
+        assert isinstance(self.get_structure()["blocks"], FlatBlocks)
+
+    def test_a_new_request_reads_the_cache_again(self):
+        self.get_structure()
+        self.get_structure()
+        with patch.object(self.cache, "get", wraps=self.cache.get) as cache_get:
+            self.get_structure()
+            assert cache_get.call_count == 0
+            RequestCache.clear_all_namespaces()
+            self.get_structure()
+        assert cache_get.call_count == 1
+
+    def test_the_pickle_format_keeps_no_reader(self):
+        with override_settings(SPLIT_MONGO_FLAT_STRUCTURE_CACHE=False):
+            self.get_structure()
+            with patch.object(self.cache, "get", wraps=self.cache.get) as cache_get:
+                self.get_structure()
+                self.get_structure()
+        assert cache_get.call_count == 2
+        assert not RequestCache(namespace=FLAT_READERS).data
 
     def test_set_without_a_structure(self):
         CourseStructureCache().set("key", b"\x00" * 100)
