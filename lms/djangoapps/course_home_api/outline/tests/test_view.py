@@ -11,7 +11,7 @@ import ddt
 from completion.models import BlockCompletion
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.test import override_settings
+from django.test import RequestFactory, override_settings
 from django.urls import reverse
 from edx_toggles.toggles.testutils import override_waffle_flag
 
@@ -34,6 +34,7 @@ from openedx.core.djangoapps.user_api.preferences.api import set_user_preference
 from openedx.core.djangoapps.user_api.tests.factories import UserCourseTagFactory
 from openedx.features.course_duration_limits.models import CourseDurationLimitConfig
 from openedx.features.course_experience import COURSE_ENABLE_UNENROLLED_ACCESS_FLAG, ENABLE_COURSE_GOALS
+from openedx.features.course_experience.utils import get_course_outline_block_tree
 from openedx.features.discounts.applicability import DISCOUNT_APPLICABILITY_FLAG, FIRST_PURCHASE_DISCOUNT_OVERRIDE_FLAG
 from xmodule.course_block import COURSE_VISIBILITY_PUBLIC, COURSE_VISIBILITY_PUBLIC_OUTLINE
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
@@ -74,6 +75,50 @@ class OutlineTabTestViews(BaseCourseHomeTests):
         resume_course_url = resume_course.get('url')
         if resume_course_url:
             assert 'http://' in resume_course_url
+
+    def test_resume_url_without_completions(self):
+        """
+        Without completions, the resume URL links to the first block with no children, even inside a unit.
+        """
+        CourseEnrollment.enroll(self.user, self.course.id)
+        chapter = self.store.get_item(self.store.get_course(self.course.id).children[0])
+        unit = BlockFactory.create(parent_location=chapter.children[0], category='vertical')
+        problem = BlockFactory.create(parent=unit, category='problem')
+
+        resume_course = self.client.get(self.url).data['resume_course']
+
+        path = reverse('jump_to', kwargs={'course_id': str(self.course.id), 'location': str(problem.location)})
+        assert resume_course == {'has_visited_course': False, 'url': f'http://testserver{path}'}
+
+    def test_lms_web_url_of_blocks_outside_units(self):
+        """
+        The course tree has an lms_web_url for each block that the outline can show, but not for blocks inside units.
+        """
+        chapter = BlockFactory.create(parent=self.course, category='chapter')
+        sequential = BlockFactory.create(parent=chapter, category='sequential')
+        unit = BlockFactory.create(parent=sequential, category='vertical')
+        problem_in_unit = BlockFactory.create(parent=unit, category='problem')
+        problem_in_sequential = BlockFactory.create(parent=sequential, category='problem')
+        # The Outline tab shows what is inside a unit that isn't in a subsection.
+        unit_in_chapter = BlockFactory.create(parent=chapter, category='vertical')
+        problem_in_chapter = BlockFactory.create(parent=unit_in_chapter, category='problem')
+        request = RequestFactory().get('/')
+
+        def blocks_by_id(block):
+            blocks = {block['id']: block}
+            for child in block.get('children', []):
+                blocks.update(blocks_by_id(child))
+            return blocks
+
+        blocks = blocks_by_id(get_course_outline_block_tree(request, str(self.course.id), None))
+
+        for block in (
+            self.course, chapter, sequential, unit, problem_in_sequential, unit_in_chapter, problem_in_chapter,
+        ):
+            location = str(block.location)
+            path = reverse('jump_to', kwargs={'course_id': str(self.course.id), 'location': location})
+            assert blocks[location]['lms_web_url'] == f'http://testserver{path}'
+        assert 'lms_web_url' not in blocks[str(problem_in_unit.location)]
 
     @ddt.data(True, False)
     def test_get_authenticated_user_not_enrolled(self, has_previously_enrolled):
