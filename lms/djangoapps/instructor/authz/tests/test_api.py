@@ -84,6 +84,49 @@ class UserHasInstructorPermissionTest(InstructorAuthzTestMixin, TestCase):
         )
         legacy_check.assert_called_once_with(self.user, COURSE_KEY)
 
+    @ddt.data(COURSE_DATA_RESEARCHER.external_key, COURSE_LIMITED_STAFF.external_key)
+    def test_any_permission_without_legacy_role_fallback_ignores_legacy_check(self, role):
+        """With the flag on and the fallback off, AuthZ alone decides for a legacy role."""
+        self.assign_authz_role(self.user, role, COURSE_KEY)
+        legacy_check = Mock(return_value=True)
+
+        assert not user_has_any_instructor_permission(
+            self.user,
+            (COURSES_MANAGE_COURSE_TEAM.identifier,),
+            COURSE_KEY,
+            legacy_check,
+            legacy_role_fallback=False,
+        )
+        legacy_check.assert_not_called()
+
+    def test_any_permission_without_legacy_role_fallback_keeps_authz_grants(self):
+        """With the fallback off, a permission the legacy role holds in AuthZ is still granted."""
+        self.assign_authz_role(self.user, COURSE_DATA_RESEARCHER.external_key, COURSE_KEY)
+
+        assert user_has_any_instructor_permission(
+            self.user,
+            (COURSES_VIEW_COURSE_INFO.identifier,),
+            COURSE_KEY,
+            lambda *_: False,
+            legacy_role_fallback=False,
+        )
+
+    @ddt.data(True, False)
+    def test_any_permission_flag_disabled_ignores_legacy_role_fallback(self, legacy_result):
+        """With the flag off, turning the fallback off changes nothing: the legacy check decides."""
+        self.set_authz_enabled(False)
+
+        assert (
+            user_has_any_instructor_permission(
+                self.user,
+                (COURSES_VIEW_ENROLLMENTS.identifier,),
+                COURSE_KEY,
+                lambda *_: legacy_result,
+                legacy_role_fallback=False,
+            )
+            == legacy_result
+        )
+
     def test_flag_enabled_role_with_dashboard_permissions_ignores_legacy_check(self):
         """With the flag on, a denial is final for a role that holds dashboard permissions."""
         self.assign_authz_role(self.user, COURSE_AUDITOR.external_key, COURSE_KEY)

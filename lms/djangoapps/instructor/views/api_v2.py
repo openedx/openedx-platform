@@ -55,12 +55,16 @@ from openedx_authz.authz import (
     COURSES_ENROLL_LEARNERS,
     COURSES_MANAGE_BULK_LEARNER_GRADING,
     COURSES_MANAGE_COURSE_TEAM,
+    COURSES_MANAGE_LEARNER_CERTIFICATES,
     COURSES_MANAGE_LEARNER_EXTENSIONS,
     COURSES_MANAGE_LEARNER_GRADING,
+    COURSES_MANAGE_STUDENT_GENERATED_CERTIFICATE_SETTINGS,
     COURSES_UNENROLL_LEARNERS,
+    COURSES_VIEW_CERTIFICATE_GENERATION_HISTORY,
     COURSES_VIEW_COURSE_TEAM,
     COURSES_VIEW_ENROLLMENTS,
     COURSES_VIEW_GRADING_SETTINGS,
+    COURSES_VIEW_LEARNER_CERTIFICATES,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
 )
@@ -1315,7 +1319,7 @@ class ORASummaryView(GenericAPIView):
         return Response(serializer.data)
 
 
-class IssuedCertificatesView(ListAPIView):
+class IssuedCertificatesView(DeveloperErrorViewMixin, ListAPIView):
     """
     View to retrieve issued certificates for a course with allowlist and invalidation details.
 
@@ -1371,7 +1375,8 @@ class IssuedCertificatesView(ListAPIView):
         * 403: Forbidden - User lacks instructor permissions
         * 404: Not Found - Course does not exist
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_LEARNER_CERTIFICATES.identifier,)
     permission_name = permissions.VIEW_ISSUED_CERTIFICATES
     serializer_class = IssuedCertificateSerializer
 
@@ -1624,7 +1629,7 @@ class IssuedCertificatesView(ListAPIView):
         return certificates.order_by('user__username')
 
 
-class CertificateGenerationHistoryView(ListAPIView):
+class CertificateGenerationHistoryView(DeveloperErrorViewMixin, ListAPIView):
     """
     View to retrieve certificate generation history for a course.
 
@@ -1667,7 +1672,8 @@ class CertificateGenerationHistoryView(ListAPIView):
         * 403: Forbidden - User lacks instructor permissions
         * 404: Not Found - Course does not exist
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_CERTIFICATE_GENERATION_HISTORY.identifier,)
     permission_name = permissions.VIEW_ISSUED_CERTIFICATES
     serializer_class = CertificateGenerationHistorySerializer
 
@@ -1731,7 +1737,8 @@ class RegenerateCertificatesView(DeveloperErrorViewMixin, APIView):
         * 403: Forbidden - User lacks instructor permissions
         * 404: Not Found - Course does not exist
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_CERTIFICATES.identifier,)
     permission_name = permissions.START_CERTIFICATE_REGENERATION
 
     @extend_schema(
@@ -1832,8 +1839,14 @@ class CertificateConfigView(DeveloperErrorViewMixin, APIView):
         * 403: Forbidden - User lacks instructor permissions
         * 404: Not Found - Course does not exist
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_STUDENT_GENERATED_CERTIFICATE_SETTINGS.identifier,)
+    # With the AuthZ flag off, reading the setting keeps its legacy rule, which is broader
+    # than the one to change it (``ENABLE_CERTIFICATE_GENERATION``).
     permission_name = permissions.VIEW_ISSUED_CERTIFICATES
+    # With the flag on, the legacy roles of ``authz/compat.py`` (such as the data researcher)
+    # don't fall back to that broader rule: only the settings permission grants access.
+    legacy_role_fallback = False
 
     @extend_schema(
         parameters=[
@@ -1887,7 +1900,8 @@ class ToggleCertificateGenerationView(DeveloperErrorViewMixin, APIView):
         * 401: Unauthorized - User is not authenticated
         * 403: Forbidden - User lacks instructor permissions
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_STUDENT_GENERATED_CERTIFICATE_SETTINGS.identifier,)
     permission_name = permissions.ENABLE_CERTIFICATE_GENERATION
 
     def post(self, request, course_id):
@@ -1943,7 +1957,8 @@ class CertificateExceptionsView(DeveloperErrorViewMixin, APIView):
         * 401: Unauthorized - User is not authenticated
         * 403: Forbidden - User lacks instructor permissions
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_CERTIFICATES.identifier,)
     permission_name = permissions.CERTIFICATE_EXCEPTION_VIEW
 
     def post(self, request, course_id):
@@ -2230,7 +2245,8 @@ class BulkCertificateExceptionsView(DeveloperErrorViewMixin, APIView):
         * 401: Unauthorized - User is not authenticated
         * 403: Forbidden - User lacks instructor permissions
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_CERTIFICATES.identifier,)
     permission_name = permissions.CERTIFICATE_EXCEPTION_VIEW
 
     def post(self, request, course_id):
@@ -2353,7 +2369,8 @@ class CertificateInvalidationsView(DeveloperErrorViewMixin, APIView):
         * 401: Unauthorized - User is not authenticated
         * 403: Forbidden - User lacks instructor permissions
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_MANAGE_LEARNER_CERTIFICATES.identifier,)
     permission_name = permissions.CERTIFICATE_INVALIDATION_VIEW
 
     def post(self, request, course_id):
