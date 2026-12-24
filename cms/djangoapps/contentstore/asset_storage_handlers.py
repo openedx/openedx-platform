@@ -11,8 +11,10 @@ from urllib.parse import urljoin
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, SuspiciousFileOperation
+from django.core.files.uploadedfile import UploadedFile
 from django.http import HttpResponseBadRequest, HttpResponseNotFound
+from django.http.multipartparser import MultiPartParser
 from django.shortcuts import redirect
 from django.utils.translation import gettext as _
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -609,6 +611,29 @@ def _normalize_uploaded_file_name(course_key, upload_file):
     """
     if asset_backend_api.get_course_asset_backend_status(course_key) == asset_backend_api.Status.MIGRATED:
         upload_file.name = unicodedata.normalize('NFC', upload_file.name)
+
+
+def get_asset_key_for_upload(course_key: CourseKey, file_name: str) -> AssetKey:
+    """
+    Get the ``AssetKey`` that a file will have if it's uploaded to the course
+    with the given name. If the course already has a file with that key, the
+    upload will replace it.
+
+    This applies the same changes to the name as an actual upload: first
+    Django's (e.g. removing control characters), then ours.
+
+    Raises ``ValueError`` if a file with that name can't be uploaded.
+    """
+    # sanitize_file_name() doesn't use any of the parser's state, so we don't need an actual request to parse.
+    sanitized_name = MultiPartParser.sanitize_file_name(None, file_name)
+    if not sanitized_name:
+        raise ValueError(f"Invalid file name: {file_name!r}")
+    try:
+        upload_file = UploadedFile(name=sanitized_name)
+    except SuspiciousFileOperation as exc:
+        raise ValueError(f"Invalid file name: {file_name!r}") from exc
+    _normalize_uploaded_file_name(course_key, upload_file)
+    return StaticContent.compute_location(course_key, upload_file.name)
 
 
 def _get_error_if_course_does_not_exist(course_key):  # pylint: disable=missing-function-docstring

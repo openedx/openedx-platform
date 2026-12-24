@@ -16,6 +16,7 @@ from cms.djangoapps.contentstore.rest_api.v1.views.custom_pages import (
     CourseCustomPageOrderViewSet,
     CourseCustomPagesViewSet,
 )
+from cms.djangoapps.contentstore.rest_api.v1.views.file_upload_checks import CourseFileUploadChecksViewSet
 from cms.djangoapps.contentstore.rest_api.v1.views.video_uploads import CourseVideoUploadsViewSet
 
 app_name = "authoring_v1"
@@ -40,6 +41,11 @@ urlpatterns = [
         "courses/<course_key:course_key>/videos/<str:edx_video_id>/",
         CourseVideoUploadsViewSet.as_view({"get": "retrieve", "delete": "destroy"}),
         name="course_video_detail",
+    ),
+    path(
+        "courses/<course_key:course_key>/file_upload_checks/",
+        CourseFileUploadChecksViewSet.as_view({"post": "create"}),
+        name="course_file_upload_check_list",
     ),
     # The viewset has no ``list`` action, so the collection accepts POST only.
     path(
