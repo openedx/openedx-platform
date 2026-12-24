@@ -20,6 +20,10 @@ class MakoLoader:
     Mako template if the first line is "## mako". It is based off Loader
     in django.template.loaders.base.
     We need this in order to be able to include mako templates inside main_django.html.
+
+    Like django.template.loaders.cached.Loader, this keeps each template it loads, and each name it can't find, for the
+    life of the process. We can't use Django's class, because it doesn't know that the directories to search depend on
+    the theme of the current request, or that a template may be a Mako one.
     """
 
     is_usable = False
@@ -37,12 +41,39 @@ class MakoLoader:
 
         self.module_directory = module_directory
 
+        # Maps (template name, directories searched) to a template, or to None if there isn't one.
+        self.template_cache = {}
+
     def __call__(self, template_name, template_dirs=None):
         return self.load_template(template_name)
 
     # pylint: disable=unused-argument
     def get_template(self, template_name, template_dirs=None, skip=None):
-        return self.load_template(template_name)
+        """
+        Return the template from the cache, loading it first if necessary.
+        """
+        # The directories are part of the key so that each theme gets its own templates.
+        cache_key = (template_name, tuple(self.get_dirs()))
+        try:
+            template = self.template_cache[cache_key]
+        except KeyError:
+            try:
+                template = self.load_template(template_name)
+            except TemplateDoesNotExist:
+                template = None
+            self.template_cache[cache_key] = template
+
+        if template is None:
+            raise TemplateDoesNotExist(template_name)
+        return template
+
+    def get_dirs(self):
+        """
+        Return the directories this loader searches.
+
+        Django's autoreloader watches these for changes in development, and calls reset() when there is one.
+        """
+        return self.base_loader.get_dirs()
 
     def load_template(self, template_name):
         """
@@ -93,6 +124,10 @@ class MakoLoader:
         raise TemplateDoesNotExist(template_name)
 
     def reset(self):
+        """
+        Empty the template cache.
+        """
+        self.template_cache.clear()
         self.base_loader.reset()
 
 
