@@ -27,13 +27,6 @@ from rest_framework.views import APIView
 from common.djangoapps.course_modes.models import CourseMode
 from common.djangoapps.edxmako.shortcuts import marketing_link
 from common.djangoapps.student.helpers import cert_info, user_has_passing_grade_in_course
-from common.djangoapps.student.views.dashboard import (
-    complete_course_mode_info,
-    credit_statuses,
-    get_course_enrollments,
-    get_filtered_course_entitlements,
-    get_org_black_and_whitelist_for_site,
-)
 from common.djangoapps.util.course import get_encoded_course_sharing_utm_params, get_link_for_about_page
 from common.djangoapps.util.milestones_helpers import get_pre_requisite_courses_not_completed
 from lms.djangoapps.branding import toggles
@@ -42,6 +35,13 @@ from lms.djangoapps.bulk_email.models_api import is_bulk_email_feature_enabled
 from lms.djangoapps.commerce.utils import EcommerceService
 from lms.djangoapps.courseware.access import administrative_accesses_to_course_for_user
 from lms.djangoapps.courseware.access_utils import check_course_open_for_learner
+from lms.djangoapps.learner_home.enrollment_helpers import (
+    complete_course_mode_info,
+    credit_statuses,
+    get_course_enrollments,
+    get_filtered_course_entitlements,
+    get_org_black_and_whitelist_for_site,
+)
 from lms.djangoapps.learner_home.serializers import LearnerDashboardSerializer
 from lms.djangoapps.learner_home.utils import get_masquerade_user
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
