@@ -153,26 +153,26 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
         authorization_denial_reason = block_structure.get_xblock_field(block_key, 'authorization_denial_reason')
         authorization_denial_message = block_structure.get_xblock_field(block_key, 'authorization_denial_message')
 
-        jump_to_courseware_url = reverse(
-            'jump_to',
-            kwargs={
-                'course_id': str(block_key.course_key),
-                'location': str(block_key),
-            },
-            request=self.context['request'],
-        )
-
         data = {
             'id': str(block_key),
             'block_id': str(block_key.block_id),
-            'lms_web_url': jump_to_courseware_url,
-            'legacy_web_url': jump_to_courseware_url + '?experience=legacy',
-            'student_view_url': reverse(
+        }
+        if self.context.get('include_urls', True):
+            jump_to_courseware_url = reverse(
+                'jump_to',
+                kwargs={
+                    'course_id': str(block_key.course_key),
+                    'location': str(block_key),
+                },
+                request=self.context['request'],
+            )
+            data['lms_web_url'] = jump_to_courseware_url
+            data['legacy_web_url'] = jump_to_courseware_url + '?experience=legacy'
+            data['student_view_url'] = reverse(
                 'render_xblock',
                 kwargs={'usage_key_string': str(block_key)},
                 request=self.context['request'],
-            ),
-        }
+            )
 
         if settings.ENABLE_LTI_PROVIDER and 'lti_url' in self.context['requested_fields']:
             data['lti_url'] = reverse(
