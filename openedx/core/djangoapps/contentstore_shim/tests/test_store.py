@@ -362,7 +362,11 @@ class VersionedContentStoreShimTest(TestCase):
         ("photo.png", "photo.png", "photo.png"),
         ("My Photo (1).png", "My_Photo__1_.png", "My Photo (1).png"),
         ("caf\u00e9.png", "caf\u00e9.png", "caf\u00e9.png"),
-        # Not a valid Asset.path, because it's not NFC-normalized. (The normalized path has a different asset key.)
+        # When given a Unicode filename that's NOT normalized to NFC, the best we can do is the following ("cafe_.png").
+        # In order to get a better path like 'café.png' ("caf\u00e9.png"), normalization would need to happen _before_
+        # the AssetKey is created and before the contentstore APIs are invoked. (Studio's upload view does that.)
+        # We can't normalize it within the contentstore API, because exporting and re-importing the file (which uses
+        # its path) would then change its AssetKey, and break any links to it.
         ("cafe\u0301.png", "cafe_.png", "cafe_.png"),
     )
     @ddt.unpack
