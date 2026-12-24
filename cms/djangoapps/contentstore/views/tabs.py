@@ -150,8 +150,7 @@ def create_new_list(tab_locators, old_tab_list):
 
     # the old_tab_list may contain additional tabs that were not rendered in the UI because of
     # global or course settings.  so add those to the end of the list.
-    non_displayed_tabs = set(old_tab_list) - set(new_tab_list)
-    new_tab_list.extend(non_displayed_tabs)
+    new_tab_list.extend([tab for tab in old_tab_list if tab not in new_tab_list])
     return sorted(new_tab_list, key=lambda item: item.priority or float('inf'))
 
 
