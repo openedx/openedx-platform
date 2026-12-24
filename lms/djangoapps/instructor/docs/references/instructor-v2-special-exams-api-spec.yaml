@@ -587,7 +587,7 @@ definitions:
       user_ids:
         type: array
         items:
-          type: string
+          description: A username, email, or numeric user ID (string or integer)
         description: |
           List of usernames, emails, or numeric user IDs. Numeric user IDs may be sent
           as JSON integers (e.g. 10219) or as digit-only strings (e.g. "10219"); a
@@ -601,7 +601,6 @@ definitions:
     properties:
       identifier:
         description: The identifier as sent in the request (string or integer)
-        type: string
       success:
         type: boolean
       error:

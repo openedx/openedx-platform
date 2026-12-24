@@ -697,11 +697,41 @@ class ExamAllowanceViewTest(ModuleStoreTestCase):
             {'identifier': self.student.id, 'success': False, 'error': 'Allowance not found'}
         ]
 
-    @ddt.data(10**30, str(10**30))
+    # '9' * 5000 is longer than Python's int() digit limit, so int() raises ValueError.
+    @ddt.data(10**30, str(10**30), '9' * 5000)
     def test_delete_allowance_huge_numeric_id(self, huge_id):
         response = self._delete_allowance([huge_id])
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert response.json()['results'] == [{'identifier': huge_id, 'success': False, 'error': 'User not found'}]
+
+    def test_delete_allowance_digit_string_prefers_username(self):
+        """A digit string matches a username first; a JSON integer is always a user id."""
+        id_owner = UserFactory(username='id_owner')
+        name_owner = UserFactory(username=str(id_owner.id))
+        add_allowance_for_user(self.exam_id, id_owner.username, 'additional_time_granted', '30')
+        add_allowance_for_user(self.exam_id, name_owner.username, 'additional_time_granted', '30')
+
+        response = self._delete_allowance([str(id_owner.id)])
+        assert response.status_code == status.HTTP_200_OK
+        assert not self._user_allowances(name_owner)
+        assert len(self._user_allowances(id_owner)) == 1
+
+        response = self._delete_allowance([id_owner.id])
+        assert response.status_code == status.HTTP_200_OK
+        assert not self._user_allowances(id_owner)
+
+    def test_delete_allowance_ambiguous_username_or_email(self):
+        """An identifier that is one user's username and another user's email is not a 500."""
+        email_owner = UserFactory(email='shared@example.com')
+        UserFactory(username='shared@example.com')
+        add_allowance_for_user(self.exam_id, email_owner.username, 'additional_time_granted', '30')
+
+        response = self._delete_allowance(['shared@example.com'])
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()['results'] == [
+            {'identifier': 'shared@example.com', 'success': False, 'error': 'User not found'}
+        ]
+        assert len(self._user_allowances(email_owner)) == 1
 
     def test_delete_allowance_missing_fields(self):
         response = self.client.delete(

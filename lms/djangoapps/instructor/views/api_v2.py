@@ -4644,7 +4644,7 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
         for user_identifier in user_ids:
             try:
                 numeric_user_id = _get_user_for_allowance_identifier(user_identifier).id
-            except User.DoesNotExist:
+            except (User.DoesNotExist, User.MultipleObjectsReturned):
                 results.append({'identifier': user_identifier, 'success': False, 'error': 'User not found'})
                 continue
 
@@ -4662,7 +4662,7 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
                 results.append({'identifier': user_identifier, 'success': False, 'error': str(err)})
 
         # Don't report success to the client when nothing was removed.
-        nothing_removed = bool(results) and not any(result['success'] for result in results)
+        nothing_removed = not any(result['success'] for result in results)
         return Response(
             {'allowance_type': allowance_type, 'results': results},
             status=status.HTTP_404_NOT_FOUND if nothing_removed else status.HTTP_200_OK,
