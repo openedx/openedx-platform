@@ -11,8 +11,10 @@ The following internal data structures are implemented:
 
 
 from copy import deepcopy
+from datetime import datetime
 from functools import partial
 from logging import getLogger
+from sys import intern
 
 from openedx.core.lib.graph_traversals import traverse_post_order, traverse_topologically
 from xmodule.block_metadata_utils import get_datetime_field
@@ -316,6 +318,20 @@ class FieldData:
         else:
             del self.fields[field_name]
 
+    def __setstate__(self, state):
+        """
+        Restores the instance's attributes when it's unpickled or deep-copied.
+
+        This does what pickle does when a class has no __setstate__: it copies
+        the state into the instance's __dict__, interning the attribute names.
+        Defining it saves pickle from looking for it through __getattr__,
+        which raises AttributeError twice for every instance, and block
+        structures unpickle many thousands of these.
+        """
+        instance_dict = self.__dict__
+        for name, value in state.items():
+            instance_dict[intern(name)] = value
+
     def _is_own_field(self, field_name):
         """
         Returns whether the given field_name is the name of an
@@ -370,6 +386,10 @@ class TransformerDataMap(dict):
             map[TransformerClass] or
             map['transformer_name']
         """
+        # Names are the common case: every item set while unpickling, for
+        # one. Return them without raising and catching AttributeError.
+        if isinstance(key, str):
+            return key
         try:
             return key.name()
         except AttributeError:
@@ -395,6 +415,13 @@ class BlockData(FieldData):
     @property
     def usage_key(self):
         return self.location
+
+
+# Names that getattr() resolves on a BlockData without looking in its
+# collected fields: its class's attributes, methods and properties, and its
+# own fields. (class_field_names() needs an instance, but not an initialized
+# one.)
+_BLOCK_DATA_ATTRIBUTE_NAMES = frozenset(dir(BlockData)).union(BlockData.__new__(BlockData).class_field_names())
 
 
 class BlockStructureBlockData(BlockStructure):
@@ -469,7 +496,18 @@ class BlockStructureBlockData(BlockStructure):
                 not found.
         """
         block_data = self._block_data_map.get(usage_key)
-        return get_datetime_field(block_data, field_name, default) if block_data else default
+        if not block_data:
+            return default
+        if field_name in _BLOCK_DATA_ATTRIBUTE_NAMES:
+            return get_datetime_field(block_data, field_name, default)
+        # For any other name, getattr(block_data, field_name, default) gets
+        # the value from the collected fields through FieldData.__getattr__,
+        # which raises and catches AttributeError for every field that wasn't
+        # collected. Read the fields directly instead.
+        value = block_data.fields.get(field_name, default)
+        if isinstance(value, datetime):
+            return get_datetime_field(block_data, field_name, default)
+        return value
 
     def override_xblock_field(self, usage_key, field_name, override_data):
         """
