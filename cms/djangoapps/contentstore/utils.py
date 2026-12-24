@@ -92,7 +92,6 @@ from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBA
 from xmodule.contentstore.django import contentstore
 from xmodule.course_block import DEFAULT_START_DATE  # pylint: disable=wrong-import-order
 from xmodule.data import CertificatesDisplayBehaviors
-from xmodule.library_tools import LegacyLibraryToolsService
 from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 from xmodule.modulestore.draft_and_published import DIRECT_ONLY_CATEGORIES  # pylint: disable=wrong-import-order
@@ -1279,7 +1278,6 @@ def load_services_for_studio(runtime, user):
         "settings": SettingsService(),
         "lti-configuration": ConfigurationService(CourseAllowPIISharingInLTIFlag),
         "teams_configuration": TeamsConfigurationService(),
-        "library_tools": LegacyLibraryToolsService(modulestore(), user.id),
         "video_config": VideoConfigService(),
     }
 
