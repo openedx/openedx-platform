@@ -4648,18 +4648,24 @@ class ExamAllowanceView(DeveloperErrorViewMixin, APIView):
                 results.append({'identifier': user_identifier, 'success': False, 'error': 'User not found'})
                 continue
 
-            # remove_allowance_for_user silently does nothing when there is no matching allowance.
-            if ProctoredExamStudentAllowance.get_allowance_for_user(
-                int(exam_id), numeric_user_id, allowance_type
-            ) is None:
-                results.append({'identifier': user_identifier, 'success': False, 'error': 'Allowance not found'})
-                continue
-
+            # remove_allowance_for_user silently does nothing when there is no matching allowance,
+            # so check for it first. Lock the row so that two concurrent deletes of the same
+            # allowance can't both report success.
             try:
-                remove_allowance_for_user(int(exam_id), numeric_user_id, allowance_type)
-                results.append({'identifier': user_identifier, 'success': True})
+                with transaction.atomic():
+                    allowance_exists = ProctoredExamStudentAllowance.objects.select_for_update().filter(
+                        proctored_exam_id=int(exam_id), user_id=numeric_user_id, key=allowance_type
+                    ).exists()
+                    if allowance_exists:
+                        remove_allowance_for_user(int(exam_id), numeric_user_id, allowance_type)
             except ProctoredBaseException as err:
                 results.append({'identifier': user_identifier, 'success': False, 'error': str(err)})
+                continue
+
+            if allowance_exists:
+                results.append({'identifier': user_identifier, 'success': True})
+            else:
+                results.append({'identifier': user_identifier, 'success': False, 'error': 'Allowance not found'})
 
         # Don't report success to the client when nothing was removed.
         nothing_removed = not any(result['success'] for result in results)
