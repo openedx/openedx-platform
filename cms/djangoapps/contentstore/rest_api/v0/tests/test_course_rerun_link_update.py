@@ -102,7 +102,7 @@ class TestCourseLinkUpdateAPI(CourseTestCase):
                         {
                             "url": "http://localhost:18000/course/course-v1:edX+DemoX+Demo_Course/course",
                             "type": "course_content",
-                            "id": "block-v1:edX+DemoX+Demo_Course+type@html+block@abc123",
+                            "id": str(self.course.id.make_usage_key("html", "abc123")),
                         },
                         {
                             "url": "http://localhost:18000/course/course-v1:edX+DemoX+Demo_Course/progress",

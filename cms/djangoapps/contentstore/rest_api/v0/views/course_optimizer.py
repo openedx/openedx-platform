@@ -21,6 +21,7 @@ from cms.djangoapps.contentstore.rest_api.v0.serializers.course_optimizer import
     CourseRerunLinkUpdateStatusSerializer,
     LinkCheckSerializer,
 )
+from cms.djangoapps.contentstore.rest_api.v1.serializers.course_optimizer import PreviousRunLinkUpdateRequestSerializer
 from cms.djangoapps.contentstore.tasks import check_broken_links, update_course_rerun_links
 from cms.djangoapps.contentstore.toggles import enable_course_optimizer_check_prev_run_links
 from common.djangoapps.util.json_request import JsonResponse
@@ -244,7 +245,9 @@ class RerunLinkUpdateView(DeveloperErrorViewMixin, APIView):
         request=CourseRerunLinkUpdateRequestSerializer,
         responses={
             200: OpenApiResponse(description="Celery task queued."),
-            400: OpenApiResponse(description="Bad request - invalid action or missing data."),
+            400: OpenApiResponse(
+                description="Bad request - invalid action, missing or too many links, or a link not in this course."
+            ),
             401: OpenApiResponse(description="The requester is not authenticated."),
             403: OpenApiResponse(description="The requester cannot access the specified course."),
             404: OpenApiResponse(description="The requested course does not exist."),
@@ -272,11 +275,14 @@ class RerunLinkUpdateView(DeveloperErrorViewMixin, APIView):
                     {
                         "url": "http://localhost:18000/course/course-v1:edX+DemoX+Demo_Course/course",
                         "type": "course_updates",
-                        "id": "block_id_123"
+                        "id": "1"
                     }
                 ]
             }
             ```
+
+        Each link's id must name content of this course: the usage key of a component, custom page or
+        the handouts, or the number of a course update. At most 1000 links may be sent.
 
         **Response Values**
         ```json
@@ -316,6 +322,7 @@ class RerunLinkUpdateView(DeveloperErrorViewMixin, APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        links = []
         if action == "single":
             data = request.data.get("data")
             if not data or not isinstance(data, list):
@@ -325,12 +332,17 @@ class RerunLinkUpdateView(DeveloperErrorViewMixin, APIView):
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            # The links are checked as v1 checks them: each must name content of this course.
+            body = PreviousRunLinkUpdateRequestSerializer(data=request.data, context={"course_key": course_key})
+            if not body.is_valid():
+                return JsonResponse(body.errors, status=status.HTTP_400_BAD_REQUEST)
+            links = [dict(link) for link in body.validated_data["data"]]
 
         update_course_rerun_links.delay(
             request.user.id,
             course_id,
             action,
-            request.data.get("data", []),
+            links,
             request.LANGUAGE_CODE,
         )
 

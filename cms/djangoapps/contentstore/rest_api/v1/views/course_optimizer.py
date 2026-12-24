@@ -287,7 +287,10 @@ class CoursePreviousRunLinkUpdateViewSet(_CourseOptimizerViewSet):
         request={"application/json": PreviousRunLinkUpdateRequestSerializer},
         responses={
             202: _QUEUED,
-            400: _error("The body names no valid action, or names 'single' without links."),
+            400: _error(
+                "The body names no valid action, names 'single' without links or with too many, or names a "
+                "link that is not in this course."
+            ),
             401: _UNAUTHENTICATED,
             403: _error("The requester may not change this course's content."),
             404: _error("The course does not exist, or updating links to its previous run is not enabled."),
@@ -297,7 +300,7 @@ class CoursePreviousRunLinkUpdateViewSet(_CourseOptimizerViewSet):
     def create(self, request, course_key):
         """Queue an update of the course's links to its previous run as the requester."""
         ensure_previous_run_link_updates_enabled(course_key)
-        body = PreviousRunLinkUpdateRequestSerializer(data=request.data)
+        body = PreviousRunLinkUpdateRequestSerializer(data=request.data, context={"course_key": course_key})
         body.is_valid(raise_exception=True)
         queued = start_previous_run_link_update(
             course_key,
