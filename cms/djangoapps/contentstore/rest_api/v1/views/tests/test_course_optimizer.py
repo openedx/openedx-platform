@@ -877,7 +877,9 @@ class CourseOptimizerReadTest(ModuleStoreTestCase):
         response = call(self.client, "read_check", self.course.id)
         assert response.json()["error"] == LINK_CHECK_ERROR_MESSAGE
         assert "10.0.0.7" not in response.content.decode()
-        assert self.read("read_check", legacy=True)["LinkCheckError"] == RECORDED_FAILURE
+        legacy = call(self.client, "read_check", self.course.id, legacy=True)
+        assert legacy.json()["LinkCheckError"] == LINK_CHECK_ERROR_MESSAGE
+        assert "10.0.0.7" not in legacy.content.decode()
 
     def test_a_canceled_link_check_with_an_error_recorded_reports_the_fixed_message(self):
         record_link_check(self.editor, self.course.id, UserTaskStatus.CANCELED, error=RECORDED_FAILURE)
@@ -978,8 +980,9 @@ class CourseOptimizerReadTest(ModuleStoreTestCase):
         }
         assert "xblock.py" not in response.content.decode()
         assert_matches_published_schema(body, "PreviousRunLinkUpdate.v1")
-        legacy = self.read("read_update", legacy=True)
-        assert legacy["results"][1]["error_message"] == results[1]["error_message"]
+        legacy = call(self.client, "read_update", self.course.id, legacy=True)
+        assert legacy.json()["results"] == [results[0], {**results[1], "error_message": LINK_NOT_UPDATED_MESSAGE}]
+        assert "xblock.py" not in legacy.content.decode()
 
     def test_the_default_view_of_a_link_update_is_its_state(self):
         record_link_update(self.editor, self.course.id, UserTaskStatus.SUCCEEDED, results=self._link_update_results())
@@ -1377,13 +1380,10 @@ ENVELOPE_DIFFERENCES = [
 # the test asserting exactly where it occurs.
 BODY_DIFFERENCES = [
     ("created_at", "always present, null without a run; v0 omits it", "test_reads_without_a_run"),
-    ("error", "always present: null, or a fixed message where v0 returns the recorded text",
-     "test_a_failed_link_check"),
+    ("error", "always present, null when there is none; v0 omits it", "test_reads_without_a_run"),
     ("output", "with view=full, null for a run that did not succeed; v0 omits it", "test_reads_without_a_run"),
     ("status", "no link update yet is Uninitiated; v0 spells it uninitiated", "test_reads_without_a_run"),
     ("results", "only with view=full; v0 always returns it", "test_reads_without_a_run"),
-    ("results[1].error_message", "a fixed message where v0 returns the recorded text",
-     "test_a_link_update_with_a_failed_link"),
     ("results[0].error_message", "null for a link that was changed; v0 omits it",
      "test_a_link_update_with_a_failed_link"),
 ]
@@ -1453,7 +1453,7 @@ class _ParityMixin(_PatchedTasksMixin):
 
     def test_a_failed_link_check(self):
         record_link_check(self.editor, self.course.id, UserTaskStatus.FAILED, error=RECORDED_FAILURE)
-        assert self.changed(*self.pair("read_check"), 200) == {"error"}
+        assert self.changed(*self.pair("read_check"), 200) == set()
 
     def test_a_successful_link_check_has_the_same_report(self):
         record_link_check(self.editor, self.course.id, UserTaskStatus.SUCCEEDED, links=[])
@@ -1467,7 +1467,7 @@ class _ParityMixin(_PatchedTasksMixin):
         ]
         record_link_update(self.editor, self.course.id, UserTaskStatus.SUCCEEDED, results=results)
         changed = self.changed(*self.pair("read_update", params=FULL), 200)
-        assert changed == {"results[0].error_message", "results[1].error_message"}
+        assert changed == {"results[0].error_message"}
 
     def _error_pairs(self):
         """``(legacy, new, status)`` for each refusal both addresses produce."""

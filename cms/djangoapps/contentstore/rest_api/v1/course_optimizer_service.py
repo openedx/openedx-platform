@@ -6,6 +6,8 @@ from rest_framework.exceptions import NotFound
 from user_tasks.models import UserTaskArtifact, UserTaskStatus
 
 from cms.djangoapps.contentstore.core.course_optimizer_provider import (
+    LINK_CHECK_ERROR_MESSAGE,
+    LINK_NOT_UPDATED_MESSAGE,
     _latest_course_link_update_task_status,
     _latest_task_status,
     generate_broken_links_descriptor,
@@ -38,12 +40,6 @@ RUN_STATES = [
 ALL_LINKS = "all"
 SINGLE_LINKS = "single"
 
-# Reported for a link check that failed or was canceled with an error recorded.
-# The recorded text can be an exception's, so it is not returned.
-LINK_CHECK_ERROR_MESSAGE = "The link check could not be completed."
-# Reported for each link an update run could not change, in place of the
-# recorded reason, which can be an exception's text.
-LINK_NOT_UPDATED_MESSAGE = "The link could not be updated."
 PREVIOUS_RUN_LINK_UPDATES_DISABLED_MESSAGE = "Updating links to a previous course run is not enabled for this course."
 
 _FAILED_STATES = (UserTaskStatus.FAILED, UserTaskStatus.CANCELED)

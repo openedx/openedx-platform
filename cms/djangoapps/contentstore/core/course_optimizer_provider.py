@@ -27,6 +27,13 @@ from xmodule.tabs import StaticTab
 #   'Pending', 'In Progress', 'Succeeded', 'Failed', 'Canceled', 'Retrying'
 STATUS_FILTERS = user_tasks_settings.USER_TASKS_STATUS_FILTERS
 
+# Reported for a link check that failed or was canceled with an error recorded.
+# The recorded text can be an exception's, so it is logged by the task and not returned.
+LINK_CHECK_ERROR_MESSAGE = "The link check could not be completed."
+# Reported for each link an update run could not change, in place of the
+# recorded reason, which can be an exception's text.
+LINK_NOT_UPDATED_MESSAGE = "The link could not be updated."
+
 
 def get_link_check_data(request, course_id):
     """
@@ -56,13 +63,8 @@ def get_link_check_data(request, course_id):
                 broken_links_dto = generate_broken_links_descriptor(json_content, request.user, course_key)
         elif task_status.state in (UserTaskStatus.FAILED, UserTaskStatus.CANCELED):
             errors = UserTaskArtifact.objects.filter(status=task_status, name='Error')
-            if errors:
-                error = errors[0].text
-                try:
-                    error = json.loads(error)
-                except ValueError:
-                    # Wasn't JSON, just use the value as a string
-                    pass
+            if errors and errors[0].text:
+                error = LINK_CHECK_ERROR_MESSAGE
     data = {
         'LinkCheckStatus': status,
         **({'LinkCheckCreatedAt': created_at} if created_at else {}),
@@ -640,7 +642,7 @@ def get_course_link_update_data(request, course_id):
                 )
                 with artifact.file as file:
                     content = file.read()
-                    results = json.loads(content)
+                    results = [_with_fixed_error_message(result) for result in json.loads(content)]
             except (UserTaskArtifact.DoesNotExist, ValueError):
                 # If no artifact found or invalid JSON, just return empty results
                 results = []
@@ -650,6 +652,13 @@ def get_course_link_update_data(request, course_id):
         **({"results": results}),
     }
     return data
+
+
+def _with_fixed_error_message(result):
+    """One link's outcome, with a fixed message in place of the recorded reason it was not updated."""
+    if result.get("success"):
+        return result
+    return {**result, "error_message": LINK_NOT_UPDATED_MESSAGE}
 
 
 def _latest_course_link_update_task_status(request, course_id, view_func=None):
