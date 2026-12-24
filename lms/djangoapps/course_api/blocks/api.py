@@ -29,6 +29,7 @@ def get_blocks(
         block_types_filter=None,
         hide_access_denials=False,
         allow_start_dates_in_future=False,
+        include_urls=True,
 ):
     """
     Return a serialized representation of the course blocks.
@@ -61,6 +62,11 @@ def get_blocks(
         allow_start_dates_in_future (bool): When True, will allow blocks to be
             returned that can bypass the StartDateTransformer's filter to show
             blocks with start dates in the future.
+        include_urls (bool): When False, leave out the lms_web_url,
+            legacy_web_url and student_view_url fields. Building them for every
+            block in a large course is slow, so this is for internal callers
+            that need them for few or no blocks. The REST API always includes
+            them.
     """
 
     if HIDE_ACCESS_DENIALS_FLAG.is_enabled():
@@ -143,6 +149,7 @@ def get_blocks(
         'request': request,
         'block_structure': blocks,
         'requested_fields': requested_fields or [],
+        'include_urls': include_urls,
     }
 
     if return_type == 'dict':
