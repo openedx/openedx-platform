@@ -28,8 +28,10 @@ from lms.djangoapps.ora_staff_grader.errors import (
     LockContestedError,
     LockContestedResponse,
     MissingParamResponse,
+    PermissionDeniedResponse,
     UnknownErrorResponse,
     XBlockInternalError,
+    XBlockPermissionDeniedError,
 )
 from lms.djangoapps.ora_staff_grader.ora_api import (
     batch_delete_submission_locks,
@@ -89,6 +91,7 @@ class InitializeView(StaffGraderBaseView):
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
     - BadOraLocationResponse (HTTP 400) for bad ORA location
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue with ORA
     - UnknownError (HTTP 500) for other errors
     """
@@ -133,6 +136,11 @@ class InitializeView(StaffGraderBaseView):
         except (InvalidKeyError, ItemNotFoundError):
             log.error(f"Bad ORA location provided: {ora_location}")
             return BadOraLocationResponse()
+
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
 
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
@@ -191,6 +199,7 @@ class AssessmentFeedbackView(StaffGraderBaseView, ViewSet):
 
     * `MissingParamResponse` (HTTP 400) for missing params
     * `BadOraLocationResponse` (HTTP 400) for bad ORA location
+    * `PermissionDeniedResponse` (HTTP 403) when ORA refuses the user, e.g. not course staff
     * `XBlockInternalError` (HTTP 500) for an issue with ORA
     * `UnknownError` (HTTP 500) for other errors
     """
@@ -232,6 +241,11 @@ class AssessmentFeedbackView(StaffGraderBaseView, ViewSet):
             log.error(f"Bad ORA location provided: {ora_location}")
             return BadOraLocationResponse()
 
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
+
         except XBlockInternalError as ex:
             log.error(ex)
             return InternalErrorResponse(context=ex.context)
@@ -271,6 +285,7 @@ class SubmissionFetchView(StaffGraderBaseView):
 
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue with ORA
     - UnknownError (HTTP 500) for other errors
     """
@@ -296,6 +311,11 @@ class SubmissionFetchView(StaffGraderBaseView):
 
             log.info(response_data)
             return Response(response_data)
+
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
 
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
@@ -332,6 +352,7 @@ class SubmissionStatusFetchView(StaffGraderBaseView):
 
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue with ORA
     - UnknownError (HTTP 500) for other errors
     """
@@ -353,6 +374,11 @@ class SubmissionStatusFetchView(StaffGraderBaseView):
 
             log.info(response_data)
             return Response(response_data)
+
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
 
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
@@ -383,6 +409,7 @@ class SubmissionFilesFetchView(StaffGraderBaseView):
 
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue with ORA
     - UnknownError (HTTP 500) for other errors
     """
@@ -398,6 +425,11 @@ class SubmissionFilesFetchView(StaffGraderBaseView):
 
             log.info(response_data)
             return Response(response_data)
+
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
 
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
@@ -446,6 +478,7 @@ class UpdateGradeView(StaffGraderBaseView):
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
     - GradeContestedResponse (HTTP 409) for trying to submit a grade for a submission you don't have an active lock for
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue with ORA
     - UnknownError (HTTP 500) for other errors
     """
@@ -492,6 +525,11 @@ class UpdateGradeView(StaffGraderBaseView):
             log.info(response_data)
             return Response(response_data)
 
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
+
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
             log.error(ex)
@@ -519,6 +557,7 @@ class SubmissionLockView(StaffGraderBaseView):
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
     - LockContestedResponse (HTTP 409) for contested lock
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue with ORA
     - UnknownError (HTTP 500) for other errors
     """
@@ -546,6 +585,11 @@ class SubmissionLockView(StaffGraderBaseView):
             lock_status = LockStatusSerializer(lock_info).data
             log.error(f"Lock contested for submission: {submission_uuid}")
             return LockContestedResponse(context=lock_status)
+
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
 
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
@@ -580,6 +624,11 @@ class SubmissionLockView(StaffGraderBaseView):
             lock_status = LockStatusSerializer(lock_info).data
             return LockContestedResponse(context=lock_status)
 
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
+
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:
             log.error(ex)
@@ -605,6 +654,7 @@ class SubmissionBatchUnlockView(StaffGraderBaseView):
 
     Errors:
     - MissingParamResponse (HTTP 400) for missing params
+    - PermissionDeniedResponse (HTTP 403) when ORA refuses the user, e.g. not course staff
     - XBlockInternalError (HTTP 500) for an issue within ORA
     """
 
@@ -628,6 +678,11 @@ class SubmissionBatchUnlockView(StaffGraderBaseView):
         except (InvalidKeyError, ItemNotFoundError):
             log.error(f"Bad ORA location provided: {ora_location}")
             return BadOraLocationResponse()
+
+        # The ORA handler refused the user, e.g. they are not course staff
+        except XBlockPermissionDeniedError as ex:
+            log.warning(ex)
+            return PermissionDeniedResponse(context=ex.context)
 
         # Issues with the XBlock handlers
         except XBlockInternalError as ex:

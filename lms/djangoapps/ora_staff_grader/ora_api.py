@@ -7,6 +7,9 @@ All XBlock handlers are wrapped to return:
 
 Some XBlock handlers natively return error codes for errors.
 These are caught by status code and raise XBlockInternalError by convention.
+A 403 from a handler means the user lacks staff grading access and raises
+XBlockPermissionDeniedError, except for a contested submission lock, which raises
+LockContestedError.
 
 Other handlers return status OK even for an error, but contain error info in the returned payload.
 These are checked (usually by checking for a {"success":false} response) and raise errors, possibly with extra context.
@@ -16,8 +19,44 @@ from http import HTTPStatus
 
 from rest_framework.request import Request
 
-from lms.djangoapps.ora_staff_grader.errors import LockContestedError, XBlockInternalError
+from lms.djangoapps.ora_staff_grader.constants import ERR_LOCK_CONTESTED
+from lms.djangoapps.ora_staff_grader.errors import (
+    LockContestedError,
+    XBlockInternalError,
+    XBlockPermissionDeniedError,
+)
 from lms.djangoapps.ora_staff_grader.utils import call_xblock_json_handler, is_json
+
+
+def _handler_error_code(response):
+    """
+    Return the "error" value of a JSON handler error response, or None.
+    """
+    if not is_json(response.content):
+        return None
+    body = json.loads(response.content)
+    return body.get("error") if isinstance(body, dict) else None
+
+
+def _raise_if_permission_denied(response, handler_name):
+    """
+    Raise XBlockPermissionDeniedError if the handler refused the user with a 403.
+    """
+    if response.status_code == HTTPStatus.FORBIDDEN:
+        raise XBlockPermissionDeniedError(context={"handler": handler_name})
+
+
+def _raise_for_lock_403(response, handler_name):
+    """
+    Tell a contested lock apart from a permission denial; both are a 403 from ORA.
+
+    ORA answers a contested lock with {"error": "ERR_LOCK_CONTESTED"}. Its permission
+    message is translated, so every other 403 is treated as a denial.
+    """
+    if response.status_code == HTTPStatus.FORBIDDEN:
+        if _handler_error_code(response) == ERR_LOCK_CONTESTED:
+            raise LockContestedError()
+        raise XBlockPermissionDeniedError(context={"handler": handler_name})
 
 
 def get_submissions(request, usage_id):
@@ -26,6 +65,8 @@ def get_submissions(request, usage_id):
     """
     handler_name = "list_staff_workflows"
     response = call_xblock_json_handler(request, usage_id, handler_name, {})
+
+    _raise_if_permission_denied(response, handler_name)
 
     if response.status_code != 200:
         raise XBlockInternalError(context={"handler": handler_name})
@@ -63,6 +104,8 @@ def get_assessments(request: Request, usage_id: str, handler_name: str, submissi
 
     response = call_xblock_json_handler(request, usage_id, handler_name, data)
 
+    _raise_if_permission_denied(response, handler_name)
+
     if response.status_code != HTTPStatus.OK:
         raise XBlockInternalError(context={"handler": handler_name})
 
@@ -81,6 +124,8 @@ def get_submission_info(request, usage_id, submission_uuid):
     handler_name = "get_submission_info"
     data = {"submission_uuid": submission_uuid}
     response = call_xblock_json_handler(request, usage_id, handler_name, data)
+
+    _raise_if_permission_denied(response, handler_name)
 
     if response.status_code != 200:
         details = (  # noqa: F841
@@ -101,6 +146,8 @@ def get_assessment_info(request, usage_id, submission_uuid):
     data = {"submission_uuid": submission_uuid}
     response = call_xblock_json_handler(request, usage_id, handler_name, data)
 
+    _raise_if_permission_denied(response, handler_name)
+
     if response.status_code != 200:
         details = (
             json.loads(response.content).get("error", "")
@@ -120,6 +167,8 @@ def submit_grade(request, usage_id, grade_data):
     """
     handler_name = "submit_staff_assessment"
     response = call_xblock_json_handler(request, usage_id, handler_name, grade_data)
+
+    _raise_if_permission_denied(response, handler_name)
 
     # Unhandled errors might not be JSON, catch before loading
     if response.status_code != 200:
@@ -144,6 +193,8 @@ def check_submission_lock(request, usage_id, submission_uuid):
     data = {"submission_uuid": submission_uuid}
     response = call_xblock_json_handler(request, usage_id, handler_name, data)
 
+    _raise_if_permission_denied(response, handler_name)
+
     # Unclear that there would every be an error (except network/auth) but good to catch here
     if response.status_code != 200:
         raise XBlockInternalError(context={"handler": handler_name})
@@ -162,9 +213,8 @@ def claim_submission_lock(request, usage_id, submission_uuid):
     body = {"submission_uuid": submission_uuid}
     response = call_xblock_json_handler(request, usage_id, handler_name, body)
 
-    # Lock contested returns a 403
-    if response.status_code == 403:
-        raise LockContestedError()
+    # A contested lock and a permission denial both return a 403
+    _raise_for_lock_403(response, handler_name)
 
     # Other errors should raise a blanket exception
     if response.status_code != 200:
@@ -186,9 +236,8 @@ def delete_submission_lock(request, usage_id, submission_uuid):
     # Return raw response to preserve HTTP status codes for failure states
     response = call_xblock_json_handler(request, usage_id, handler_name, body)
 
-    # Lock contested returns a 403
-    if response.status_code == 403:
-        raise LockContestedError()
+    # A contested lock and a permission denial both return a 403
+    _raise_for_lock_403(response, handler_name)
 
     # Other errors should raise a blanket exception
     if response.status_code != 200:
@@ -207,6 +256,8 @@ def batch_delete_submission_locks(request, usage_id, submission_uuids):
     body = {"submission_uuids": submission_uuids}
 
     response = call_xblock_json_handler(request, usage_id, handler_name, body)
+
+    _raise_if_permission_denied(response, handler_name)
 
     # Errors should raise a blanket exception. Otherwise body is empty, 200 is implicit success
     if response.status_code != 200:
