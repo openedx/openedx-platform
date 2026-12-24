@@ -5,6 +5,8 @@ Tests for Course Blocks serializers
 
 from unittest.mock import MagicMock
 
+from django.test.client import RequestFactory
+
 from common.djangoapps.student.roles import CourseStaffRole
 from common.djangoapps.student.tests.factories import UserFactory
 from lms.djangoapps.course_blocks.api import get_course_block_access_transformers, get_course_blocks
@@ -238,3 +240,23 @@ class TestBlockDictSerializer(TestBlockSerializerBase):
             self.assert_extended_block(serialized_block)
             self.assert_staff_fields(serialized_block)
         assert len(serializer.data['blocks']) == 29
+
+    def test_same_as_one_serializer_per_block(self):
+        """
+        BlockDictSerializer serializes every block with one BlockSerializer. Each block
+        must come out exactly as a BlockSerializer of its own would serialize it, with the
+        same keys in the same order, and the same as in BlockSerializer's list.
+        """
+        context = self.create_staff_context()
+        context['request'] = RequestFactory().get('/dummy', HTTP_HOST='learning.example.com')
+        self.add_additional_requested_fields(context)
+        context['requested_fields'].extend(['due', 'start', 'icon_class', 'has_score', 'weight'])
+
+        blocks = self.create_serializer(context).data['blocks']
+        block_list = BlockSerializer(context['block_structure'], many=True, context=context).data
+
+        assert len(blocks) == 29
+        for block_key in context['block_structure']:
+            expected = BlockSerializer(block_key, context=context).data
+            assert list(blocks[str(block_key)].items()) == list(expected.items())
+        assert [list(block.items()) for block in block_list] == [list(block.items()) for block in blocks.values()]
