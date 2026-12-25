@@ -705,6 +705,16 @@ class CoursewareInformation(RetrieveAPIView):
                     defaults={'last_seen_courseware_timezone': browser_timezone},
                 )
 
+    def retrieve(self, request, *args, **kwargs):
+        """
+        Load the course's structure once, and use it for the whole response.
+
+        Several of the fields in the response get the course from the modulestore. In a large course, it takes a while
+        to read the structure from the cache each time.
+        """
+        with modulestore().bulk_operations(CourseKey.from_string(self.kwargs['course_key_string'])):
+            return super().retrieve(request, *args, **kwargs)
+
     def get_object(self):
         """
         Return the requested course object, if the user has appropriate
