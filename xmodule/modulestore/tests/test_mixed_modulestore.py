@@ -4,6 +4,7 @@ Unit tests for the Mixed Modulestore, with DDT for the various stores (Split, Dr
 
 
 import datetime
+import gc
 import itertools
 import logging
 import mimetypes
@@ -45,7 +46,7 @@ from common.test.utils import assert_dict_contains_subset
 from openedx.core.lib.tests import attr
 from xmodule.contentstore.content import StaticContent
 from xmodule.exceptions import InvalidVersionError
-from xmodule.modulestore import ModuleStoreEnum
+from xmodule.modulestore import BlockData, ModuleStoreEnum
 from xmodule.modulestore.draft_and_published import DIRECT_ONLY_CATEGORIES, UnsupportedRevisionError
 from xmodule.modulestore.edit_info import EditInfoMixin
 from xmodule.modulestore.exceptions import DuplicateCourseError, ItemNotFoundError, NoPathToItem
@@ -1019,6 +1020,26 @@ class TestMixedModuleStore(CommonMixedModuleStoreSetup):
         # Verify that there are no unpublished changes
         for key in locations:
             assert not self._has_changes(locations[key])
+
+    @ddt.data(ModuleStoreEnum.Type.split)
+    def test_has_changes_frees_structures(self, default_ms):
+        """
+        Tests that the course structures has_changes() loads are freed without waiting for the garbage collector
+        """
+        def count_block_data():
+            return [type(obj) for obj in gc.get_objects()].count(BlockData)
+
+        locations = self.setup_has_changes(default_ms)
+        grandparent = self.store.get_item(locations['grandparent'])
+
+        gc.collect()
+        gc.disable()
+        self.addCleanup(gc.enable)
+        before = count_block_data()
+
+        assert not self.store.has_changes(grandparent)
+
+        assert count_block_data() == before
 
     @ddt.data(ModuleStoreEnum.Type.split)
     def test_has_changes_publish_ancestors(self, default_ms):

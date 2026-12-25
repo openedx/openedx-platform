@@ -339,33 +339,37 @@ class DraftVersioningModuleStore(SplitMongoModuleStore, ModuleStoreDraftAndPubli
         def get_course(branch_name):
             return self._lookup_course(xblock.location.course_key.for_branch(branch_name)).structure
 
-        def get_block(course_structure, block_key):
-            return self._get_block_from_structure(course_structure, block_key)
-
         draft_course = get_course(ModuleStoreEnum.BranchName.draft)
         published_course = get_course(ModuleStoreEnum.BranchName.published)
 
-        def has_changes_subtree(block_key):
-            draft_block = get_block(draft_course, block_key)
-            if draft_block is None:  # temporary fix for bad pointers TNL-1141
-                return True
-            published_block = get_block(published_course, block_key)
-            if published_block is None:
-                return True
+        return self._has_changes_subtree(draft_course, published_course, BlockKey.from_usage_key(xblock.location))
 
-            # check if the draft has changed since the published was created
-            if self._get_version(draft_block) != self._get_version(published_block):
-                return True
+    def _has_changes_subtree(self, draft_course, published_course, block_key):
+        """
+        Checks if the block, or anything below it, differs between the draft and published structures.
 
-            # check the children in the draft
-            if 'children' in draft_block.fields:
-                return any(
-                    has_changes_subtree(child_block_id) for child_block_id in draft_block.fields['children']
-                )
+        This is a method because a nested function that calls itself is in a reference cycle with its own closure. That
+        would keep both structures in memory until the garbage collector ran.
+        """
+        draft_block = self._get_block_from_structure(draft_course, block_key)
+        if draft_block is None:  # temporary fix for bad pointers TNL-1141
+            return True
+        published_block = self._get_block_from_structure(published_course, block_key)
+        if published_block is None:
+            return True
 
-            return False
+        # check if the draft has changed since the published was created
+        if self._get_version(draft_block) != self._get_version(published_block):
+            return True
 
-        return has_changes_subtree(BlockKey.from_usage_key(xblock.location))
+        # check the children in the draft
+        if 'children' in draft_block.fields:
+            return any(
+                self._has_changes_subtree(draft_course, published_course, child_block_id)
+                for child_block_id in draft_block.fields['children']
+            )
+
+        return False
 
     def publish(self, location, user_id, blacklist=None, **kwargs):  # pylint: disable=arguments-differ
         """
