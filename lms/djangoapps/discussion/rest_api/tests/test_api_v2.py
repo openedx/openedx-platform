@@ -9,6 +9,7 @@ request objects.
 
 import itertools
 import random
+from collections import Counter
 from datetime import datetime, timedelta
 from unittest import mock
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse  # noqa: F401
@@ -81,6 +82,7 @@ from openedx.core.djangoapps.django_comment_common.models import (
 from openedx.core.lib.exceptions import CourseNotFoundError, PageNotFoundError
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
+from xmodule.modulestore.split_mongo.runtime import SplitModuleStoreRuntime
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase, SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 from xmodule.partitions.partitions import Group, UserPartition
@@ -4141,6 +4143,30 @@ class CourseTopicsV2Test(ModuleStoreTestCase):
             reverse=True,
         )
         assert returned_topic_ids == sorted_topic_ids
+
+    def test_loads_each_block_once(self):
+        """
+        Test that units share their ancestors, and that units without a topic aren't loaded
+        """
+        unit_without_topic = BlockFactory.create(
+            parent_location=self.sequential.location,
+            category="vertical",
+            display_name="vertical-without-topic",
+        )
+        with mock.patch.object(
+            SplitModuleStoreRuntime,
+            "xblock_from_json",
+            autospec=True,
+            side_effect=SplitModuleStoreRuntime.xblock_from_json,
+        ) as load_block:
+            topics_list = get_course_topics_v2(course_key=self.course_key, user=self.user)
+
+        assert {t["id"] for t in topics_list} == set(self.topic_ids)
+        times_loaded = Counter(call.args[3].id for call in load_block.call_args_list)
+        assert unit_without_topic.location.block_id not in times_loaded
+        assert times_loaded[self.sequential.location.block_id] == 1
+        assert times_loaded[self.chapter.location.block_id] == 1
+        assert times_loaded[self.course.location.block_id] == 1
 
     def test_other_providers_ordering_error(self):
         """
