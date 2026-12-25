@@ -60,7 +60,7 @@ class TestWarmUpAndFreezeGC(RestoreGCMixin, SimpleTestCase):
     def test_warms_up_then_freezes(self, mock_reverse, mock_import_module):
         warm_up_service_and_freeze_gc()
 
-        mock_reverse.assert_called_once_with("heartbeat")
+        assert mock_reverse.call_args_list == [call("heartbeat"), call("admin:index")]
         assert mock_import_module.call_args_list == [
             call("xmodule.modulestore.mixed"),
             call("xmodule.contentstore.mongo"),

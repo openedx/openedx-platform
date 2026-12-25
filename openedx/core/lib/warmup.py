@@ -1,10 +1,11 @@
 """
-Warm-up steps shared by the startup code of web workers and Celery workers.
+Warm-up steps for the startup code of web workers and Celery workers.
 
 Each step loads something that a worker's first requests or tasks would otherwise load for
 themselves. ``openedx/core/lib/wsgi_warmup.py`` runs them in each web server worker before its
 first request, and ``openedx/core/lib/celery/worker_warmup.py`` runs them in a Celery worker's
 main process before it starts its pool. Both then freeze the startup heap with ``gc.freeze()``.
+Only web workers run ``load_admin_urls()``, because tasks rarely need the admin's URLs.
 
 A process can fork right after the steps run: a Celery worker forks its pool processes, and some
 web servers load the application once and then fork their workers. So the steps must not create
@@ -14,7 +15,7 @@ import logging
 from importlib import import_module
 
 from django.conf import settings
-from django.urls import reverse
+from django.urls import get_resolver, reverse
 from xblock.core import XBlock, XBlockAside
 from xblock.runtime import Mixologist
 
@@ -27,6 +28,21 @@ def load_urls():
     default language.
     """
     reverse("heartbeat")
+
+
+def load_admin_urls():
+    """
+    Build the URL reverse-lookup tables for the Django admin, if the URLconf includes it.
+
+    Django builds a namespace's tables the first time something reverses a URL in it, so
+    load_urls() doesn't build these. In the LMS, the survey report's context processor reverses
+    ``admin:index`` whenever a page is rendered, for learners too. If that happens after the
+    startup heap is frozen, every full garbage collection has to scan the tables: about 46,000
+    objects in the LMS.
+    """
+    # The LMS leaves the admin out when ENABLE_DJANGO_ADMIN_SITE is False.
+    if "admin" in get_resolver().namespace_dict:
+        reverse("admin:index")
 
 
 def import_stores():
