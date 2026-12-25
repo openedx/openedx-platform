@@ -75,4 +75,4 @@ This app implements a banner to make it easy for the Open edX operators to gener
     .. image:: docs/_images/survey_report_banner.png
         :alt: Survey Report Banner
 
-**Note:** The banner will appear if a survey report is not sent in the months defined in the ``context_processor`` file, by default, is set to appear every 6 months.
+**Note:** The banner will appear if a survey report is not sent within the number of months defined in the ``SURVEY_REPORT_CHECK_THRESHOLD`` setting. By default, this setting is 6.
