@@ -881,14 +881,19 @@ class TestGetHtmlMethod(BaseTestVideoXBlock):
 
     def encode_and_create_video(self, edx_video_id):
         """
-        Create and encode video to be used for tests
+        Create a video in edx-val, encoded for each profile that the Video block uses
         """
         encoded_videos = []
-        for profile, extension in [("desktop_webm", "webm"), ("desktop_mp4", "mp4")]:
+        for profile, url in [
+            ("youtube", "https://yt.com/?v=v0TFmdO4ZP0"),
+            ("desktop_webm", "https://webm.com/dw.webm"),
+            ("desktop_mp4", "https://mp4.com/dm.mp4"),
+            ("hls", "https://hls.com/hls.m3u8"),
+        ]:
             create_profile(profile)
             encoded_videos.append(
                 dict(
-                    url=f"http://fake-video.edx.org/{edx_video_id}.{extension}",
+                    url=url,
                     file_size=9000,
                     bitrate=42,
                     profile=profile,
@@ -1212,55 +1217,46 @@ class TestGetHtmlMethod(BaseTestVideoXBlock):
         assert get_context_from_dict(actual_context) == get_context_from_dict(expected_context)
 
     @ddt.data(
-        (True, ['youtube', 'desktop_webm', 'desktop_mp4', 'hls']),
-        (False, ['youtube', 'desktop_webm', 'desktop_mp4'])
+        (True, ['https://webm.com/dw.webm', 'https://mp4.com/dm.mp4', 'https://hls.com/hls.m3u8']),
+        (False, ['https://webm.com/dw.webm', 'https://mp4.com/dm.mp4']),
     )
     @ddt.unpack
     @patch('xblock.utils.resources.ResourceLoader.render_django_template', side_effect=mock_render_template)
-    def test_get_html_on_toggling_hls_feature(self, hls_feature_enabled, expected_val_profiles, _):  # noqa: PT019
+    def test_get_html_on_toggling_hls_feature(self, hls_feature_enabled, expected_sources, mock_render_django_template):
         """
-        Verify val profiles on toggling HLS Playback feature.
+        Verify that the HLS source is only rendered if the HLS Playback feature is enabled.
         """
-        with patch('edxval.api.get_urls_for_profiles') as get_urls_for_profiles:
-            get_urls_for_profiles.return_value = {
-                'desktop_webm': 'https://webm.com/dw.webm',
-                'hls': 'https://hls.com/hls.m3u8',
-                'youtube': 'https://yt.com/?v=v0TFmdO4ZP0',
-                'desktop_mp4': 'https://mp4.com/dm.mp4'
-            }
-            with patch(
-                'openedx.core.djangoapps.video_config.services.VideoConfigService.is_hls_playback_enabled'
-            ) as feature_enabled:
-                feature_enabled.return_value = hls_feature_enabled
-                video_xml = '<video display_name="Video" download_video="true" edx_video_id="12345-67890">[]</video>'
-                self.initialize_block(data=video_xml)
-                self.block.render(STUDENT_VIEW)
-                get_urls_for_profiles.assert_called_with(
-                    self.block.edx_video_id,
-                    expected_val_profiles,
-                )
+        self.encode_and_create_video('12345-67890')
+        video_xml = '<video display_name="Video" download_video="true" edx_video_id="12345-67890">[]</video>'
+
+        with patch(
+            'openedx.core.djangoapps.video_config.services.VideoConfigService.is_hls_playback_enabled',
+            return_value=hls_feature_enabled,
+        ):
+            self.initialize_block(data=video_xml)
+            self.block.render(STUDENT_VIEW)
+
+        # Get the actual context that was passed to render_django_template
+        actual_context = mock_render_django_template.call_args.args[1]
+        metadata_dict = json.loads(actual_context['metadata'])
+
+        assert metadata_dict['sources'] == expected_sources
+        assert metadata_dict['streams'] == '1.00:https://yt.com/?v=v0TFmdO4ZP0'
 
     @patch('xblock.utils.resources.ResourceLoader.render_django_template', side_effect=mock_render_template)
     @patch(
         'openedx.core.djangoapps.video_config.services.VideoConfigService.is_hls_playback_enabled',
         Mock(return_value=True)
     )
-    @patch('edxval.api.get_urls_for_profiles')
-    def test_get_html_hls(self, get_urls_for_profiles, mock_render_django_template):
+    def test_get_html_hls(self, mock_render_django_template):
         """
         Verify that hls profile functionality works as expected.
 
         * HLS source should be added into list of available sources
         * HLS source should not be used for download URL If available from edxval
         """
+        self.encode_and_create_video('12345-67890')
         video_xml = '<video display_name="Video" download_video="true" edx_video_id="12345-67890">[]</video>'
-
-        get_urls_for_profiles.return_value = {
-            'desktop_webm': 'https://webm.com/dw.webm',
-            'hls': 'https://hls.com/hls.m3u8',
-            'youtube': 'https://yt.com/?v=v0TFmdO4ZP0',
-            'desktop_mp4': 'https://mp4.com/dm.mp4'
-        }
 
         self.initialize_block(data=video_xml)
         self.block.student_view(None)
