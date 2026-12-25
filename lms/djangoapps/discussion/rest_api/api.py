@@ -709,10 +709,25 @@ def get_course_topics_v2(
         ]
     ).exists()
 
-    with store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, course_key):
+    topics_query = DiscussionTopicLink.objects.filter(
+        context_key=course_key,
+        provider_id=provider_type,
+    )
+    # Units without a topic can't be in the response, so don't load them.
+    units_with_topics = {
+        usage_key.block_id for usage_key in topics_query.values_list('usage_key', flat=True) if usage_key
+    }
+
+    # `visible_to_staff_only` is inherited, so checking a unit also loads its ancestors. The bulk operation keeps loaded
+    # blocks in memory. Without it, every unit would load its own subsection, section and course.
+    with (
+        store.bulk_operations(course_key),
+        store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, course_key),
+    ):
         blocks = store.get_items(
             course_key,
-            qualifiers={'category': 'vertical'},
+            # This has to be 'block_type': get_items() only understands 'category' if there's no 'name'.
+            qualifiers={'block_type': 'vertical', 'name': units_with_topics},
             fields=['usage_key', 'discussion_enabled', 'display_name'],
         )
         accessible_vertical_keys = []
@@ -720,11 +735,6 @@ def get_course_topics_v2(
             if block.discussion_enabled and (not block.visible_to_staff_only or user_is_privileged):
                 accessible_vertical_keys.append(block.usage_key)
         accessible_vertical_keys.append(None)
-
-    topics_query = DiscussionTopicLink.objects.filter(
-        context_key=course_key,
-        provider_id=provider_type,
-    )
 
     if user_is_privileged:
         topics_query = topics_query.filter(Q(usage_key__in=accessible_vertical_keys) | Q(enabled_in_context=False))
