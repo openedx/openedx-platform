@@ -3,6 +3,7 @@ An implementation of IdReader and IdGenerator that manages ids for the SplitMong
 mechanism.
 """
 
+import weakref
 
 from opaque_keys.edx.locator import DefinitionLocator, LocalId
 
@@ -17,7 +18,9 @@ class SplitMongoIdManager(OpaqueKeyReader, AsideKeyGenerator):  # pylint: disabl
     a usage_id and a :class:`.SplitModuleStoreRuntime`.
     """
     def __init__(self, runtime):
-        self._runtime = runtime
+        # The runtime owns this id manager, so refer back to it weakly. A strong reference would make a cycle, and
+        # the runtime and its whole course structure would stay in memory until the garbage collector ran.
+        self._runtime = weakref.proxy(runtime)
 
     def get_definition_id(self, usage_id):
         if isinstance(usage_id.block_id, LocalId):
