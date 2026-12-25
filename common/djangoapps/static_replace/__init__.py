@@ -29,6 +29,21 @@ def _url_replace_regex(prefix):
         """.format(prefix=prefix)  # noqa: UP032
 
 
+def _replace_if_present(prefixes, pattern, replacement, text):
+    """
+    Do the same as `re.sub(pattern, replacement, text)`, but skip the regex if none of `prefixes` are in the text.
+
+    Every match has to contain one of the prefixes. The HTML of a unit goes through these replacements several times,
+    and usually there's nothing to replace.
+    """
+    if any(prefix in text for prefix in prefixes):
+        return re.sub(pattern, replacement, text)
+
+    # Like re.sub(), return a plain str even if the text is a SafeString or Markup. The Problem block's template relies
+    # on that to escape the problem's HTML. str() isn't enough, because it returns a SafeString unchanged.
+    return str.__str__(text)
+
+
 def try_staticfiles_lookup(path):
     """
     Try to lookup a path in staticfiles_storage.  If it fails, return
@@ -70,7 +85,7 @@ def replace_jump_to_id_urls(text, course_id, jump_to_id_base_url):  # pylint: di
         rest = match.group('rest')
         return "".join([quote, jump_to_id_base_url + rest, quote])
 
-    return re.sub(_url_replace_regex('/jump_to_id/'), replace_jump_to_id_url, text)
+    return _replace_if_present(['/jump_to_id/'], _url_replace_regex('/jump_to_id/'), replace_jump_to_id_url, text)
 
 
 def replace_course_urls(text, course_key):
@@ -90,7 +105,7 @@ def replace_course_urls(text, course_key):
         rest = match.group('rest')
         return "".join([quote, '/courses/' + course_id + '/', rest, quote])
 
-    return re.sub(_url_replace_regex('/course/'), replace_course_url, text)
+    return _replace_if_present(['/course/'], _url_replace_regex('/course/'), replace_course_url, text)
 
 
 def process_static_urls(text, replacement_function, data_dir=None):
@@ -120,7 +135,8 @@ def process_static_urls(text, replacement_function, data_dir=None):
 
         return replacement_function(original, prefix, quote, rest)
 
-    return re.sub(
+    return _replace_if_present(
+        ['/static/', str(settings.STATIC_URL)],
         _url_replace_regex('(?:{static_url}|/static/)(?!{data_dir})'.format(  # noqa: UP032
             static_url=settings.STATIC_URL,
             data_dir=data_dir
