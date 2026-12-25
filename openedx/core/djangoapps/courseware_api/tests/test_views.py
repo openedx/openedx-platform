@@ -297,6 +297,23 @@ class CourseApiTestViews(BaseCoursewareTests, MasqueradeMixin):
 
         assert response.status_code == 200
 
+    @ddt.data((True, 0.75), (False, 0.0))
+    @ddt.unpack
+    def test_entrance_exam_score(self, has_entrance_exam, expected_score):
+        """ Test that the entrance exam score is only computed for a course with an entrance exam """
+        CourseEnrollment.enroll(self.user, self.course.id, 'audit')
+        views = 'openedx.core.djangoapps.courseware_api.views'
+        with (
+            mock.patch(f'{views}.course_has_entrance_exam', return_value=has_entrance_exam),
+            mock.patch(f'{views}.get_entrance_exam_score', return_value=0.75) as get_score,
+        ):
+            response = self.client.get(self.url)
+
+        assert response.status_code == 200
+        assert response.data['entrance_exam_data']['entrance_exam_enabled'] is has_entrance_exam
+        assert response.data['entrance_exam_data']['entrance_exam_current_score'] == expected_score
+        assert get_score.called is has_entrance_exam
+
     def test_streak_data_in_response(self):
         """ Test that metadata endpoint returns data for the streak celebration """
         CourseEnrollment.enroll(self.user, self.course.id, 'audit')
