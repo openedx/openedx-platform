@@ -8,6 +8,7 @@ import os
 import random
 import re
 import unittest
+import weakref
 from importlib import import_module
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ import ddt
 import pytest
 from ccx_keys.locator import CCXBlockUsageLocator
 from django.core.cache import InvalidCacheBackendError, caches
+from django.core.signals import request_finished, request_started
 from opaque_keys.edx.locator import BlockUsageLocator, CourseKey, CourseLocator, LocalId
 from xblock.fields import Date, Reference, ReferenceList, ReferenceValueDict, Timedelta
 
@@ -881,6 +883,86 @@ class TestCourseStructureCache(CacheIsolationMixin, SplitModuleTest):
         return modulestore().db_connection.get_structure(
             course.location.as_object_id(course.location.version_guid)
         )
+
+
+class TestReleaseStructureAfterRequest(SplitModuleTest):
+    """
+    Runtimes drop their course structure when the request that created them ends, even if something still uses them.
+    """
+    COURSE_KEY = CourseLocator(org='testx', course='GreekHero', run='run', branch=BRANCH_NAME_DRAFT)
+
+    def setUp(self):
+        super().setUp()
+        modulestore()  # create the test courses outside the simulated requests
+        # Don't leave a request open for later tests.
+        self.addCleanup(request_finished.send, sender=self.__class__)
+
+    def _get_course(self):
+        """
+        Return a course, and a weak reference to a part of its structure.
+        """
+        course = modulestore().get_course(self.COURSE_KEY)
+        assert course.display_name == 'The Ancient Greek Hero'
+        return course, weakref.ref(course.runtime.course_entry.structure['blocks'][BlockKey('chapter', 'chapter1')])
+
+    def test_released_when_request_ends(self):
+        request_started.send(sender=self.__class__)
+        course, block_data = self._get_course()
+        assert block_data() is not None
+
+        request_finished.send(sender=self.__class__)
+
+        assert course.runtime is not None  # the test still holds the course and its runtime
+        assert block_data() is None
+
+    def test_blocks_work_after_release(self):
+        request_started.send(sender=self.__class__)
+        course, _ = self._get_course()
+        course_key = course.runtime.course_entry.course_key
+        chapter = course.get_children()[0]
+        version = course.runtime.course_entry.structure['_id']
+        block_keys = set(course.runtime.course_entry.structure['blocks'])
+        request_finished.send(sender=self.__class__)
+
+        # This course has a later version than the one that the runtime loaded, which must not matter.
+        modulestore().create_item(TEST_USER_ID, self.COURSE_KEY, 'chapter', block_id='added_later')
+
+        assert course.display_name == 'The Ancient Greek Hero'
+        assert chapter.display_name == 'Hercules'  # the first use of its fields, so it needs the structure
+        assert chapter.get_parent().location == course.location
+        assert course.runtime.get_subtree_edited_on(course) is not None
+        assert course.runtime.get_subtree_edited_by(chapter) is not None
+        assert [course.runtime.get_block(key).location for key in course.children] == course.children
+        assert course.runtime.course_entry.course_key == course_key
+        assert course.runtime.course_entry.structure['_id'] == version
+        assert set(course.runtime.course_entry.structure['blocks']) == block_keys  # so without 'added_later'
+
+    def test_kept_outside_requests(self):
+        """
+        Nothing is released in code that isn't in a request, or from runtimes that are older than the request.
+        """
+        course, block_data = self._get_course()
+        request_started.send(sender=self.__class__)
+        request_finished.send(sender=self.__class__)
+        assert block_data() is not None
+
+        later_course, later_block_data = self._get_course()
+        request_finished.send(sender=self.__class__)
+        assert later_block_data() is not None
+        assert later_course.location == course.location
+
+    def test_unsaved_structure(self):
+        """
+        A structure that isn't in the database yet can be loaded again, both during its bulk operation and afterward.
+        """
+        request_started.send(sender=self.__class__)
+        with modulestore().bulk_operations(self.COURSE_KEY):
+            modulestore().create_item(TEST_USER_ID, self.COURSE_KEY, 'chapter', block_id='unsaved')
+            course = modulestore().get_course(self.COURSE_KEY)
+            request_finished.send(sender=self.__class__)
+            assert BlockKey('chapter', 'unsaved') in course.runtime.course_entry.structure['blocks']
+            course.runtime.release_structure()
+        assert BlockKey('chapter', 'unsaved') in course.runtime.course_entry.structure['blocks']
 
 
 class SplitModuleItemTests(SplitModuleTest):

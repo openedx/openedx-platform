@@ -21,6 +21,7 @@ from xmodule.modulestore.inheritance import InheritanceMixin, inheriting_field_d
 from xmodule.modulestore.split_mongo import BlockKey, CourseEnvelope
 from xmodule.modulestore.split_mongo.definition_lazy_loader import DefinitionLazyLoader
 from xmodule.modulestore.split_mongo.id_manager import SplitMongoIdManager
+from xmodule.modulestore.split_mongo.request_lifetime import release_after_request
 from xmodule.modulestore.split_mongo.split_mongo_kvs import SplitMongoKVS
 from xmodule.util.misc import get_library_or_course_attribute
 from xmodule.x_module import ModuleStoreRuntime, XModuleMixin
@@ -81,6 +82,39 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
 
         # Cache of block field datas, keyed by the XBlock instance (since the ScopeId changes!)
         self.block_field_datas = weakref.WeakKeyDictionary()
+
+        release_after_request(self)
+
+    @property
+    def course_entry(self):
+        """
+        The CourseEnvelope with this runtime's course key and structure.
+
+        Fetches the structure again if release_structure() dropped it. This gets the same content, because a saved
+        structure never changes, and get_structure() also finds unsaved ones in the active bulk operation.
+        """
+        if self._course_entry.structure is None:
+            course_key = self._course_entry.course_key
+            structure = self.modulestore.get_structure(course_key, self._structure_id)
+            if structure is None:
+                raise ItemNotFoundError(f'Structure: {self._structure_id}')
+            self._course_entry = CourseEnvelope(course_key, structure)
+        return self._course_entry
+
+    @course_entry.setter
+    def course_entry(self, course_entry):
+        self._course_entry = course_entry
+        self._structure_id = course_entry.structure['_id']
+
+    def release_structure(self):
+        """
+        Drop the course structure and everything derived from it, without waiting for this runtime to be freed.
+
+        The runtime and its blocks still work afterward: whatever needs the structure loads it again.
+        """
+        self._course_entry = CourseEnvelope(self._course_entry.course_key, None)
+        self.module_data = {}
+        lazy.invalidate(self, '_parent_map')
 
     @lazy
     def _parent_map(self):  # pylint: disable=missing-function-docstring
@@ -337,7 +371,9 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         """
         # pylint: disable=protected-access
         if not hasattr(xblock, '_subtree_edited_by'):
-            block_data = self.module_data[BlockKey.from_usage_key(xblock.location)]
+            block_data = self.get_module_data(
+                BlockKey.from_usage_key(xblock.location), xblock.location.course_key
+            )
             if block_data.edit_info._subtree_edited_by is None:
                 self._compute_subtree_edited_internal(
                     block_data, xblock.location.course_key
@@ -352,7 +388,9 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         """
         # pylint: disable=protected-access
         if not hasattr(xblock, '_subtree_edited_on'):
-            block_data = self.module_data[BlockKey.from_usage_key(xblock.location)]
+            block_data = self.get_module_data(
+                BlockKey.from_usage_key(xblock.location), xblock.location.course_key
+            )
             if block_data.edit_info._subtree_edited_on is None:
                 self._compute_subtree_edited_internal(
                     block_data, xblock.location.course_key
