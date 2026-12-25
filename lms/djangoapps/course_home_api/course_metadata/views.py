@@ -27,6 +27,7 @@ from lms.djangoapps.courseware.masquerade import setup_masquerade
 from lms.djangoapps.courseware.tabs import get_course_tab_list
 from openedx.core.djangoapps.courseware_api.utils import get_celebrations_dict
 from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiveUser
+from xmodule.modulestore.django import modulestore
 
 
 @method_decorator(transaction.non_atomic_requests, name='dispatch')
@@ -80,6 +81,15 @@ class CourseHomeMetadataView(RetrieveAPIView):
 
     def get(self, request, *args, **kwargs):
         course_key_string = kwargs.get('course_key_string')
+        # The tabs and the upgrade information both get the course from the modulestore. In a large course, it takes a
+        # while to read its structure from the cache, so only do it once.
+        with modulestore().bulk_operations(CourseKey.from_string(course_key_string)):
+            return self._get_course_metadata(request, course_key_string)
+
+    def _get_course_metadata(self, request, course_key_string):
+        """
+        Return the response for `get()`.
+        """
         course_key = CourseKey.from_string(course_key_string)
         original_user_is_global_staff = self.request.user.is_staff  # noqa: F841
         original_user_is_staff = has_access(request.user, 'staff', course_key).has_access
