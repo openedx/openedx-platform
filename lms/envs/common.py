@@ -930,9 +930,6 @@ CONTEXT_PROCESSORS += [  # noqa: F405
     # Mobile App processor (Detects if request is from the mobile app)
     'lms.djangoapps.mobile_api.context_processor.is_from_mobile_app',
 
-    # Context processor necessary for the survey report message appear on the admin site
-    'openedx.features.survey_report.context_processors.admin_extra_context',
-
     # Third-party auth context processors for social_django
     'social_django.context_processors.backends',
     'social_django.context_processors.login_redirect',
