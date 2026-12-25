@@ -848,7 +848,7 @@ class CourseFields:  # pylint: disable=missing-class-docstring
         help=_(
             'Configure team sets, limit team sizes, and set visibility settings using JSON. See '
             '<a target="&#95;blank" href="https://docs.openedx.org/en/latest/educators/references/'
-            'advanced_features/teams_configuration_options.html>teams '
+            'advanced_features/teams_configuration_options.html">teams '
             'configuration documentation</a> for help and examples.'
         ),
         scope=Scope.settings,
