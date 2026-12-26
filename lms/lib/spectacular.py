@@ -51,6 +51,10 @@ SUPERSEDED_USER_PATHS = (
     "/api/user/v1/user_prefs/{id}/",               # → /api/user/v2/user_preferences/?username=…&key=…
     "/api/user/v1/preferences/{pref_key}/users/",  # → /api/user/v2/users/?preference_key=…
     "/api/user/v1/forum_roles/{name}/users/",      # → /api/user/v2/users/?forum_role=…&course_key=…
+    # Both → /api/user/v2/accounts/{username}/preferences/. Studio publishes them
+    # as current: its header changes the language there and it serves no replacement.
+    "/api/user/v1/preferences/{username}",
+    "/api/user/v1/preferences/{username}/{preference_key}",
     "/api/user/v1/preferences/time_zones/",        # → /api/user/v2/time_zones/
 )
 

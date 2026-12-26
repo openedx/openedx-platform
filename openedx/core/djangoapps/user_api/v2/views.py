@@ -43,11 +43,17 @@ from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateU
 from openedx.core.djangoapps.user_api.errors import (
     AccountUpdateError,
     AccountValidationError,
+    PreferenceUpdateError,
+    PreferenceValidationError,
     UserNotAuthorized,
     UserNotFound,
 )
 from openedx.core.djangoapps.user_api.models import UserPreference
-from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones, get_user_preferences
+from openedx.core.djangoapps.user_api.preferences.api import (
+    get_country_time_zones,
+    get_user_preferences,
+    update_user_preferences,
+)
 from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
 from openedx.core.lib.api.parsers import MergePatchParser, TypedFileUploadParser
 from openedx.core.lib.api.permissions import ApiKeyHeaderPermission
@@ -57,6 +63,7 @@ from .permissions import OWN_ACCOUNT_NAME, IsAccountOwnerOrStaffReader, IsStaffO
 from .serializers import (
     AccountDetailQuerySerializer,
     AccountPreferencesSerializer,
+    AccountPreferencesUpdateSerializer,
     AccountQuerySerializer,
     AccountSerializer,
     EmailSearchResultSerializer,
@@ -601,10 +608,26 @@ def _error(description):
             404: _error("No account holds this username."),
         },
     ),
+    patch=extend_schema(
+        summary="Update an account's preferences",
+        description=(
+            "Applies a JSON merge patch (`Content-Type: application/merge-patch+json`), which only "
+            "the account's owner may send: text is stored under its name, null removes the name, and "
+            "names left out keep their value. Either every change is made or none is."
+        ),
+        request={"application/merge-patch+json": AccountPreferencesUpdateSerializer},
+        responses={
+            204: OpenApiResponse(description="The preferences are changed."),
+            400: _error("The body names no preference, or a value cannot be stored under its name."),
+            401: _error("The caller is not signed in."),
+            403: _error("The account is not the caller's own."),
+            415: _error("The body is not a JSON merge patch."),
+        },
+    ),
 )
 class AccountPreferencesView(StandardizedErrorMixin, APIView):
     """
-    The preferences one account stores, read as a single document.
+    The preferences one account stores, read and changed as a single document.
 
     The names are free-form: each feature that remembers a choice of the user
     stores it under a name of its own.
@@ -614,6 +637,7 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
     # is not yet confirmed, as v1 does: such a user can already choose a language.
     authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
     permission_classes = (permissions.IsAuthenticated, IsAccountOwnerOrStaffReader)
+    parser_classes = (MergePatchParser,)
 
     def get(self, request, username):
         """Return every preference the account stores."""
@@ -624,3 +648,18 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
         except UserNotFound as error:
             raise NotFound("No account holds this username.") from error
         return Response(AccountPreferencesSerializer(preferences).data)
+
+    def patch(self, request, username):  # pylint: disable=unused-argument
+        """Store or remove the preferences the body names; the permission admits only their owner."""
+        update = AccountPreferencesUpdateSerializer(data=request.data)
+        update.is_valid(raise_exception=True)
+        try:
+            with transaction.atomic():
+                update_user_preferences(request.user, update.validated_data)
+        except PreferenceValidationError as error:
+            raise ValidationError(
+                {name: [detail["user_message"]] for name, detail in error.preference_errors.items()},
+            ) from error
+        except PreferenceUpdateError as error:
+            raise ValidationError(error.user_message) from error
+        return Response(status=status.HTTP_204_NO_CONTENT)
