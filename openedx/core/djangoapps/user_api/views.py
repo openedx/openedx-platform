@@ -98,7 +98,12 @@ class PreferenceUsersListView(generics.ListAPIView):
 
 
 class UpdateEmailOptInPreference(APIView):
-    """View for updating the email opt in preference."""
+    """
+    View for updating the email opt in preference.
+
+    Superseded by POST /api/user/v2/email_opt_ins/. Its removal is tracked on
+    https://github.com/openedx/openedx-platform/issues/39128#issuecomment-6560253430
+    """
 
     authentication_classes = (SessionAuthenticationAllowInactiveUser,)
     permission_classes = (IsAuthenticated,)

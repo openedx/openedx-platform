@@ -52,6 +52,10 @@ SUPERSEDED_USER_PATHS = (
     "/api/user/v1/preferences/{pref_key}/users/",  # → /api/user/v2/users/?preference_key=…
     "/api/user/v1/forum_roles/{name}/users/",      # → /api/user/v2/users/?forum_role=…&course_key=…
     "/api/user/v1/preferences/time_zones/",        # → /api/user/v2/time_zones/
+    # The same view at two addresses, both → /api/user/v2/email_opt_ins/. Studio
+    # publishes the first as current: it serves no replacement.
+    "/api/user/v1/preferences/email_opt_in/",
+    "/user_api/v1/preferences/email_opt_in/",
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the

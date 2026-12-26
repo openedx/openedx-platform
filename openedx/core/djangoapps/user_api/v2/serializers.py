@@ -2,6 +2,8 @@
 
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from drf_spectacular.utils import extend_schema_field
+from opaque_keys import InvalidKeyError
+from opaque_keys.edx.keys import CourseKey
 from rest_framework import serializers
 
 from lms.djangoapps.verify_student.models import ManualVerification, SoftwareSecurePhotoVerification
@@ -242,6 +244,26 @@ class EmailSearchResultSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ("email", "id", "username")
+
+
+class EmailOptInSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """A choice about receiving email from the organization running a course."""
+
+    course_key = serializers.CharField(
+        max_length=255,
+        help_text="Course whose organization the choice applies to, for example `course-v1:edX+DemoX+Demo`.",
+    )
+    email_opt_in = serializers.BooleanField(help_text="Whether to receive the organization's email.")
+
+    def validate_course_key(self, value):
+        """Return the parsed key, refusing one that names no course or no organization."""
+        try:
+            course_key = CourseKey.from_string(value)
+        except InvalidKeyError as error:
+            raise serializers.ValidationError("Enter a valid course key.") from error
+        if not course_key.is_course or not course_key.org:
+            raise serializers.ValidationError("Enter a valid course key.")
+        return course_key
 
 
 class NameChangeSerializer(serializers.Serializer):  # pylint: disable=abstract-method
