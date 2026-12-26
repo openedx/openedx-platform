@@ -514,6 +514,7 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_accounts_deactivation_create",
             "v2_accounts_preferences_partial_update",
             "v2_accounts_preferences_retrieve",
+            "v2_email_opt_ins_create",
             "v2_email_searches_create",
             "v2_name_changes_create",
             "v2_name_changes_confirmations_create",
