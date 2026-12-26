@@ -42,6 +42,9 @@ SUPERSEDED_PATHS = (
     "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
     # → /api/authoring/v2/courses/{course_key}/videos_archive/
     "/api/contentstore/v1/videos/{course_id}/download",
+    # The user API, which this service mounts as the LMS does; the LMS serves
+    # the replacements.
+    "/api/user/v1/preferences/time_zones/",  # → /api/user/v2/time_zones/
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for
