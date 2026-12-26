@@ -6,6 +6,7 @@ from rest_framework.routers import SimpleRouter
 
 from .views import (
     AccountDeactivationView,
+    AccountPreferencesView,
     AccountViewSet,
     CountryTimeZoneListView,
     EmailSearchViewSet,
@@ -28,6 +29,11 @@ urlpatterns = [
         rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/deactivation/$",
         AccountDeactivationView.as_view(),
         name="account_deactivation",
+    ),
+    re_path(
+        rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/preferences/$",
+        AccountPreferencesView.as_view(),
+        name="account_preferences",
     ),
     re_path(
         rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/verification_status/$",
