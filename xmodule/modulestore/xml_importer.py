@@ -204,9 +204,9 @@ class StaticContentImporter:  # pylint: disable=missing-class-docstring
         if thumbnail_content is not None:
             content.thumbnail_location = thumbnail_location
 
-        # then commit the content
+        # then commit the content. Re-importing a course shouldn't add a new version of every file.
         try:
-            self.static_content_store.save(content)
+            self.static_content_store.save(content, skip_unchanged=True)
         except Exception as err:  # pylint: disable=broad-except
             msg = f'Error importing {file_subpath}, error={err}'
             log.exception(f'Course import {self.target_id}: {msg}')
@@ -847,13 +847,25 @@ def _update_and_import_block(  # pylint: disable=too-many-statements
         return fields
 
     if do_import_static and 'data' in block.fields and isinstance(block.fields['data'], xblock.fields.String):
-        # we want to convert all 'non-portable' links in the module_data
-        # (if it is a string) to portable strings (e.g. /static/)
-        block.data = rewrite_nonportable_content_links(
-            source_course_id,
-            dest_course_id,
-            block.data
-        )
+        if block.location.block_type == 'about':
+            # The courses API returns about pages as stored, where a /static/ link would not resolve, so
+            # their references to the source course point at this course instead, as on rerun.
+            if block.data:
+                source = re.escape(f'{source_course_id.org}+{source_course_id.course}+{source_course_id.run}')
+                dest = f'{dest_course_id.org}+{dest_course_id.course}+{dest_course_id.run}'
+                block.data = re.sub(
+                    rf'\b((?:course|block|asset)-v1:){source}(?![\w\-~.])',
+                    lambda match: match.group(1) + dest,
+                    block.data,
+                )
+        else:
+            # we want to convert all 'non-portable' links in the module_data
+            # (if it is a string) to portable strings (e.g. /static/)
+            block.data = rewrite_nonportable_content_links(
+                source_course_id,
+                dest_course_id,
+                block.data
+            )
 
     fields = _update_block_references(block, source_course_id, dest_course_id)
     asides = block.get_asides() if isinstance(block, XModuleMixin) else None

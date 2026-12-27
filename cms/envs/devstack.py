@@ -23,6 +23,9 @@ USE_I18N = True
 DEFAULT_TEMPLATE_ENGINE['OPTIONS']['debug'] = DEBUG  # noqa: F405
 SITE_NAME = 'localhost:8001'
 HTTPS = 'off'
+# Devstack serves videos from local services over plain HTTP on the Docker network.
+VIDEO_DOWNLOAD_URL_ALLOW_HTTP = True
+VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS = True
 
 CMS_BASE = 'localhost:18010'
 SESSION_COOKIE_NAME = 'studio_sessionid'

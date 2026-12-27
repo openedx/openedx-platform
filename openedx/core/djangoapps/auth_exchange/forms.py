@@ -6,14 +6,28 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.forms import CharField
+from django.http import HttpResponseRedirect
 from django.utils.encoding import smart_str
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_lazy
 from oauth2_provider.models import Application
 from requests import HTTPError
 from social_core.backends import oauth as social_oauth
 from social_core.exceptions import AuthException
 
 from common.djangoapps.third_party_auth import pipeline
+
+# Returned as the invalid_grant description when an account with the provider's
+# e-mail exists but was not linked to this sign-in.  Unlike the other descriptions
+# here it is translated, because the mobile apps show it to the user; lazy so the
+# translation uses the language of each request, not the one active at import.
+# Translations may leave printable ASCII, which RFC 6749 section 5.2 asks of
+# error_description; we accept that so the user can read it.
+ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION = gettext_lazy(
+    "An account with this email address already exists but is not linked to "
+    "this sign-in method. Sign in with your password, or link it from Account "
+    "Settings on the website."
+)
 
 
 class OAuthValidationError(Exception):
@@ -145,6 +159,17 @@ class AccessTokenExchangeForm(forms.Form):
         flags = self.cleaned_data.get('scope', [])
         return flags
 
+    @staticmethod
+    def _is_existing_account_not_linked(pipeline_result):
+        """
+        True if the third-party auth pipeline stopped because an account with the
+        provider's e-mail exists but was not linked: it then redirects to the login page.
+        """
+        return (
+            isinstance(pipeline_result, HttpResponseRedirect)
+            and pipeline_result.url == pipeline.AUTH_DISPATCH_URLS[pipeline.AUTH_ENTRY_LOGIN]
+        )
+
     def clean(self):
         if self._errors:
             return {}
@@ -158,7 +183,7 @@ class AccessTokenExchangeForm(forms.Form):
                 }
             )
 
-        self.request.session[pipeline.AUTH_ENTRY_KEY] = pipeline.AUTH_ENTRY_LOGIN_API
+        pipeline.set_api_auth_entry(self.request, pipeline.AUTH_ENTRY_LOGIN_API)
 
         client_id = self.cleaned_data["client_id"]
         try:
@@ -203,10 +228,17 @@ class AccessTokenExchangeForm(forms.Form):
         else:
             # Ensure user does not re-enter the pipeline
             self.request.social_strategy.clean_partial_pipeline(access_token)
+            error_description = "access_token is not valid"
+            if self._is_existing_account_not_linked(user):
+                # The pipeline found an account with this e-mail but did not link it
+                # (see get_associated_user_by_email_response).  The error stays
+                # invalid_grant so existing clients keep working; the description
+                # tells the user how to link.
+                error_description = str(ACCOUNT_NOT_LINKED_ERROR_DESCRIPTION)
             raise OAuthValidationError(
                 {
                     "error": "invalid_grant",
-                    "error_description": "access_token is not valid",
+                    "error_description": error_description,
                 }
             )
 

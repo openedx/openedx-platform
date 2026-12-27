@@ -148,8 +148,6 @@ define(
                 injector.mock('js/views/uploads', function() {
                     return self.uploadSpies.constructor;
                 });
-                injector.mock('js/views/video/transcripts/metadata_videolist');
-                injector.mock('js/views/video/translations_editor');
 
                 injector.require([
                     'js/models/metadata', 'js/views/metadata'

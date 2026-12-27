@@ -231,8 +231,8 @@ def get_programs_by_uuids(uuids: List[Any]) -> List[str]:  # noqa: UP006
         programs += list(retried_programs.values())
 
         still_missing_uuids = set(uuid_strings) - {program["uuid"] for program in programs}
-        for uuid in still_missing_uuids:
-            logger.warning(missing_details_msg_tpl.format(uuid=uuid))
+        for missing_uuid in still_missing_uuids:
+            logger.warning(missing_details_msg_tpl.format(uuid=missing_uuid))
 
     return programs
 

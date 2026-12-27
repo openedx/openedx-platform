@@ -3,23 +3,24 @@ Public rest API endpoints for contentstore API video assets (outside authoring A
 """
 import logging
 
-from django.conf import settings
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from opaque_keys.edx.keys import CourseKey
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 import cms.djangoapps.contentstore.toggles as contentstore_toggles
+from cms.djangoapps.contentstore.rest_api.throttles import VideoDownloadThrottle
 from cms.djangoapps.contentstore.rest_api.v1.serializers import (
     CourseVideosSerializer,
     VideoDownloadSerializer,
     VideoUsageSerializer,
 )
 from cms.djangoapps.contentstore.video_storage_handlers import create_video_zip, get_video_usage_path
-from common.djangoapps.student.auth import has_studio_read_access
+from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
+from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, verify_course_exists, view_auth_classes
 
 from ....utils import get_course_videos_context
@@ -127,7 +128,9 @@ class CourseVideosView(DeveloperErrorViewMixin, APIView):
         """
         course_key = CourseKey.from_string(course_id)
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
             self.permission_denied(request)
 
         course_videos_context = get_course_videos_context(
@@ -143,6 +146,9 @@ class CourseVideosView(DeveloperErrorViewMixin, APIView):
 class VideoUsageView(DeveloperErrorViewMixin, APIView):
     """
     View for course video usage locations.
+
+    Deprecated: use ``GET /api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/``
+    instead. See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833.
     """
     @extend_schema(
         parameters=[
@@ -175,7 +181,9 @@ class VideoUsageView(DeveloperErrorViewMixin, APIView):
         """
         course_key = CourseKey.from_string(course_id)
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
             self.permission_denied(request)
 
         usage_locations = get_video_usage_path(course_key, edx_video_id)
@@ -183,21 +191,13 @@ class VideoUsageView(DeveloperErrorViewMixin, APIView):
         return Response(serializer.data)
 
 
-class VideoDownloadThrottle(UserRateThrottle):
-    """
-    Per-user rate limit on the Studio video-download endpoint.
-
-    The download endpoint streams a multi-video zip into the response, which
-    keeps a uWSGI worker busy for the duration. Rate-limiting per user keeps
-    a single course author from initiating many overlapping streams.
-    """
-    rate = settings.VIDEO_DOWNLOAD_RATE_LIMIT
-
-
 @view_auth_classes(is_authenticated=True)
 class VideoDownloadView(DeveloperErrorViewMixin, APIView):
     """
     View for course video downloads.
+
+    Deprecated: use ``POST /api/authoring/v2/courses/{course_key}/videos_archive/``
+    instead. See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833.
     """
     throttle_classes = (VideoDownloadThrottle,)
 
@@ -231,7 +231,9 @@ class VideoDownloadView(DeveloperErrorViewMixin, APIView):
         """
         course_key = CourseKey.from_string(course_id)
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
             self.permission_denied(request)
         files = request.data['files']
         return create_video_zip(course_id, files)

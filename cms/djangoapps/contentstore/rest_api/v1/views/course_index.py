@@ -12,7 +12,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from cms.djangoapps.contentstore.config.waffle import CUSTOM_RELATIVE_DATES
 from cms.djangoapps.contentstore.rest_api.v1.mixins import ContainerHandlerMixin
 from cms.djangoapps.contentstore.rest_api.v1.serializers import ContainerChildrenSerializer, CourseIndexSerializer
 from cms.djangoapps.contentstore.utils import (
@@ -125,7 +124,9 @@ class CourseIndexView(DeveloperErrorViewMixin, APIView):
         course_index_context.update({
             "discussions_incontext_learnmore_url": settings.DISCUSSIONS_INCONTEXT_LEARNMORE_URL,
             "discussions_incontext_feedback_url": settings.DISCUSSIONS_INCONTEXT_FEEDBACK_URL,
-            "is_custom_relative_dates_active": CUSTOM_RELATIVE_DATES.is_enabled(course_key),
+            # TODO: Remove this field once frontend-app-authoring no longer reads it.
+            #   Custom relative dates are always on; kept for authoring MFE versions that still read it.
+            "is_custom_relative_dates_active": True,
         })
 
         serializer = CourseIndexSerializer(course_index_context)
@@ -156,6 +157,7 @@ class ContainerChildrenView(APIView, ContainerHandlerMixin):
         responses={
             200: ContainerChildrenSerializer,
             401: OpenApiResponse(description="The requester is not authenticated."),
+            403: OpenApiResponse(description="The requester does not have view access to the course."),
             404: OpenApiResponse(description="The requested locator does not exist."),
         },
     )
@@ -266,6 +268,15 @@ class ContainerChildrenView(APIView, ContainerHandlerMixin):
         ```
         """
         usage_key = self.get_object(usage_key_string)
+
+        if not user_has_course_permission(
+            request.user,
+            COURSES_VIEW_COURSE.identifier,
+            usage_key.course_key,
+            LegacyAuthoringPermission.READ,
+        ):
+            self.permission_denied(request)
+
         current_xblock = get_xblock(usage_key, request.user)
         get_upstream_info = BooleanField().to_internal_value(request.GET.get("get_upstream_info", False))
         is_course = current_xblock.scope_ids.usage_id.context_key.is_course

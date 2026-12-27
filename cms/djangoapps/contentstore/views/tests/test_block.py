@@ -31,6 +31,7 @@ from openedx_authz.authz import (
 from openedx_events.content_authoring.data import DuplicatedXBlockData
 from openedx_events.content_authoring.signals import XBLOCK_DUPLICATED
 from openedx_events.testing import OpenEdxEventsTestMixin
+from openedx_tagging.models import ObjectTag
 from pytz import UTC
 from web_fragments.fragment import Fragment
 from webob import Response
@@ -200,6 +201,44 @@ class GetItemTest(ItemTest):
         # Retrieve it
         resp = self.client.get(reverse_usage_url("xblock_handler", usage_key))
         self.assertEqual(resp.status_code, 200)  # noqa: PT009
+
+    @ddt.data(
+        ("/static/My_Handout.pdf", "/{asset_prefix}/My_Handout.pdf"),
+        ("/asset-v1:o+c+r+type@asset+block@h.pdf", "/asset-v1:o+c+r+type@asset+block@h.pdf"),
+        ("https://example.com/h.pdf", "https://example.com/h.pdf"),
+        (None, None),
+    )
+    @ddt.unpack
+    def test_get_video_handout_url(self, handout, expected_url):
+        """
+        A video's handout comes with the URL to download it from, with a /static/ handout resolved to the course's file.
+        """
+        video = BlockFactory.create(
+            category="video", parent_location=self._create_vertical(), user_id=self.user.id,
+            metadata={"handout": handout},
+        )
+
+        resp = self.client.get(reverse_usage_url("xblock_handler", video.location), HTTP_ACCEPT="application/json")
+
+        asset_prefix = str(self.course.id.make_asset_key("asset", "x")).removesuffix("@x")
+        expected = expected_url and expected_url.format(asset_prefix=asset_prefix)
+        assert json.loads(resp.content.decode("utf-8")).get("handout_url") == expected
+
+    def test_container_preview_loads_course_structure_once(self):
+        """
+        Rendering a container preview reads the course many times, including several times
+        for each child. All of those reads should share one load of the course structure.
+        """
+        root_usage_key = self._create_vertical()
+        for category in ("html", "problem", "html"):
+            assert self.create_xblock(parent_usage_key=root_usage_key, category=category).status_code == 200
+        split = self.store._get_modulestore_by_type(ModuleStoreEnum.Type.split)  # pylint: disable=protected-access
+        connection = split.db_connection
+
+        with patch.object(connection, "get_structure", wraps=connection.get_structure) as get_structure:
+            self._get_container_preview(root_usage_key)
+
+        assert get_structure.call_count == 1
 
     def test_get_empty_container_fragment(self):
         root_usage_key = self._create_vertical()
@@ -1544,6 +1583,13 @@ class TestDuplicateItem(OpenEdxEventsTestMixin, ItemTest, DuplicateHelper):
         # Tag the child block
         tagging_api.tag_object(str(source_block.location), taxonomyA, ["two"],)
 
+        # Disable a taxonomy; disabled is not archived, so its tags are still duplicated.
+        taxonomyB.enabled = False
+        taxonomyB.save()
+
+        # Archive one of the chapter's object tags; it must not be duplicated.
+        ObjectTag.objects.filter(object_id=str(source_chapter.location), _value="four").update(archived=True)
+
         # Duplicate the chapter (and its children)
         dupe_location = duplicate_block(
             parent_usage_key=source_course.location,
@@ -1558,16 +1604,20 @@ class TestDuplicateItem(OpenEdxEventsTestMixin, ItemTest, DuplicateHelper):
         expected_chapter_tags = [
             f'<ObjectTag> {str(dupe_chapter.location)}: A=one',
             f'<ObjectTag> {str(dupe_chapter.location)}: A=two',
-            f'<ObjectTag> {str(dupe_chapter.location)}: B=four',
             f'<ObjectTag> {str(dupe_chapter.location)}: B=three',
         ]
-        dupe_chapter_tags = [str(object_tag) for object_tag in tagging_api.get_object_tags(str(dupe_chapter.location))]
+        # get_object_tags() hides disabled taxonomies, so read the rows directly.
+        dupe_chapter_tags = sorted(str(object_tag) for object_tag in ObjectTag.objects.filter(
+            object_id=str(dupe_chapter.location)
+        ))
         assert dupe_chapter_tags == expected_chapter_tags
         expected_block_tags = [
             f'<ObjectTag> {str(dupe_block.location)}: A=two',
         ]
         dupe_block_tags = [str(object_tag) for object_tag in tagging_api.get_object_tags(str(dupe_block.location))]
         assert dupe_block_tags == expected_block_tags
+
+        assert ObjectTag.objects.get(object_id=str(source_chapter.location), _value="four").archived is True
 
 
 @ddt.ddt

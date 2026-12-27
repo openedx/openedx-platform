@@ -3,6 +3,7 @@ Grades related signals.
 """
 import json
 from contextlib import contextmanager
+from contextvars import ContextVar
 from logging import getLogger
 
 from django.dispatch import receiver
@@ -49,6 +50,12 @@ from .signals import (
 
 log = getLogger(__name__)
 
+# The submissions signals that the two handlers below should ignore on the
+# current thread. We do this instead of disconnecting the receivers because
+# receivers are shared by every thread in the process, so disconnecting one
+# also drops the scores that other requests save in the meantime.
+_suppressed_submissions_signals = ContextVar('suppressed_submissions_signals', default=frozenset())
+
 
 @receiver(score_set, dispatch_uid='submissions_score_set_handler')
 def submissions_score_set_handler(sender, **kwargs):  # pylint: disable=unused-argument
@@ -66,6 +73,8 @@ def submissions_score_set_handler(sender, **kwargs):  # pylint: disable=unused-a
       - 'course_id': unicode,
       - 'item_id': unicode
     """
+    if score_set in _suppressed_submissions_signals.get():
+        return
     points_possible = kwargs['points_possible']
     points_earned = kwargs['points_earned']
     course_id = kwargs['course_id']
@@ -104,6 +113,8 @@ def submissions_score_reset_handler(sender, **kwargs):  # pylint: disable=unused
       - 'course_id': unicode,
       - 'item_id': unicode
     """
+    if score_reset in _suppressed_submissions_signals.get():
+        return
     course_id = kwargs['course_id']
     usage_id = kwargs['item_id']
     user = user_by_anonymous_id(kwargs['anonymous_user_id'])
@@ -127,26 +138,20 @@ def submissions_score_reset_handler(sender, **kwargs):  # pylint: disable=unused
 @contextmanager
 def disconnect_submissions_signal_receiver(signal):
     """
-    Context manager to be used for temporarily disconnecting edx-submission's set or reset signal.
+    Context manager to be used for temporarily ignoring edx-submission's set or reset signal.
 
     Clear Student State on ORA problems currently results in a set->reset signal pair getting fired
     from submissions which leads to tasks being enqueued, one of which can never succeed. This context manager
-    fixes the issue by disconnecting the "set" handler during the clear_state operation.
+    fixes the issue by skipping the "set" handler during the clear_state operation, only in the current thread.
     """
-    if signal == score_set:
-        handler = submissions_score_set_handler
-        dispatch_uid = 'submissions_score_set_handler'
-    else:
-        if signal != score_reset:
-            raise ValueError("This context manager only handles score_set and score_reset signals.")
-        handler = submissions_score_reset_handler
-        dispatch_uid = 'submissions_score_reset_handler'
+    if signal not in (score_set, score_reset):
+        raise ValueError("This context manager only handles score_set and score_reset signals.")
 
-    signal.disconnect(dispatch_uid=dispatch_uid)
+    token = _suppressed_submissions_signals.set(_suppressed_submissions_signals.get() | {signal})
     try:
         yield
     finally:
-        signal.connect(handler, dispatch_uid=dispatch_uid)
+        _suppressed_submissions_signals.reset(token)
 
 
 @receiver(SCORE_PUBLISHED)

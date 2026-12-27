@@ -14,6 +14,7 @@ from edxval.api import (
     remove_video_for_course,
 )
 from edxval.exceptions import ValVideoNotFoundError
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework.exceptions import (
     APIException,
     NotFound,
@@ -78,18 +79,32 @@ class _JsonBody:
         self.json = json_body
 
 
-def get_course_for_uploads(course_key, user):
+def get_course_for_uploads(course_key, user, authz_permission=COURSES_VIEW_FILES.identifier):
     """
     Return the course a video upload operation applies to.
 
-    Enforces the caller's Studio access to the course and the course's upload
-    pipeline configuration; a course the caller may not read is refused, a
+    Enforces the caller's permission on the course and the course's upload
+    pipeline configuration; a course the caller may not access is refused, a
     course that does not exist is not found, and a course that does not accept
     uploads is reported as such. Returns ``None`` only when uploads are mocked
     for local development, in which case no configured course is needed.
+
+    Args:
+        course_key (CourseKey): Key of the course the operation applies to.
+        user (AbstractBaseUser): User performing the operation.
+        authz_permission (str): AuthZ permission identifier the operation requires.
+            Defaults to viewing the course's files.
+
+    Returns:
+        CourseBlock | None: The course, or None when uploads are mocked.
+
+    Raises:
+        PermissionDenied: If the user lacks the permission.
+        NotFound: If the course does not exist.
+        VideoUploadsNotConfigured: If the course does not accept uploads.
     """
     try:
-        course = get_and_validate_course(str(course_key), user)
+        course = get_and_validate_course(str(course_key), user, authz_permission)
     except DjangoPermissionDenied as error:
         log.info("Course [%s] is not readable in Studio by user [%s]", course_key, user.id)
         raise PermissionDenied() from error

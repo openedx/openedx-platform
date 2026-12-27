@@ -14,6 +14,7 @@ from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.content_staging import api as python_api
 from openedx.core.djangoapps.content_staging.models import StagedContent
+from xmodule.contentstore.content import StaticContent
 from xmodule.contentstore.django import contentstore
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase, upload_file_to_course
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, ToyCourseFactory
@@ -371,6 +372,44 @@ class ClipboardTestCase(ModuleStoreTestCase):
         assert '<a href="/static/nonexistent1.jpg">' in olx_str
         static_assets = python_api.get_staged_content_static_files(staged_content_id)
         assert static_assets == []
+
+    def _stage_html_with_large_asset(self):
+        """
+        Stage an HTML block that references a static asset too big to be copied into staged content.
+        Returns the staged content, the asset key and the asset data.
+        """
+        course = CourseFactory.create()
+        asset_key = course.id.make_asset_key("asset", "big.mp3")
+        data = b"x" * (10 * 1024 * 1024 + 1)
+        contentstore().save(StaticContent(asset_key, "big.mp3", "audio/mpeg", data))
+        html_block = BlockFactory.create(
+            parent_location=course.location,
+            category="html",
+            data='<audio src="/static/big.mp3"></audio>',
+        )
+        staged_content = python_api.stage_xblock_temporarily(html_block, self.user.id, purpose="test")
+        return staged_content, asset_key, data
+
+    def test_large_static_asset_data_read_from_source_course(self) -> None:
+        """
+        A static asset over the size limit isn't copied into staged content, so its data is read from the
+        source course's contentstore instead.
+        """
+        staged_content, asset_key, data = self._stage_html_with_large_asset()
+
+        assert not staged_content.files.get(filename="big.mp3").data_file
+        static_assets = python_api.get_staged_content_static_files(staged_content.id)
+        assert [f.source_key for f in static_assets] == [asset_key]
+        assert python_api.get_staged_content_static_file_data(staged_content.id, "big.mp3") == data
+
+    def test_large_static_asset_deleted_from_source_course(self) -> None:
+        """
+        If a large static asset was deleted from the source course after staging, no data is returned.
+        """
+        staged_content, asset_key, _data = self._stage_html_with_large_asset()
+        contentstore().delete(asset_key)
+
+        assert python_api.get_staged_content_static_file_data(staged_content.id, "big.mp3") is None
 
     def test_no_course_permission(self) -> None:
         """

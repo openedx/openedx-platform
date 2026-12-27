@@ -4,7 +4,7 @@ Freezing Changes to Subsection and Course Grades
 Status
 ======
 
-Accepted (circa Summer 2018)
+Accepted (circa Summer 2018), Not Implemented
 
 Context
 =======

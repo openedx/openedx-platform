@@ -16,6 +16,7 @@ from edx_rest_framework_extensions.errors import ErrorResponseSerializer, error_
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination, IterablePaginationMixin
 from edx_rest_framework_extensions.shaping import MinimalViewMixin
+from openedx_authz.authz import COURSES_CREATE_FILES, COURSES_DELETE_FILES, COURSES_VIEW_FILES
 from rest_framework import status, viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -40,7 +41,7 @@ from cms.djangoapps.contentstore.rest_api.v1.video_uploads_service import (
     get_course_video,
     list_course_videos,
 )
-from cms.djangoapps.contentstore.rest_api.v1.views.permissions import HasCourseAuthorAccess
+from cms.djangoapps.contentstore.rest_api.v1.views.permissions import HasCourseActionPermission
 
 log = logging.getLogger(__name__)
 
@@ -245,7 +246,13 @@ class CourseVideoUploadsViewSet(
     # Studio authors reach this endpoint from the authoring UI while their
     # account is still inactive, which the default session class rejects.
     authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
-    permission_classes = (IsAuthenticated, HasCourseAuthorAccess)
+    permission_classes = (IsAuthenticated, HasCourseActionPermission)
+    authz_permission_by_action = {
+        "list": COURSES_VIEW_FILES,
+        "retrieve": COURSES_VIEW_FILES,
+        "create": COURSES_CREATE_FILES,
+        "destroy": COURSES_DELETE_FILES,
+    }
     serializer_class = CourseVideoSerializer
     pagination_class = DefaultPagination
     minimal_fields = MINIMAL_VIDEO_FIELDS
@@ -353,7 +360,7 @@ class CourseVideoUploadsViewSet(
         """Create an upload slot for each requested file."""
         request_serializer = VideoUploadRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
-        course = get_course_for_uploads(course_key, request.user)
+        course = get_course_for_uploads(course_key, request.user, COURSES_CREATE_FILES.identifier)
         created = create_video_uploads(course, request_serializer.validated_data["files"])
         return Response(
             VideoUploadResponseSerializer(created).data,
@@ -376,6 +383,6 @@ class CourseVideoUploadsViewSet(
     )
     def destroy(self, request, course_key, edx_video_id):
         """Detach one video from the course."""
-        get_course_for_uploads(course_key, request.user)
+        get_course_for_uploads(course_key, request.user, COURSES_DELETE_FILES.identifier)
         delete_course_video(course_key, edx_video_id)
         return Response(status=status.HTTP_204_NO_CONTENT)

@@ -21,11 +21,6 @@ ${static.get_page_title_breadcrumbs(course_name())}
 </title></%block>
 
 <%block name="header_extras">
-% for template_name in ["image-modal"]:
-<script type="text/template" id="${template_name}-tpl">
-    <%static:include path="common/templates/${template_name}.underscore" />
-</script>
-% endfor
 <%
   header_file = None
 %>

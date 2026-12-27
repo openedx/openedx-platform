@@ -13,11 +13,11 @@ from rest_framework import status
 from search.search_engine_base import SearchEngine
 from web_fragments.fragment import Fragment
 from xblock.runtime import Runtime as VanillaRuntime
+from xblock_problem import ProblemBlock
 
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content_libraries import api as lib_api
 from openedx.core.djangolib.testing.utils import skip_unless_cms
-from xmodule.capa_block import ProblemBlock
 from xmodule.library_content_block import ANY_CAPA_TYPE_VALUE, LegacyLibraryContentBlock
 from xmodule.library_tools import LegacyLibraryToolsService
 from xmodule.modulestore import ModuleStoreEnum
@@ -523,7 +523,7 @@ class TestLegacyLibraryContentBlockWithSearchIndex(LegacyLibraryContentBlockTest
 @patch(
     'xmodule.modulestore.split_mongo.runtime.SplitModuleStoreRuntime.render', VanillaRuntime.render
 )
-@patch('xmodule.html_block.HtmlBlock.author_view', dummy_render, create=True)
+@patch('xblock_html.HtmlBlock.author_view', dummy_render, create=True)
 @patch('xmodule.x_module.ModuleStoreRuntime.applicable_aside_types', lambda self, block: [])
 class TestLibraryContentRender(LegacyLibraryContentTest):
     """
@@ -734,7 +734,7 @@ class TestLibraryContentAnalytics(LegacyLibraryContentTest):
 @patch(
     'xmodule.modulestore.split_mongo.runtime.SplitModuleStoreRuntime.render', VanillaRuntime.render
 )
-@patch('xmodule.html_block.HtmlBlock.author_view', dummy_render, create=True)
+@patch('xblock_html.HtmlBlock.author_view', dummy_render, create=True)
 @patch('xmodule.x_module.ModuleStoreRuntime.applicable_aside_types', lambda self, block: [])
 class TestLegacyLibraryContentBlockMigration(LegacyLibraryContentTest):
     """

@@ -10,7 +10,16 @@ from lxml import etree
 from opaque_keys.edx.keys import CourseKey
 from opaque_keys.edx.locator import LibraryLocator, LibraryLocatorV2
 from openedx_content import api as content_api
-from openedx_content.models_api import Collection, Container, PublishableEntityVersion, Section, Subsection, Unit
+from openedx_content.models_api import (
+    Collection,
+    ComponentVersionMedia,
+    Container,
+    Media,
+    PublishableEntityVersion,
+    Section,
+    Subsection,
+    Unit,
+)
 from organizations.tests.factories import OrganizationFactory
 from user_tasks.models import UserTaskArtifact
 from user_tasks.tasks import UserTaskStatus
@@ -29,6 +38,8 @@ from cms.djangoapps.modulestore_migrator.tasks import (
 )
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content_libraries import api as lib_api
+from xmodule.contentstore.content import StaticContent
+from xmodule.contentstore.django import contentstore
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory
 
@@ -1596,3 +1607,39 @@ class TestMigrateFromModulestore(ModuleStoreTestCase):
             source=source_2, target=self.learning_package
         )
         self.assertTrue(migration_2.is_failed)  # noqa: PT009
+
+    @ddt.data(True, False)
+    def test_bulk_migrate_course_with_large_static_asset(self, fits_in_library):
+        """
+        A static asset too big to be copied into staged content is still imported into the library,
+        unless it is over the library's file size limit, in which case only that asset is skipped.
+        """
+        size = 10 * 1024 * 1024 + 1
+        asset_key = self.course.id.make_asset_key("asset", "big.mp3")
+        contentstore().save(StaticContent(asset_key, "big.mp3", "audio/mpeg", b"x" * size))
+        chapter = BlockFactory(parent=self.course, category="chapter")
+        sequential = BlockFactory(parent=chapter, category="sequential")
+        vertical = BlockFactory(parent=sequential, category="vertical")
+        BlockFactory(parent=vertical, category="html", data='<audio src="/static/big.mp3"></audio>')
+        source = ModulestoreSource.objects.create(key=self.course.id)
+
+        with patch.object(Media, "MAX_FILE_SIZE", size if fits_in_library else size - 1):
+            bulk_migrate_from_modulestore.apply_async(
+                kwargs={
+                    "user_id": self.user.id,
+                    "sources_pks": [source.id],
+                    "target_library_key": str(self.lib_key),
+                    "target_collection_pks": [],
+                    "repeat_handling_strategy": RepeatHandlingStrategy.Skip.value,
+                    "preserve_url_slugs": True,
+                    "composition_level": CompositionLevel.Unit.value,
+                    "forward_source_to_target": False,
+                }
+            )
+
+        migration = ModulestoreMigration.objects.get(source=source, target=self.learning_package)
+        assert not migration.is_failed
+        assert "html" in {bm.source.key.block_type for bm in migration.block_migrations.all()}
+        assert ComponentVersionMedia.objects.filter(
+            path="static/big.mp3", media__learning_package=self.learning_package, media__size=size,
+        ).exists() == fits_in_library

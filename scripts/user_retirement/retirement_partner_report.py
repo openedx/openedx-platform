@@ -15,7 +15,6 @@ from functools import partial
 
 import click
 import unicodecsv as csv
-from six import text_type
 
 # Add top-level project path to sys.path before importing scripts code
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
@@ -101,7 +100,7 @@ def _check_all_learner_orgs_or_exit(config, learners):
     if mismatched_orgs:
         FAIL(
             ERR_UNKNOWN_ORG,
-            'Partners for organizations {} do not exist in configuration.'.format(text_type(mismatched_orgs))  # noqa: UP032
+            'Partners for organizations {} do not exist in configuration.'.format(str(mismatched_orgs))  # noqa: UP032
         )
 
 
@@ -245,7 +244,7 @@ def _config_drive_folder_map_or_exit(config):
     # match. Otherwise the name we get back from Google won't match what's in the YAML config.
     config['partner_folder_mapping'] = OrderedDict()
     for folder in folders:
-        folder['name'] = unicodedata.normalize('NFKC', text_type(folder['name']))
+        folder['name'] = unicodedata.normalize('NFKC', str(folder['name']))
         config['partner_folder_mapping'][folder['name']] = folder['id']
 
 

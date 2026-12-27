@@ -1,11 +1,33 @@
 """
 Tests verifying that xblock_handler enforces the correct permissions.
 """
+import json
 from unittest.mock import patch
 
+import ddt
+from opaque_keys.edx.keys import UsageKey
+
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
+from common.djangoapps.student.roles import CourseStaffRole
 from openedx.core import toggles as core_toggles
-from xmodule.modulestore.tests.factories import BlockFactory
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
+
+
+def _create_course_with_vertical(number):
+    """
+    Create an additional course containing a vertical.
+
+    Args:
+        number (str): Course number, used to keep the course key unique within a test.
+
+    Returns:
+        tuple: The new course and its vertical.
+    """
+    course = CourseFactory.create(org="OtherOrg", number=number, run="2026_T1")
+    chapter = BlockFactory.create(category="chapter", parent_location=course.location)
+    sequential = BlockFactory.create(category="sequential", parent_location=chapter.location)
+    vertical = BlockFactory.create(category="vertical", parent_location=sequential.location)
+    return course, vertical
 
 
 class XBlockHandlerPermissionsTest(CourseTestCase):
@@ -22,7 +44,7 @@ class XBlockHandlerPermissionsTest(CourseTestCase):
         self.vertical = BlockFactory.create(category='vertical', parent_location=self.sequential.location)
         self.html_block = BlockFactory.create(category='html', parent_location=self.vertical.location)
         self.static_tab = BlockFactory.create(category='static_tab', parent_location=self.course.location)
-        self.non_staff_client, _ = self.create_non_staff_authed_user_client()
+        self.non_staff_client, self.non_staff_user = self.create_non_staff_authed_user_client()
 
     # --- GET /xblock/{blockId} ---
 
@@ -81,6 +103,66 @@ class XBlockHandlerPermissionsTest(CourseTestCase):
             'parent_locator': str(self.vertical.location),
         }
         self.assertEqual(self.non_staff_client.ajax_post('/xblock/', data=data).status_code, 403)  # noqa: PT009
+
+    def test_post_duplicate_cross_course_staff_creates_block_in_destination(self):
+        """Users with access to both courses can duplicate across them; the copy lives in the destination."""
+        other_course, other_vertical = _create_course_with_vertical("OC1")
+        source_items = len(self.store.get_items(self.course.id))
+
+        resp = self.client.ajax_post("/xblock/", data={
+            "duplicate_source_locator": str(self.html_block.location),
+            "parent_locator": str(other_vertical.location),
+        })
+
+        assert resp.status_code == 200
+        new_key = UsageKey.from_string(json.loads(resp.content)["locator"])
+        assert new_key.course_key == other_course.id
+        assert new_key in self.store.get_item(other_vertical.location).children
+        assert self.store.get_item(new_key).location == new_key
+        assert len(self.store.get_items(self.course.id)) == source_items
+
+    def test_post_duplicate_cross_course_with_legacy_roles_allowed(self):
+        """With authz disabled, legacy course roles on both courses are enough to duplicate across them."""
+        other_course, other_vertical = _create_course_with_vertical("OC5")
+        CourseStaffRole(self.course.id).add_users(self.non_staff_user)
+        CourseStaffRole(other_course.id).add_users(self.non_staff_user)
+
+        resp = self.non_staff_client.ajax_post("/xblock/", data={
+            "duplicate_source_locator": str(self.html_block.location),
+            "parent_locator": str(other_vertical.location),
+        })
+
+        assert resp.status_code == 200
+        new_key = UsageKey.from_string(json.loads(resp.content)["locator"])
+        assert new_key.course_key == other_course.id
+
+    def test_post_duplicate_cross_course_without_source_view_access_forbidden(self):
+        """Write access on the destination is not enough: the user must also be able to view the source."""
+        other_course, other_vertical = _create_course_with_vertical("OC2")
+        CourseStaffRole(other_course.id).add_users(self.non_staff_user)
+        children_before = list(self.store.get_item(other_vertical.location).children)
+
+        resp = self.non_staff_client.ajax_post("/xblock/", data={
+            "duplicate_source_locator": str(self.html_block.location),
+            "parent_locator": str(other_vertical.location),
+        })
+
+        assert resp.status_code == 403
+        assert self.store.get_item(other_vertical.location).children == children_before
+
+    def test_post_duplicate_cross_course_without_destination_write_access_forbidden(self):
+        """View access on the source is not enough: the user must also be able to edit the destination."""
+        _other_course, other_vertical = _create_course_with_vertical("OC3")
+        CourseStaffRole(self.course.id).add_users(self.non_staff_user)
+        children_before = list(self.store.get_item(other_vertical.location).children)
+
+        resp = self.non_staff_client.ajax_post("/xblock/", data={
+            "duplicate_source_locator": str(self.html_block.location),
+            "parent_locator": str(other_vertical.location),
+        })
+
+        assert resp.status_code == 403
+        assert self.store.get_item(other_vertical.location).children == children_before
 
     def test_post_add_component_staff_allowed(self):
         data = {'category': 'html', 'parent_locator': str(self.vertical.location)}
@@ -178,6 +260,7 @@ class XBlockHandlerPermissionsTest(CourseTestCase):
         self.assertEqual(self.non_staff_client.get_json(f'/xblock/{handouts.location}').status_code, 403)  # noqa: PT009
 
 
+@ddt.ddt
 @patch('cms.djangoapps.contentstore.xblock_storage_handlers.view_handlers.authz_api.is_user_allowed', return_value=True)
 @patch.object(core_toggles.AUTHZ_COURSE_AUTHORING_FLAG, 'is_enabled', return_value=True)
 class XBlockHandlerAuthzPermissionsTest(CourseTestCase):
@@ -367,11 +450,98 @@ class XBlockHandlerAuthzPermissionsTest(CourseTestCase):
                 'parent_locator': str(self.vertical.location),
             }
         )
-        mock_is_allowed.assert_called_with(
+        mock_is_allowed.assert_any_call(
             self.user.username,
             'courses.edit_course_content',
             str(self.course.id)
         )
+
+    def _duplicate_cross_course(self, other_vertical):
+        """Send a request to duplicate ``self.html_block`` under ``other_vertical``, in another course."""
+        return self.client.ajax_post(
+            "/xblock/",
+            data={
+                "duplicate_source_locator": str(self.html_block.location),
+                "parent_locator": str(other_vertical.location),
+            }
+        )
+
+    def test_duplicate_cross_course_checks_view_on_source_and_edit_on_destination(
+        self, _mock_flag, mock_is_allowed  # noqa: PT019
+    ):
+        """Cross-course duplicate checks courses.view_course on the source and edit_course_content on the target."""
+        other_course, other_vertical = _create_course_with_vertical("OC4")
+
+        resp = self._duplicate_cross_course(other_vertical)
+
+        assert resp.status_code == 200
+        mock_is_allowed.assert_any_call(self.user.username, "courses.edit_course_content", str(other_course.id))
+        mock_is_allowed.assert_any_call(self.user.username, "courses.view_course", str(self.course.id))
+        new_key = UsageKey.from_string(json.loads(resp.content)["locator"])
+        assert new_key.course_key == other_course.id
+
+    def test_duplicate_cross_course_denied_without_source_view(self, _mock_flag, mock_is_allowed):  # noqa: PT019
+        """No courses.view_course on the source course: forbidden, and nothing is written anywhere."""
+        other_course, other_vertical = _create_course_with_vertical("OC4")
+        mock_is_allowed.side_effect = lambda _user, permission, scope: not (
+            permission == "courses.view_course" and scope == str(self.course.id)
+        )
+        source_items = len(self.store.get_items(self.course.id))
+        dest_items = len(self.store.get_items(other_course.id))
+        children_before = list(self.store.get_item(other_vertical.location).children)
+
+        resp = self._duplicate_cross_course(other_vertical)
+
+        assert resp.status_code == 403
+        assert len(self.store.get_items(self.course.id)) == source_items
+        assert len(self.store.get_items(other_course.id)) == dest_items
+        assert self.store.get_item(other_vertical.location).children == children_before
+
+    def test_duplicate_cross_course_denied_without_destination_edit(self, _mock_flag, mock_is_allowed):  # noqa: PT019
+        """No courses.edit_course_content on the destination course: forbidden."""
+        other_course, other_vertical = _create_course_with_vertical("OC4")
+        mock_is_allowed.side_effect = lambda _user, permission, scope: not (
+            permission == "courses.edit_course_content" and scope == str(other_course.id)
+        )
+        source_items = len(self.store.get_items(self.course.id))
+
+        resp = self._duplicate_cross_course(other_vertical)
+
+        assert resp.status_code == 403
+        assert len(self.store.get_items(self.course.id)) == source_items
+
+    @ddt.data(
+        (False, 403),
+        (True, 200),
+    )
+    @ddt.unpack
+    def test_duplicate_cross_course_with_authz_only_on_destination(
+        self, has_legacy_source_role, expected_status, mock_flag, mock_is_allowed
+    ):
+        """
+        When only the destination has authz enabled, the source is checked with legacy Studio read access.
+
+        Args:
+            has_legacy_source_role (bool): Whether the user has a legacy staff role on the source course.
+            expected_status (int): Expected HTTP status code of the duplicate request.
+            mock_flag (MagicMock): Mock of the authz course authoring flag check.
+            mock_is_allowed (MagicMock): Mock of the authz permission check.
+        """
+        other_course, other_vertical = _create_course_with_vertical("OC6")
+        mock_flag.side_effect = lambda course_key=None: course_key == other_course.id
+        client, user = self.create_non_staff_authed_user_client()
+        if has_legacy_source_role:
+            CourseStaffRole(self.course.id).add_users(user)
+
+        resp = client.ajax_post("/xblock/", data={
+            "duplicate_source_locator": str(self.html_block.location),
+            "parent_locator": str(other_vertical.location),
+        })
+
+        assert resp.status_code == expected_status
+        mock_is_allowed.assert_any_call(user.username, "courses.edit_course_content", str(other_course.id))
+        checked_scopes = {call.args[2] for call in mock_is_allowed.call_args_list}
+        assert str(self.course.id) not in checked_scopes
 
     # --- PUT /xblock/{blockId} (reorder) ---
 

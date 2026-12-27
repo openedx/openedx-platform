@@ -11,7 +11,8 @@ from django.urls import reverse
 from freezegun import freeze_time
 from opaque_keys.edx.keys import ContainerKey, UsageKey
 from opaque_keys.edx.locator import LibraryLocatorV2, LibraryUsageLocatorV2
-from openedx_authz.authz import COURSE_AUDITOR, COURSE_EDITOR
+from openedx_authz.api.users import assign_role_to_user_in_scope
+from openedx_authz.authz import COURSE_AUDITOR, COURSE_EDITOR, LIBRARY_USER
 from openedx_content import models_api as content_models
 from organizations.models import Organization
 from rest_framework import status
@@ -20,6 +21,7 @@ from cms.djangoapps.contentstore.helpers import StaticFileNotices
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from cms.djangoapps.contentstore.xblock_storage_handlers import view_handlers as xblock_view_handlers
 from cms.djangoapps.contentstore.xblock_storage_handlers.xblock_helpers import get_block_key_string
+from cms.djangoapps.course_creators.models import CourseCreator
 from cms.lib.xblock.upstream_sync import BadUpstream, UpstreamLink
 from common.djangoapps.student.auth import add_users
 from common.djangoapps.student.roles import CourseStaffRole
@@ -1461,6 +1463,7 @@ class GetDownstreamSummaryViewTest(
         expected = [{
             'upstream_context_title': 'Test Library 1',
             'upstream_context_key': self.library_id,
+            'can_view_upstream_library': True,
             'ready_to_sync_count': 0,
             'total_count': 3,
             'last_published_at': self.now.strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
@@ -1481,6 +1484,7 @@ class GetDownstreamSummaryViewTest(
         expected = [{
             'upstream_context_title': 'Test Library 1',
             'upstream_context_key': self.library_id,
+            'can_view_upstream_library': True,
             'ready_to_sync_count': 2,
             'total_count': 7,
             'last_published_at': self.now.strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
@@ -1497,6 +1501,7 @@ class GetDownstreamSummaryViewTest(
         expected = [{
             'upstream_context_title': 'Test Library 1',
             'upstream_context_key': self.library_id,
+            'can_view_upstream_library': True,
             'ready_to_sync_count': 3,  # <-- + the section (top-level parent of subsection)
             'total_count': 7,
             'last_published_at': self.now.strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
@@ -1513,6 +1518,7 @@ class GetDownstreamSummaryViewTest(
         expected = [{
             'upstream_context_title': 'Test Library 1',
             'upstream_context_key': self.library_id,
+            'can_view_upstream_library': True,
             'ready_to_sync_count': 3,  # <-- is the same value because the section is the top-level parent
             'total_count': 7,
             'last_published_at': self.now.strftime('%Y-%m-%dT%H:%M:%S.%fZ'),
@@ -1580,6 +1586,120 @@ class GetDownstreamSummaryAuthzViewTest(
 
         assert response.status_code == status.HTTP_200_OK
         assert isinstance(response.json(), list)
+
+
+@ddt.ddt
+class GetDownstreamSummaryLibraryAccessViewTest(
+    CourseAuthoringAuthzTestMixin,
+    _BaseDownstreamViewTestMixin,
+    ImmediateOnCommitMixin,
+    SharedModuleStoreTestCase,
+):
+    """
+    The downstreams summary reports whether the user can view each source library.
+    """
+
+    password: str  # Set by CourseAuthoringAuthzTestMixin.
+
+    def test_updates_are_reported_without_library_access(self):
+        """
+        A user without library access still sees the pending updates in the summary and in the list.
+        """
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, self.course.id)
+        self.client.login(username=self.authorized_user.username, password=self.password)
+
+        summary = self.client.get(f"/api/contentstore/v2/downstreams/{self.course.id}/summary")
+        links = self.client.get(
+            "/api/contentstore/v2/downstreams/", {"course_id": str(self.course.id), "ready_to_sync": True},
+        )
+
+        assert summary.json()[0]["ready_to_sync_count"] > 0
+        assert links.status_code == status.HTTP_200_OK
+        assert links.json()["count"] > 0
+
+    def _get_library_access(self, authz_enabled: bool = True):
+        """
+        Get the summary as a user who can view library updates in the course.
+
+        Args:
+            authz_enabled (bool): Whether the permission comes from an AuthZ role or a legacy course role.
+
+        Returns:
+            dict: The value of ``can_view_upstream_library`` by library key.
+        """
+        self.set_authz_enabled(authz_enabled)
+        if authz_enabled:
+            self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, self.course.id)
+        else:
+            CourseStaffRole(self.course.id).add_users(self.authorized_user)
+        self.client.login(username=self.authorized_user.username, password=self.password)
+
+        response = self.client.get(f"/api/contentstore/v2/downstreams/{self.course.id}/summary")
+
+        assert response.status_code == status.HTTP_200_OK
+        return {item["upstream_context_key"]: item["can_view_upstream_library"] for item in response.json()}
+
+    @ddt.data(True, False)
+    def test_without_library_access(self, authz_enabled):
+        """
+        The library is still listed, and reported as not viewable.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        assert self._get_library_access(authz_enabled) == {self.library_id: False}
+
+    @ddt.data(True, False)
+    def test_with_legacy_library_permission(self, authz_enabled):
+        """
+        Access granted by the legacy library team permissions is reported.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        lib_api.set_library_user_permissions(self.library_key, self.authorized_user, access_level="read")
+
+        assert self._get_library_access(authz_enabled) == {self.library_id: True}
+
+    def test_with_authz_library_role(self):
+        """
+        Access granted by an AuthZ library role is reported.
+        """
+        assign_role_to_user_in_scope(self.authorized_user.username, LIBRARY_USER.external_key, self.library_id)
+
+        assert self._get_library_access() == {self.library_id: True}
+
+    def test_with_public_read(self):
+        """
+        Access granted to course creators by a public read library is reported.
+        """
+        lib_api.update_library(self.library_key, allow_public_read=True)
+        CourseCreator.objects.create(user=self.authorized_user, state=CourseCreator.GRANTED)
+
+        assert self._get_library_access() == {self.library_id: True}
+
+    def test_accessible_and_restricted_libraries(self):
+        """
+        Each library used by the course gets its own value.
+        """
+        other_library_id = self._create_library(slug="other_lib", title="Other Library")["id"]
+        other_block_id = self._add_block_to_library(other_library_id, "html", "other-html")["id"]
+        self._publish_library_block(other_block_id)
+        BlockFactory.create(category="html", parent=self.course, upstream=other_block_id, upstream_version=1)
+        lib_api.set_library_user_permissions(
+            LibraryLocatorV2.from_string(other_library_id), self.authorized_user, access_level="read",
+        )
+
+        assert self._get_library_access() == {self.library_id: False, other_library_id: True}
+
+    def test_deleted_library(self):
+        """
+        A library that no longer exists is reported as not viewable, without failing the request.
+        """
+        lib_api.set_library_user_permissions(self.library_key, self.authorized_user, access_level="read")
+        lib_api.delete_library(self.library_key)
+
+        assert self._get_library_access() == {self.library_id: False}
 
 
 class GetDownstreamDeletedUpstream(
@@ -1760,3 +1880,206 @@ class GetDownstreamListAuthzViewTest(
         # _load_accessible_block permission denial (which returns 404, not 403, to avoid
         # leaking block existence).
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+@ddt.ddt
+class DownstreamSyncLibraryAccessViewTest(
+    CourseAuthoringAuthzTestMixin,
+    _BaseDownstreamViewTestMixin,
+    ImmediateOnCommitMixin,
+    SharedModuleStoreTestCase,
+):
+    """
+    Accepting or ignoring a library update requires both permission to manage library
+    updates in the course and permission to view the source library.
+    """
+
+    password: str  # Set by CourseAuthoringAuthzTestMixin.
+
+    def _login_course_manager(self, authz_enabled: bool):
+        """
+        Log in a user who can manage library updates in the course and has no library access.
+
+        Args:
+            authz_enabled (bool): Whether the permission comes from an AuthZ role or a legacy course role.
+        """
+        self.set_authz_enabled(authz_enabled)
+        if authz_enabled:
+            self.add_user_to_role_in_course(self.authorized_user, COURSE_EDITOR.external_key, self.course.id)
+        else:
+            CourseStaffRole(self.course.id).add_users(self.authorized_user)
+        self.client.login(username=self.authorized_user.username, password=self.password)
+
+    def _sync_state(self, usage_key):
+        """
+        Get the fields of a course block that accepting or ignoring an update changes.
+
+        Args:
+            usage_key (UsageKey): The course block.
+
+        Returns:
+            tuple: Synced version, declined version, display name and children.
+        """
+        block = modulestore().get_item(usage_key)
+        children = list(block.children) if block.has_children else []
+        return block.upstream_version, block.upstream_version_declined, block.display_name, children
+
+    def _assert_rejected_without_changes(self, method: str, usage_key):
+        """
+        Assert that a sync request gets a 403 and leaves the course block as it was.
+
+        Args:
+            method (str): The test client method, "post" or "delete".
+            usage_key (UsageKey): The course block.
+        """
+        state_before = self._sync_state(usage_key)
+
+        with patch.object(downstreams_views, "clear_transcripts") as mock_clear_transcripts:
+            response = getattr(self.client, method)(f"/api/contentstore/v2/downstreams/{usage_key}/sync")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert self._sync_state(usage_key) == state_before
+        mock_clear_transcripts.assert_not_called()
+
+    @ddt.data(
+        *[
+            (method, downstream, authz_enabled)
+            for method in ("post", "delete")
+            for downstream in ("downstream_html_key", "downstream_video_key", "downstream_unit_key")
+            for authz_enabled in (True, False)
+        ]
+    )
+    @ddt.unpack
+    def test_403_without_library_access(self, method, downstream, authz_enabled):
+        """
+        Managing library updates in the course is not enough to accept or ignore an update.
+
+        Args:
+            method (str): The test client method, "post" to accept or "delete" to ignore.
+            downstream (str): Name of the attribute holding the course block key.
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self._login_course_manager(authz_enabled)
+
+        self._assert_rejected_without_changes(method, getattr(self, downstream))
+
+    @ddt.data(
+        *[
+            (downstream, authz_enabled)
+            for downstream in ("downstream_html_key", "downstream_unit_key")
+            for authz_enabled in (True, False)
+        ]
+    )
+    @ddt.unpack
+    def test_accept_with_library_access(self, downstream, authz_enabled):
+        """
+        A user with both permissions can accept an update.
+
+        Args:
+            downstream (str): Name of the attribute holding the course block key.
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        usage_key = getattr(self, downstream)
+        lib_api.set_library_user_permissions(self.library_key, self.authorized_user, access_level="read")
+        self._login_course_manager(authz_enabled)
+
+        response = self.client.post(f"/api/contentstore/v2/downstreams/{usage_key}/sync")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert modulestore().get_item(usage_key).upstream_version > 1
+
+    @ddt.data(
+        *[
+            (downstream, authz_enabled)
+            for downstream in ("downstream_html_key", "downstream_unit_key")
+            for authz_enabled in (True, False)
+        ]
+    )
+    @ddt.unpack
+    def test_ignore_with_library_access(self, downstream, authz_enabled):
+        """
+        A user with both permissions can ignore an update.
+
+        Args:
+            downstream (str): Name of the attribute holding the course block key.
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        usage_key = getattr(self, downstream)
+        lib_api.set_library_user_permissions(self.library_key, self.authorized_user, access_level="read")
+        self._login_course_manager(authz_enabled)
+
+        response = self.client.delete(f"/api/contentstore/v2/downstreams/{usage_key}/sync")
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert modulestore().get_item(usage_key).upstream_version_declined > 1
+
+    @ddt.data("post", "delete")
+    def test_404_with_library_access_but_without_course_permission(self, method):
+        """
+        Library access alone does not allow accepting or ignoring an update.
+
+        Args:
+            method (str): The test client method, "post" to accept or "delete" to ignore.
+        """
+        lib_api.set_library_user_permissions(self.library_key, self.authorized_user, access_level="read")
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, self.course.id)
+        self.client.login(username=self.authorized_user.username, password=self.password)
+
+        response = getattr(self.client, method)(f"/api/contentstore/v2/downstreams/{self.downstream_html_key}/sync")
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def _put_container_link(self, sync: str):
+        """
+        Link the downstream unit to a library unit through the PUT endpoint.
+
+        Args:
+            sync (str): The `sync` parameter, "true" or "false".
+
+        Returns:
+            Response: The API response.
+        """
+        return self.client.put(
+            f"/api/contentstore/v2/downstreams/{self.downstream_unit_key}",
+            data=json.dumps({"upstream_ref": str(self.top_level_unit_id), "sync": sync}),
+            content_type="application/json",
+        )
+
+    @ddt.data(
+        *[(sync, authz_enabled) for sync in ("true", "false") for authz_enabled in (True, False)]
+    )
+    @ddt.unpack
+    def test_put_container_403_without_library_access(self, sync, authz_enabled):
+        """
+        Linking a course unit to a library container requires access to the library.
+
+        Args:
+            sync (str): The `sync` parameter, "true" or "false".
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self._login_course_manager(authz_enabled)
+        state_before = self._sync_state(self.downstream_unit_key)
+        upstream_before = modulestore().get_item(self.downstream_unit_key).upstream
+
+        response = self._put_container_link(sync)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert "upstream_name" not in response.content.decode()
+        assert self._sync_state(self.downstream_unit_key) == state_before
+        assert modulestore().get_item(self.downstream_unit_key).upstream == upstream_before
+
+    @ddt.data(True, False)
+    def test_put_container_200_with_library_access(self, authz_enabled):
+        """
+        A user with library access can link a course unit to a library container without syncing.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        lib_api.set_library_user_permissions(self.library_key, self.authorized_user, access_level="read")
+        self._login_course_manager(authz_enabled)
+
+        response = self._put_container_link("false")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert modulestore().get_item(self.downstream_unit_key).upstream == str(self.top_level_unit_id)

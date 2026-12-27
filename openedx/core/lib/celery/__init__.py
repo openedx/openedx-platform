@@ -18,6 +18,9 @@ over older code, and there is probably a better mechanism to be had.)
 """
 
 from celery import Celery
+from celery.signals import celeryd_after_setup
+
+from openedx.core.lib.celery.worker_warmup import warm_up_worker_and_freeze_gc
 
 # WARNING: Do not refer to this unless you are cms.celery or
 # lms.celery. See module docstring!
@@ -27,3 +30,7 @@ APP = Celery('proj')
 # pickle the object when using Windows.
 APP.config_from_object('django.conf:settings')
 APP.autodiscover_tasks()
+
+# When a worker has loaded the application, and before it starts its pool, warm up its main
+# process and freeze the startup heap. See worker_warmup.py.
+celeryd_after_setup.connect(warm_up_worker_and_freeze_gc)

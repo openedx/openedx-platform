@@ -39,7 +39,6 @@ var options = {
         {pattern: 'edx-ui-toolkit/js/utils/string-utils.js', included: true},
         {pattern: 'edx-ui-toolkit/js/utils/html-utils.js', included: true},
 
-        {pattern: 'js/vendor/jasmine-imagediff.js', included: true},
         {pattern: 'common/js/spec_helpers/jasmine-extensions.js', included: true},
         {pattern: 'common/js/spec_helpers/jasmine-waituntil.js', included: true},
         {pattern: 'common/js/spec_helpers/discussion_spec_helper.js', included: true},

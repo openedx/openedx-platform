@@ -15,9 +15,9 @@ from .utils import send_email_with_attachment
 @receiver(post_save, sender=UserCalendarSyncConfig)
 def handle_calendar_sync_email(sender, instance, created, **kwargs):  # pylint: disable=missing-function-docstring, unused-argument
     if (
+        created and
         CALENDAR_SYNC_FLAG.is_enabled(instance.course_key) and
-        RELATIVE_DATES_FLAG.is_enabled(instance.course_key) and
-        created
+        RELATIVE_DATES_FLAG.is_enabled(instance.course_key)
     ):
         user = instance.user
         email = user.email
@@ -29,7 +29,5 @@ def handle_calendar_sync_email(sender, instance, created, **kwargs):  # pylint: 
             course_overview.display_name,
             created
         )
-        post_save.disconnect(handle_calendar_sync_email, sender=UserCalendarSyncConfig)
         instance.ics_sequence = instance.ics_sequence + 1
         instance.save()
-        post_save.connect(handle_calendar_sync_email, sender=UserCalendarSyncConfig)

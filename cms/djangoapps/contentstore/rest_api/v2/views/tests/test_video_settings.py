@@ -28,7 +28,7 @@ from openedx_authz.authz import COURSE_AUDITOR, COURSE_STAFF
 from openedx_authz.models.engine import PolicyCacheControl
 from rest_framework.test import APIClient
 
-from cms.djangoapps.contentstore.rest_api.v1.views.videos import CourseVideosView, VideoDownloadView, VideoUsageView
+from cms.djangoapps.contentstore.rest_api.v1.views.videos import CourseVideosView
 from cms.djangoapps.contentstore.rest_api.v2.views.tests.helpers import (
     PASSWORD,
     SignalRecorder,
@@ -185,6 +185,13 @@ class CourseVideoSettingsAccessTest(VideoSettingsTestBase):
         assert_error_envelope(response, expected_status=404, expected_type_slug="not-found")
         assert response.data["detail"] == "The requested course does not exist."
 
+    # A key naming only a version has no course run behind it; the role check
+    # cannot evaluate one, so it is answered as a missing course.
+    def test_a_key_naming_only_a_version_is_not_found(self):
+        response = self.get(self.global_staff, course_key="course-v1:version@" + "a" * 24)
+        assert_error_envelope(response, expected_status=404, expected_type_slug="not-found")
+        assert response.data["detail"] == "The requested course does not exist."
+
     def test_a_missing_course_is_refused_not_revealed_to_a_caller_without_access(self):
         response = self.get(self.no_role_user, course_key=MISSING_COURSE_KEY)
         assert_error_envelope(response, expected_status=403, expected_type_slug="authz")
@@ -232,11 +239,12 @@ class CourseVideoSettingsAccessTest(VideoSettingsTestBase):
 class CourseVideoSettingsAuthzEnabledTest(CourseAuthoringAuthzTestMixin, VideoSettingsTestBase):
     """Access when course-authoring policy is enabled: the same callers as legacy, and no others."""
 
-    def test_a_policy_auditor_is_refused_as_on_legacy(self):
+    def test_a_policy_auditor_is_served_as_on_legacy(self):
+        """The auditor role holds the view-files permission, which both endpoints check."""
         user = UserFactory(password=PASSWORD)
         self.add_user_to_role_in_course(user, COURSE_AUDITOR.external_key, self.course.id)
-        assert_error_envelope(self.get(user), expected_status=403, expected_type_slug="authz")
-        assert self.get_legacy(user).status_code == 403
+        assert self.get(user).status_code == 200
+        assert self.get_legacy(user).status_code == 200
 
     def test_a_policy_staff_role_is_served_as_on_legacy(self):
         """Studio read access resolves the course staff role through its policy assignment."""
@@ -358,17 +366,22 @@ class CourseVideoSettingsReadOnlyTest(VideoSettingsTestBase):
 
 
 class CourseVideoSettingsQueryCountTest(VideoSettingsTestBase):
-    """The settings cost a fixed number of queries, however many videos the course has."""
+    """
+    The settings cost a fixed number of queries, however many videos the course has.
+
+    The count includes the two waffle lookups (course and organization override) of
+    the ``authz.enable_course_authoring`` flag that the view-files permission reads.
+    """
 
     @override_settings(ENABLE_VIDEO_UPLOAD_PIPELINE=True)
     def test_the_query_count_does_not_grow_with_uploads(self):
         client = logged_in_client(self.course_staff)
         client.get(self.url())
-        with self.assertNumQueries(13, using="default"):
+        with self.assertNumQueries(15, using="default"):
             assert client.get(self.url()).status_code == 200
         for index in range(3):
             self.add_video(f"video-{index}", "file_complete", hours_old=index + 1)
-        with self.assertNumQueries(13, using="default"):
+        with self.assertNumQueries(15, using="default"):
             assert client.get(self.url()).status_code == 200
 
 
@@ -458,18 +471,7 @@ class CourseVideoSettingsSchemaTest(CourseTestCase):
                 "$ref": "#/components/schemas/ErrorResponse"
             }, code
 
-    def test_the_legacy_video_operations_are_unchanged(self):
+    def test_the_legacy_videos_operation_is_marked_deprecated(self):
         operation = self.schema["paths"][LEGACY_VIDEOS_PATH]["get"]
         assert operation["operationId"] == "v1_videos_retrieve"
-        assert "deprecated" not in operation
-        for path, view in self._legacy_sibling_paths():
-            for operation in self.schema["paths"][path].values():
-                assert "deprecated" not in operation, (path, view)
-
-    def _legacy_sibling_paths(self):
-        """Return the legacy usage and download paths published beside the legacy videos path."""
-        paths = [(p, v) for p in self.schema["paths"] for v in (VideoUsageView, VideoDownloadView)
-                 if p.startswith("/api/contentstore/v1/videos/{course_id}/") and
-                 p.endswith("/usage" if v is VideoUsageView else "/download")]
-        assert len(paths) == 2
-        return paths
+        assert operation["deprecated"] is True

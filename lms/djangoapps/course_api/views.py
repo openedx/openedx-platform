@@ -59,6 +59,8 @@ class CourseDetailView(DeveloperErrorViewMixin, RetrieveAPIView):
             * `"timestamp"`: generated from the `start` timestamp
             * `"empty"`: no start date is specified
         * pacing: Course pacing. Possible values: instructor, self
+        * lowest_passing_grade: percent grade formatted as a decimal from 0.0 to 1.0, as a string (eg. "0.50").
+            May be null for courses with no grade cutoffs.
         * certificate_available_date (optional): Date the certificate will be available,
             in ISO 8601 notation if the `certificates.auto_certificate_generation`
             waffle switch is enabled
@@ -335,7 +337,8 @@ class CourseListView(DeveloperErrorViewMixin, ListAPIView):
                 "org": "edX",
                 "start": "2015-07-17T12:00:00Z",
                 "start_display": "July 17, 2015",
-                "start_type": "timestamp"
+                "start_type": "timestamp",
+                "lowest_passing_grade": "0.50"
               }
             ]
     **Note**

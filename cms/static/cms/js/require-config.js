@@ -146,21 +146,11 @@
             'ieshim': 'js/src/ie_shim',
             'tooltip_manager': 'js/src/tooltip_manager',
             'draggabilly': 'js/vendor/draggabilly',
-            'hls': 'common/js/vendor/hls',
             'lang_edx': 'js/src/lang_edx',
             'jquery_extend_patch': 'js/src/jquery_extend_patch',
 
             // externally hosted files
-            mathjax: 'https://cdn.jsdelivr.net/npm/mathjax@4.1.2/tex-mml-chtml.js?noext',
-            'youtube': [
-                // youtube URL does not end in '.js'. We add '?noext' to the path so
-                // that require.js adds the '.js' to the query component of the URL,
-                // and leaves the path component intact.
-                '//www.youtube.com/player_api?noext',
-                // if youtube fails to load, fallback on a local file
-                // so that require doesn't fall over
-                'js/src/youtube_fallback'
-            ]
+            mathjax: 'https://cdn.jsdelivr.net/npm/mathjax@4.1.2/tex-mml-chtml.js?noext'
         },
         shim: {
             'gettext': {
@@ -245,9 +235,6 @@
             'backbone.paginator': {
                 deps: ['backbone'],
                 exports: 'Backbone.PageableCollection'
-            },
-            'youtube': {
-                exports: 'YT'
             },
             'codemirror': {
                 exports: 'CodeMirror'
