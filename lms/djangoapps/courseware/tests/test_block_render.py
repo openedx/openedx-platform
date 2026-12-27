@@ -21,6 +21,7 @@ from django.middleware.csrf import get_token  # pylint: disable=wrong-import-ord
 from django.test.client import RequestFactory  # pylint: disable=wrong-import-order
 from django.test.utils import override_settings  # pylint: disable=wrong-import-order
 from django.urls import reverse  # pylint: disable=wrong-import-order
+from edx_django_utils.cache import RequestCache  # pylint: disable=wrong-import-order
 from edx_proctoring.api import (  # pylint: disable=wrong-import-order
     create_exam,
     create_exam_attempt,
@@ -97,6 +98,7 @@ from openedx.core.djangoapps.credit.api import set_credit_requirement_status, se
 from openedx.core.djangoapps.credit.models import CreditCourse
 from openedx.core.djangoapps.oauth_dispatch.jwt import _create_jwt, create_jwt_for_user
 from openedx.core.djangoapps.oauth_dispatch.tests.factories import AccessTokenFactory, ApplicationFactory
+from openedx.core.djangoapps.site_configuration.tests.factories import SiteConfigurationFactory
 from openedx.core.lib.courses import course_image_url
 from openedx.core.lib.gating import api as gating_api
 from openedx.core.lib.url_utils import quote_slashes
@@ -634,6 +636,48 @@ class TestHandleXBlockCallback(SharedModuleStoreTestCase, LoginEnrollmentTestCas
         )
         request.user = self.mock_user
         assert render.handle_xblock_callback(request, str(self.course_key), quote_slashes(str(self.location)), 'dummy_handler').content.decode('utf-8') == json.dumps({'success': ('Submission aborted! Your file "%s" is too large (max size: %d MB)' % (inputfile.name, (settings.STUDENT_FILEUPLOAD_MAX_SIZE / (1000 ** 2))))}, indent=2)  # pylint: disable=line-too-long  # noqa: UP031
+
+    @ddt.data(
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': 1_000_000}, 1_000_000, '1'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': 3_000_000}, 3_000_000, '3'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': 0}, 0, '0'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': 1_500_000}, 1_500_000, '1.5'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': 1}, 1, '0.000001'),
+        ({}, 2_000_000, '2'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': None}, 2_000_000, '2'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': '100'}, 2_000_000, '2'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': -1}, 2_000_000, '2'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': True}, 2_000_000, '2'),
+        ({'STUDENT_FILEUPLOAD_MAX_SIZE': 1.5}, 2_000_000, '2'),
+    )
+    @ddt.unpack
+    @override_settings(STUDENT_FILEUPLOAD_MAX_SIZE=2_000_000)
+    def test_site_upload_limit(self, site_values, limit, limit_mb):
+        """Accept files at the site's byte limit and report that limit for larger files."""
+        site = SiteConfigurationFactory(site_values=site_values).site
+        for size, status in ((limit, 200), (limit + 1, 413)):
+            request = self.request_factory.post(
+                'dummy_url', data={'position': 1, 'file_id': self._mock_file(size=size)}
+            )
+            request.user = self.mock_user
+            request.site = site
+            self.addCleanup(request.close)
+            RequestCache('site_config').clear()
+            with patch('openedx.core.djangoapps.theming.helpers.get_current_request', return_value=request):
+                response = render.handle_xblock_callback(
+                    request, str(self.course_key), quote_slashes(str(self.location)), 'xmodule_handler', 'goto_position'
+                )
+            assert response.status_code == status
+            if status == 413:
+                assert json.loads(response.content) == {
+                    'success': f'Submission aborted! Your file "file" is too large (max size: {limit_mb} MB)'
+                }
+
+    def test_no_upload_skips_site_lookup(self):
+        """Requests without files do not need to resolve an upload limit."""
+        with patch('openedx.core.djangoapps.site_configuration.helpers.get_value') as get_value:
+            assert render._check_files_limits({}) is None  # pylint: disable=protected-access
+            get_value.assert_not_called()
 
     def test_xblock_dispatch(self):
         request = self.request_factory.post('dummy_url', data={'position': 1})

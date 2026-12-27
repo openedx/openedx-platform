@@ -73,6 +73,7 @@ from openedx.core.djangoapps.crawlers.models import CrawlersConfig
 from openedx.core.djangoapps.credit.services import CreditService
 from openedx.core.djangoapps.discussions.services import DiscussionConfigService
 from openedx.core.djangoapps.enrollments.services import EnrollmentsService
+from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.util.user_utils import SystemUser
 from openedx.core.djangoapps.video_config.services import VideoConfigService
 from openedx.core.djangolib.markup import HTML
@@ -1046,12 +1047,19 @@ def xblock_view(request, course_id, usage_id, view_name):
 
 def _check_files_limits(files):
     """
-    Check if the files in a request are under the limits defined by
-    `settings.MAX_FILEUPLOADS_PER_INPUT` and
-    `settings.STUDENT_FILEUPLOAD_MAX_SIZE`.
+    Check the file count per input and the current site's size limit per file.
 
-    Returns None if files are correct or an error messages otherwise.
+    Return an error message if either limit is exceeded, otherwise None.
     """
+    if not files:
+        return None
+
+    max_file_size = configuration_helpers.get_value(
+        'STUDENT_FILEUPLOAD_MAX_SIZE', settings.STUDENT_FILEUPLOAD_MAX_SIZE
+    )
+    if not isinstance(max_file_size, int) or isinstance(max_file_size, bool) or max_file_size < 0:
+        max_file_size = settings.STUDENT_FILEUPLOAD_MAX_SIZE
+
     for fileinput_id in files.keys():
         inputfiles = files.getlist(fileinput_id)
 
@@ -1063,10 +1071,9 @@ def _check_files_limits(files):
 
         # Check file sizes
         for inputfile in inputfiles:
-            if inputfile.size > settings.STUDENT_FILEUPLOAD_MAX_SIZE:  # Bytes
-                msg = 'Submission aborted! Your file "%s" is too large (max size: %d MB)' % \
-                      (inputfile.name, settings.STUDENT_FILEUPLOAD_MAX_SIZE / (1000 ** 2))  # noqa: UP031
-                return msg
+            if inputfile.size > max_file_size:  # Bytes
+                limit_mb = f'{max_file_size / 1_000_000:.6f}'.rstrip('0').rstrip('.')
+                return f'Submission aborted! Your file "{inputfile.name}" is too large (max size: {limit_mb} MB)'
 
     return None
 
