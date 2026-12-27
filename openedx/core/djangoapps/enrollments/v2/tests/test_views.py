@@ -13,7 +13,8 @@ Covers:
 from unittest.mock import patch
 
 from django.test import override_settings
-from django.urls import resolve, reverse
+from django.urls import get_resolver, resolve, reverse
+from drf_spectacular.generators import SchemaGenerator
 from opaque_keys.edx.keys import CourseKey
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -302,6 +303,20 @@ class TestEnrollmentUrlStructure(APITestCase):
 
     USERNAME = "someone"
     COURSE_ID = "course-v1:org+course+run"
+
+    def test_retrieve_schema_matches_each_url(self):
+        """Only the named-user routes should require a username path parameter."""
+        patterns = [url for url in get_resolver().url_patterns if str(url.pattern) == "api/enrollment/v2/"]
+        schema = SchemaGenerator(patterns=patterns).get_schema(public=True)
+        for route, expected in (
+            ("enrollment/{course_id}", {"course_id"}),
+            ("enrollment/{username},{course_id}", {"username", "course_id"}),
+            ("enrollments/{username},{course_id}/", {"username", "course_id"}),
+        ):
+            operation = schema["paths"][f"/api/enrollment/v2/{route}"]["get"]
+            params = [param for param in operation["parameters"] if param["in"] == "path"]
+            assert {param["name"] for param in params} == expected, route
+            assert all(param["required"] for param in params), route
 
     def test_conforming_urls_reverse_to_expected_paths(self):
         assert reverse("v2:enrollment_admin_list") == "/api/enrollment/v2/enrollments/"
