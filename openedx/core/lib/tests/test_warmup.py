@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.test import SimpleTestCase
-from django.urls import get_resolver
+from django.test.utils import override_settings
+from django.urls import URLResolver, clear_url_caches, get_resolver, reverse
 from organizations.models import Organization
 from xblock.core import XBlock, XBlockAside
 from xblock.runtime import _CLASS_CACHE, Mixologist
@@ -16,7 +17,7 @@ from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content_libraries import api as library_api
 from openedx.core.djangoapps.xblock import api as xblock_api
 from openedx.core.djangoapps.xblock.api import OpenedXContentRuntime
-from openedx.core.lib.warmup import import_stores, load_urls, mix_xblock_classes
+from openedx.core.lib.warmup import import_stores, load_admin_urls, load_urls, mix_xblock_classes
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
@@ -40,6 +41,24 @@ class TestWarmUpSteps(SimpleTestCase):
 
         assert settings.ROOT_URLCONF in sys.modules
         assert get_resolver().reverse("heartbeat") == "heartbeat"
+
+    def test_load_admin_urls(self):
+        """
+        After the step, reversing an admin URL doesn't build any more URL tables.
+        """
+        clear_url_caches()  # so the step has to build the tables even if an earlier test already did
+
+        load_admin_urls()
+
+        with patch.object(URLResolver, "_populate", autospec=True) as mock_populate:
+            assert reverse("admin:index") == "/admin/"
+        mock_populate.assert_not_called()
+
+    @override_settings(ROOT_URLCONF="openedx.core.djangoapps.heartbeat.urls")
+    def test_load_admin_urls_without_the_admin(self):
+        assert "admin" not in get_resolver().namespace_dict
+
+        load_admin_urls()  # doesn't raise NoReverseMatch
 
     def test_import_stores(self):
         modulestore_settings = settings.MODULESTORE["default"]
