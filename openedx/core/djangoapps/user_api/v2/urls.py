@@ -4,13 +4,20 @@ from django.conf import settings
 from django.urls import path, re_path
 from rest_framework.routers import SimpleRouter
 
-from .views import AccountDeactivationView, AccountViewSet, CountryTimeZoneListView, EmailSearchViewSet
+from .views import (
+    AccountDeactivationView,
+    AccountViewSet,
+    CountryTimeZoneListView,
+    EmailSearchViewSet,
+    NameChangeViewSet,
+)
 
 app_name = "user_v2"
 
 router = SimpleRouter()
 router.register("accounts", AccountViewSet, basename="account")
 router.register("email_searches", EmailSearchViewSet, basename="email-search")
+router.register("name_changes", NameChangeViewSet, basename="name-change")
 
 urlpatterns = [
     path("time_zones/", CountryTimeZoneListView.as_view(), name="time_zone_list"),

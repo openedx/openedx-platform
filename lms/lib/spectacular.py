@@ -45,6 +45,8 @@ SUPERSEDED_USER_PATHS = (
     "/api/user/v1/accounts/{username}",      # → /api/user/v2/accounts/{username}/
     "/api/user/v1/accounts/search_emails",   # → /api/user/v2/email_searches/
     "/api/user/v1/accounts/{username}/deactivate/",  # → /api/user/v2/accounts/{username}/deactivation/
+    "/api/user/v1/accounts/name_change/",     # → /api/user/v2/name_changes/
+    "/api/user/v1/accounts/name_change/{username}/confirm/",  # → /api/user/v2/name_changes/{username}/confirmations/
     # The user directory and stored preferences, retired without replacement:
     # they were built for the forum digest notifier, archived in 2020. Each is
     # served at /api/user/v1/ and at its legacy /user_api/v1/ mount.
