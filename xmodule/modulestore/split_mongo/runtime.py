@@ -42,7 +42,7 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         modulestore: the module store that can be used to retrieve additional blocks
 
         course_entry: the originally fetched enveloped course_structure w/ branch and course id info.
-        Callers to _load_item provide an override but that function ignores the provided structure and
+        Callers to load_item provide an override but that function ignores the provided structure and
         only looks at the branch and course id
 
         module_data: a dict mapping Location -> json that was cached from the
@@ -61,7 +61,7 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         kwargs.setdefault('id_generator', id_manager)
 
         super().__init__(
-            load_item=self._load_item,
+            load_item=None,  # defined as a method below
             resources_fs=OSFS(root),
             **kwargs
         )
@@ -90,7 +90,7 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
                 parent_map[child] = block_key
         return parent_map
 
-    def _load_item(self, usage_key, course_entry_override=None, **kwargs):
+    def load_item(self, usage_key, course_entry_override=None, **kwargs):  # pylint: disable=method-hidden
         """
         Instantiate the xblock fetching it either from the cache or from the structure
 

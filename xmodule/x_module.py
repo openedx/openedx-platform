@@ -1389,7 +1389,10 @@ class ModuleStoreRuntime(_MetricsMixin, _ConfigurableFragmentWrapper, _ModuleSys
         **kwargs,
     ):
         """
-        load_item: Takes a Location and returns an XModuleDescriptor
+        load_item: Takes a Location and returns an XModuleDescriptor. Subclasses
+            that define load_item as a method should pass None: keeping a bound
+            method on the instance makes a reference cycle, so the runtime could
+            only be freed by the garbage collector.
 
         resources_fs: A Filesystem object that contains all of the
             resources needed for the course
@@ -1413,7 +1416,8 @@ class ModuleStoreRuntime(_MetricsMixin, _ConfigurableFragmentWrapper, _ModuleSys
         # This is used by XModules to write out separate files during xml export
         self.export_fs = None
 
-        self.load_item = load_item
+        if load_item is not None:
+            self.load_item = load_item
         self.resources_fs = resources_fs
         self.error_tracker = error_tracker
         if get_policy:

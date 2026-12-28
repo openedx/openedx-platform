@@ -4,10 +4,12 @@
 
 
 import datetime
+import gc
 import os
 import random
 import re
 import unittest
+import weakref
 from importlib import import_module
 from unittest.mock import patch
 
@@ -881,6 +883,43 @@ class TestCourseStructureCache(CacheIsolationMixin, SplitModuleTest):
         return modulestore().db_connection.get_structure(
             course.location.as_object_id(course.location.version_guid)
         )
+
+
+class TestRuntimeLifetime(SplitModuleTest):
+    """
+    A runtime holds its whole course structure, so it must not refer to itself: a reference cycle would keep the
+    structure in memory until the garbage collector ran.
+    """
+    COURSE_KEY = CourseLocator(org='testx', course='GreekHero', run='run', branch=BRANCH_NAME_DRAFT)
+
+    def setUp(self):
+        super().setUp()
+        modulestore()  # create the test courses before turning off the garbage collector
+        gc.disable()
+        self.addCleanup(gc.enable)
+
+    def test_freed_without_garbage_collector(self):
+        course = modulestore().get_course(self.COURSE_KEY)
+        assert course.display_name == 'The Ancient Greek Hero'  # loads the field data, which the runtime also holds
+        runtime = weakref.ref(course.runtime)
+        block_data = weakref.ref(course.runtime.course_entry.structure['blocks'][BlockKey('course', 'head12345')])
+
+        del course
+
+        assert runtime() is None
+        assert block_data() is None
+
+    def test_block_keeps_runtime_alive(self):
+        """
+        The id manager only refers to its runtime weakly, but works for as long as any block uses that runtime.
+        """
+        chapter = modulestore().get_item(self.COURSE_KEY.make_usage_key('chapter', 'chapter1'))
+        problem = modulestore().create_xblock(chapter.runtime, self.COURSE_KEY, 'problem', parent_xblock=chapter)
+
+        id_reader = chapter.runtime.id_reader
+        assert id_reader.get_definition_id(chapter.location) == chapter.definition_locator
+        # This problem isn't saved yet, so it's only in the runtime's local_modules.
+        assert id_reader.get_definition_id(problem.location) == problem.scope_ids.def_id
 
 
 class SplitModuleItemTests(SplitModuleTest):
