@@ -340,7 +340,7 @@ function($, _, Backbone, gettext, BasePage,
          */
         refreshPasteButton(data) {
             // Do not perform any changes on paste button since they are not
-            // rendered on Library or LibraryContent pages
+            // rendered on LibraryContent pages
             if (!this.isLibraryContentPage && (!this.options.isIframeEmbed || this.isSplitTestContentPage)) {
                 this.postMessageForHideProcessingNotification();
                 // 'data' is the same data returned by the "get clipboard status" API endpoint
