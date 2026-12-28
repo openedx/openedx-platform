@@ -142,6 +142,7 @@ def get_start_block(block):
     return get_start_block(first_child)
 
 
+@request_cached()
 def dates_banner_should_display(course_key, user, allow_warning=False):
     """
     Return whether or not the reset banner should display,
