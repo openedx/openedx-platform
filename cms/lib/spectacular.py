@@ -45,6 +45,14 @@ SUPERSEDED_PATHS = (
     # The user API, which this service mounts as the LMS does; the LMS serves
     # the replacements.
     "/api/user/v1/preferences/time_zones/",  # → /api/user/v2/time_zones/
+    # The user directory and stored preferences, retired without replacement:
+    # they were built for the forum digest notifier, archived in 2020.
+    "/api/user/v1/users/",
+    "/api/user/v1/users/{id}/",
+    "/api/user/v1/user_prefs/",
+    "/api/user/v1/user_prefs/{id}/",
+    "/api/user/v1/preferences/{pref_key}/users/",
+    "/api/user/v1/forum_roles/{name}/users/",
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for
