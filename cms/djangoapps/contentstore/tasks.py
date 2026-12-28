@@ -1915,6 +1915,8 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
     store = modulestore()
     try:
         usage_key = UsageKey.from_string(block_id)
+        if usage_key.context_key != course_key:
+            raise ValueError(f"{block_id} is not in course {course_key}")
         static_tab = store.get_item(usage_key)
         if hasattr(static_tab, "data") and old_url in static_tab.data:
             static_tab.data = static_tab.data.replace(old_url, new_url)
@@ -1959,6 +1961,8 @@ def _update_course_content_link(block_id, old_url, new_url, course_key, user):
     store = modulestore()
     try:
         usage_key = UsageKey.from_string(block_id)
+        if usage_key.context_key != course_key:
+            raise ValueError(f"{block_id} is not in course {course_key}")
         block = store.get_item(usage_key)
         updated = _replace_link_in_block(block, old_url, new_url)
         # Check before updating: updating the draft makes it differ from the published version.

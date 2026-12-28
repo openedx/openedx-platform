@@ -45,6 +45,7 @@ from ..tasks import (
     _filter_by_status,
     _is_studio_url,
     _scan_course_for_links,
+    _update_block_content_with_new_url,
     _update_course_content_link,
     _validate_urls_access_in_batches,
     export_olx,
@@ -544,6 +545,26 @@ class CheckBrokenLinksTaskTest(ModuleStoreTestCase):
                 str(html.location), '/asset-v1:org+course+run1+type@asset+block@a.pdf',
                 '/asset-v1:org+course+run2+type@asset+block@a.pdf', self.test_course.id, UserFactory.create(),
             )
+
+    @ddt.data(("html", "course_content"), ("static_tab", "custom_pages"))
+    @ddt.unpack
+    def test_link_update_rejects_block_of_another_course(self, category, link_type):
+        """
+        A block of the course is updated; a block of another course is rejected and left unchanged.
+        """
+        old_url, new_url = "/courses/course-v1:org+course+run1/info", "/courses/course-v1:org+course+run2/info"
+        own, foreign = (
+            BlockFactory.create(category=category, parent_location=course.location, data=old_url)
+            for course in (self.test_course, CourseFactory.create())
+        )
+        args = (old_url, new_url, link_type, self.test_course.id, UserFactory.create())
+
+        _update_block_content_with_new_url(str(own.location), *args)
+        with pytest.raises(ValueError, match="is not in course"):
+            _update_block_content_with_new_url(str(foreign.location), *args)
+
+        assert modulestore().get_item(own.location).data == new_url
+        assert modulestore().get_item(foreign.location).data == old_url
 
     def test_update_course_content_link_publishes_next_to_new_unpublished_sibling(self):
         """
