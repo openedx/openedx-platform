@@ -53,13 +53,16 @@ from cms.djangoapps.contentstore.storage import course_import_export_storage
 from cms.djangoapps.contentstore.toggles import enable_course_optimizer_check_prev_run_links
 from cms.djangoapps.contentstore.utils import (
     IMPORTABLE_FILE_TYPES,
+    can_publish_alone,
     contains_course_reference,
     create_course_info_usage_key,
     create_or_update_xblock_upstream_link,
     delete_course,
     get_previous_run_course_key,
     initialize_permissions,
+    replace_course_references,
     reverse_usage_url,
+    rewrite_rerun_course_links,
     translation_language,
 )
 from cms.djangoapps.contentstore.xblock_storage_handlers.view_handlers import get_block_info
@@ -180,6 +183,12 @@ def rerun_course(source_course_key_string, destination_course_key_string, user_i
         store = modulestore()
         with store.default_store('split'):
             store.clone_course(source_course_key, destination_course_key, user_id, fields=fields)
+
+        try:
+            rewrite_rerun_course_links(source_course_key, destination_course_key, user_id)
+        except Exception:  # pylint: disable=broad-except
+            # Keep the rerun: its links still work while the source course has the files.
+            LOGGER.exception(f'Could not point links in rerun {destination_course_key} at the rerun')
 
         update_unit_discussion_state_from_discussion_blocks(destination_course_key, user_id)
 
@@ -1118,6 +1127,10 @@ def _scan_course_for_links(course_key):
         block_data = block_info['data']
         url_list = extract_content_URLs_from_course(block_data)
         urls_to_validate += [[block_id, url] for url in url_list]
+        # Video handouts are a separate field, not part of the block data.
+        handout = getattr(block, 'handout', None)
+        if handout:
+            urls_to_validate.append([block_id, handout])
 
     course_updates_data = _scan_course_updates_for_links(course)
     handouts_data = _scan_course_handouts_for_links(course)
@@ -1770,29 +1783,6 @@ def _course_link_update_required(url, course_key, prev_run_course_key):
     return False
 
 
-def _replace_exact_course_reference(url, old_course_key, new_course_key):
-    """
-    Replaces exact course key references in a URL, avoiding partial matches.
-
-    Args:
-        url: The URL to update
-        old_course_key: The course key to replace
-        new_course_key: The course key to replace with
-
-    Returns:
-        str: Updated URL with exact course key replacements
-    """
-    if not old_course_key or not new_course_key or not url:
-        return url
-
-    old_course_pattern = re.escape(str(old_course_key))
-
-    # Ensure the course key is followed by '/' or end of string
-    pattern = old_course_pattern + r'(?=/|$)'
-
-    return re.sub(pattern, str(new_course_key), url, flags=re.IGNORECASE)
-
-
 def _determine_link_type(block_id):
     """
     Determines the type of link based on block_id and URL.
@@ -1844,7 +1834,7 @@ def _update_link_to_latest_rerun(link_data, course_key, prev_run_course_key, use
     if prev_run_course_key == course_key:
         return original_url
 
-    new_url = _replace_exact_course_reference(original_url, prev_run_course_key, course_key)
+    new_url = replace_course_references(original_url, prev_run_course_key, course_key)
 
     if new_url == original_url:
         return original_url
@@ -1936,9 +1926,28 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
         LOGGER.warning(f"Invalid usage key for static tab: {block_id}")
 
 
+def _replace_link_in_block(block, old_url, new_url):
+    """
+    Replaces old_url with new_url in the block's data and video handout, and returns whether either changed.
+    """
+    updated = False
+    if hasattr(block, "data") and old_url in block.data:
+        block.data = block.data.replace(old_url, new_url)
+        updated = True
+    if getattr(block, "handout", None) == old_url:
+        block.handout = new_url
+        updated = True
+    return updated
+
+
 def _update_course_content_link(block_id, old_url, new_url, course_key, user):
     """
-    Updates course content blocks with the new URL.
+    Updates the URL in a course content block's data or video handout, in its draft and published versions.
+
+    The block is published afterwards only when that publishes nothing else (see `can_publish_alone`).
+    Otherwise its published version is updated on its own, so learners get the new link while the author's
+    unpublished edits, deletes and moves stay unpublished. Raises ValueError when neither version holds the
+    old URL and the draft doesn't hold the new one, so the link is reported as not updated.
 
     Args:
         block_id: The ID of the block containing the link (usage key string)
@@ -1951,13 +1960,29 @@ def _update_course_content_link(block_id, old_url, new_url, course_key, user):
     try:
         usage_key = UsageKey.from_string(block_id)
         block = store.get_item(usage_key)
-        if hasattr(block, "data") and old_url in block.data:
-            block.data = block.data.replace(old_url, new_url)
+        updated = _replace_link_in_block(block, old_url, new_url)
+        # Check before updating: updating the draft makes it differ from the published version.
+        publish_alone = updated and can_publish_alone(store, block)
+        if updated:
             store.update_item(block, user.id)
-            store.publish(block.location, user.id)
+            if publish_alone:
+                store.publish(block.location, user.id)
+        if not publish_alone:
+            with store.branch_setting(ModuleStoreEnum.Branch.published_only, course_key):
+                try:
+                    published = store.get_item(usage_key)
+                except ItemNotFoundError:
+                    published = None
+                if published is not None and _replace_link_in_block(published, old_url, new_url):
+                    store.update_item(published, user.id)
+                    updated = True
+        if updated:
             LOGGER.info(
-                f"Updated block {block_id} data with new URL: {old_url} -> {new_url}"
+                f"Updated block {block_id} with new URL: {old_url} -> {new_url}"
             )
+        elif not (hasattr(block, "data") and new_url in block.data) and getattr(block, "handout", None) != new_url:
+            # Neither version holds this link any more, so report it as not updated.
+            raise ValueError(f"Link {old_url} was not found in block {block_id}")
 
     except InvalidKeyError:
         LOGGER.warning(f"Invalid usage key for block: {block_id}")

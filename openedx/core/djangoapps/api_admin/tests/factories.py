@@ -37,6 +37,6 @@ class CatalogFactory(DjangoModelFactory):
     class Meta:
         model = Catalog
 
-    id = FuzzyInteger(0, 999)  # pylint: disable=invalid-name
+    id = FuzzyInteger(1, 999)  # pylint: disable=invalid-name
     query = '*'
     name = FuzzyText(prefix='test-catalog')

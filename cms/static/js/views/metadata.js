@@ -1,16 +1,12 @@
 define(
     [
-        'backbone',
         'js/views/baseview', 'underscore', 'js/models/metadata', 'js/views/abstract_editor',
         'js/models/uploads', 'js/views/uploads',
         'js/models/license', 'js/views/license',
-        'js/views/video/transcripts/utils',
-        'js/views/video/transcripts/metadata_videolist',
-        'js/views/video/translations_editor',
         'edx-ui-toolkit/js/utils/html-utils'
     ],
-    function(Backbone, BaseView, _, MetadataModel, AbstractEditor, FileUpload, UploadDialog,
-        LicenseModel, LicenseView, TranscriptUtils, VideoList, VideoTranslations, HtmlUtils) {
+    function(BaseView, _, MetadataModel, AbstractEditor, FileUpload, UploadDialog,
+        LicenseModel, LicenseView, HtmlUtils) {
         'use strict';
 
         var Metadata = {};
@@ -98,9 +94,6 @@ define(
             }
         });
 
-        Metadata.VideoList = VideoList;
-        Metadata.VideoTranslations = VideoTranslations;
-
         Metadata.String = AbstractEditor.extend({
 
             events: {
@@ -130,40 +123,6 @@ define(
 
             setValueInEditor: function(value) {
                 this.$el.find('input').val(value);
-            }
-        });
-
-        Metadata.VideoID = Metadata.String.extend({
-        // Delay between check_transcript requests
-            requestDelay: 300,
-
-            initialize: function() {
-                Metadata.String.prototype.initialize.apply(this, arguments);
-
-                this.$el.on(
-                    'input',
-                    'input',
-                    _.debounce(_.bind(this.inputChange, this), this.requestDelay)
-                );
-            },
-
-            render: function() {
-                Metadata.String.prototype.render.apply(this, arguments);
-                TranscriptUtils.Storage.set('edx_video_id', this.getValueFromEditor());
-            },
-
-            clear: function() {
-                this.model.setValue('');
-                this.inputChange();
-            },
-
-            getData: function() {
-                return [{mode: 'edx_video_id', type: 'edx_video_id', video: this.getValueFromEditor()}];
-            },
-
-            inputChange: function() {
-                TranscriptUtils.Storage.set('edx_video_id', this.getValueFromEditor());
-                Backbone.trigger('transcripts:basicTabFieldChanged');
             }
         });
 
@@ -305,27 +264,6 @@ define(
                 this.$el.find('#' + this.uniqueId + ' option').filter(function() {
                     return $(this).text() === value;
                 }).prop('selected', true);
-            }
-        });
-
-        Metadata.PublicAccess = Metadata.Option.extend({
-
-            templateName: 'metadata-option-public-access',
-
-            initialize: function() {
-                Metadata.Option.prototype.initialize.apply(this, arguments);
-                this.listenTo(this.model, 'change', this.updateUrlFieldVisibility);
-                this.updateUrlFieldVisibility();
-            },
-
-            updateUrlFieldVisibility: function() {
-                const urlContainer = this.$el.find('.public-access-block-url-container');
-
-                if (this.getValueFromEditor()) {
-                    urlContainer.removeClass('is-hidden');
-                } else {
-                    urlContainer.addClass('is-hidden');
-                }
             }
         });
 

@@ -1,16 +1,5 @@
 module.exports = {
     entry: {
-        AnnotatableBlockDisplay: [
-            './xmodule/js/src/xmodule.js',
-            './xmodule/js/src/html/display.js',
-            './xmodule/js/src/annotatable/display.js',
-            './xmodule/js/src/javascript_loader.js',
-            './xmodule/js/src/collapsible.js'
-        ],
-        AnnotatableBlockEditor: [
-            './xmodule/js/src/xmodule.js',
-            './xmodule/js/src/raw/edit/xml.js'
-        ],
         ConditionalBlockDisplay: [
             './xmodule/js/src/xmodule.js',
             './xmodule/js/src/conditional/display.js',
@@ -33,14 +22,6 @@ module.exports = {
         LibraryContentBlockEditor: [
             './xmodule/js/src/xmodule.js',
             './xmodule/js/src/vertical/edit.js'
-        ],
-        ProblemBlockDisplay: [
-            './xmodule/js/src/xmodule.js',
-            './xmodule/js/src/javascript_loader.js',
-            './xmodule/js/src/capa/display.js',
-            './xmodule/js/src/collapsible.js',
-            './xmodule/js/src/capa/imageinput.js',
-            './xmodule/js/src/capa/schematic.js'
         ],
         SequenceBlockDisplay: [
             './xmodule/js/src/xmodule.js',

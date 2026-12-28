@@ -23,6 +23,8 @@ from xmodule.modulestore.mixed import MixedModuleStore
 COURSE_NOT_FOUND = "The requested course does not exist."
 UNKNOWN_COURSE_KEY = "course-v1:NoSuchOrg+NoSuchCourse+NoSuchRun"
 VERSION_ONLY_KEY = "course-v1:version@0123456789abcdef01234567"
+# The keys of the standard page envelope, which a paginated listing returns and publishes.
+ENVELOPE_KEYS = frozenset({"count", "num_pages", "current_page", "start", "next", "previous", "results"})
 
 
 # ---------------------------------------------------------------------------

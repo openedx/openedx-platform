@@ -43,7 +43,6 @@ from openedx.core.djangoapps.catalog.models import CatalogIntegration
 from openedx.core.djangoapps.common_views.xblock import xblock_resource
 from openedx.core.djangoapps.cors_csrf import views as cors_csrf_views
 from openedx.core.djangoapps.course_groups import views as course_groups_views
-from openedx.core.djangoapps.debug import views as openedx_debug_views
 from openedx.core.djangoapps.lang_pref import views as lang_pref_views
 from openedx.core.djangoapps.password_policy import compliance as password_policy_compliance
 from openedx.core.djangoapps.password_policy.forms import PasswordPolicyAwareAdminAuthForm
@@ -833,7 +832,15 @@ urlpatterns += [
     # The /_o/ prefix exists to provide a target for code in django-oauth-toolkit that
     # uses reverse() with the 'oauth2_provider' namespace.  Developers should not access these
     # views directly, but should rather use the wrapped views at /oauth2/
-    path('_o/', include('oauth2_provider.urls', namespace='oauth2_provider')),
+    #
+    # This mounts a restricted subset of django-oauth-toolkit's urlconf: the self-service
+    # application- and token-management views are omitted by default (see GHSA-877g-9m6g-mqrf),
+    # and only re-enabled -- staff-gated -- when the ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI
+    # setting is True.
+    path(
+        '_o/',
+        include('openedx.core.djangoapps.oauth_dispatch.restricted_oauth2_provider_urls', namespace='oauth2_provider'),
+    ),
 ]
 
 if settings.ENABLE_SERVICE_STATUS:
@@ -937,12 +944,6 @@ if settings.DEBUG:
         document_root=settings.PROFILE_IMAGE_BACKEND['options']['location']
     )
     urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
-
-    # UX reference templates: development only. The view renders any template with
-    # request.GET as its context, so it must never be routed in production.
-    urlpatterns += [
-        path('template/<path:template>', openedx_debug_views.show_reference_template),
-    ]
 
 if 'debug_toolbar' in settings.INSTALLED_APPS:
     import debug_toolbar

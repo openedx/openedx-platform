@@ -37,7 +37,6 @@ from openedx_events.content_authoring.signals import XBLOCK_UPDATED
 from rest_framework.renderers import JSONRenderer
 from rest_framework.test import APIClient
 
-from cms.djangoapps.contentstore.config.waffle import CUSTOM_RELATIVE_DATES
 from cms.djangoapps.contentstore.rest_api.serializers.common import ProctoringErrorListSerializer
 from cms.djangoapps.contentstore.rest_api.v1.views.course_index import CourseIndexView
 from cms.djangoapps.contentstore.rest_api.v2.course_outline_service import get_full_outline
@@ -998,11 +997,9 @@ class OutlineFullViewParityTest(_FullViewParityMixin, ModuleStoreTestCase):
         CourseStaffRole(self.course.id).add_users(user)
         return user
 
-    @ddt.data(True, False)
-    def test_plain_course(self, relative_dates):
-        with override_waffle_flag(CUSTOM_RELATIVE_DATES, active=relative_dates):
-            body = self.assert_parity(self._course_staff())
-        assert body["is_custom_relative_dates_active"] is relative_dates
+    def test_plain_course(self):
+        body = self.assert_parity(self._course_staff())
+        assert body["is_custom_relative_dates_active"] is True
         assert body["created_on"] is None
         assert body["rerun_notification_id"] is None
         assert body["notification_dismiss_url"] is None
@@ -1428,7 +1425,7 @@ class OutlineQueryCountTest(_QueryCountMixin, ModuleStoreTestCase):
         return reader
 
     def test_pinned_costs(self):
-        expected = {"full": (34, 6, 0), "default": (11, 4, 0), "unit_depth": (11, 4, 0)}
+        expected = {"full": (32, 6, 0), "default": (11, 4, 0), "unit_depth": (11, 4, 0)}
         assert v2_costs(self.costs(SMALL)) == expected
         assert v2_costs(self.costs(LARGE)) == expected
 
@@ -1445,7 +1442,7 @@ class OutlineQueryCountAuthzTest(CourseAuthoringAuthzTestMixin, _QueryCountMixin
         return reader
 
     def test_pinned_costs(self):
-        expected = {"full": (35, 6, 0), "default": (11, 4, 0), "unit_depth": (11, 4, 0)}
+        expected = {"full": (33, 6, 0), "default": (11, 4, 0), "unit_depth": (11, 4, 0)}
         assert v2_costs(self.costs(SMALL)) == expected
         assert v2_costs(self.costs(LARGE)) == expected
 

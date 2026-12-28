@@ -26,10 +26,6 @@
 
     // Add custom Jasmine matchers.
     beforeEach(function() {
-        if (window.imagediff) {
-            jasmine.addMatchers(window.imagediff.jasmine);
-        }
-
         jasmine.addMatchers({
             toHaveAttrs: function() {
                 return {

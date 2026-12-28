@@ -4,7 +4,10 @@ import logging
 import os
 import re
 import uuid
+from collections.abc import Sequence
+from datetime import datetime
 from io import BytesIO
+from typing import Any, Literal, NotRequired, TypedDict, overload
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlparse, urlunparse
 
 from opaque_keys import InvalidKeyError
@@ -26,6 +29,9 @@ VERSIONED_ASSETS_PATTERN = r'/assets/courseware/(v[\d]/)?([a-f0-9]{32})'
 
 
 class StaticContent:  # pylint: disable=missing-class-docstring
+    location: AssetKey
+    name: str
+
     def __init__(self, loc, name, content_type, data, last_modified_at=None, thumbnail_location=None, import_path=None,
                  length=None, locked=False, content_digest=None):
         self.location = loc
@@ -101,14 +107,14 @@ class StaticContent:  # pylint: disable=missing-class-docstring
     """, re.VERBOSE | re.IGNORECASE)
 
     @staticmethod
-    def is_c4x_path(path_string):
+    def is_c4x_path(path_string) -> bool:
         """
         Returns a boolean if a path is believed to be a c4x link based on the leading element
         """
         return StaticContent.ASSET_URL_RE.match(path_string) is not None
 
     @staticmethod
-    def get_static_path_from_location(location):
+    def get_static_path_from_location(location: AssetKey) -> str | None:
         """
         This utility static method will take a location identifier and create a 'durable' /static/.. URL representation of it.  # pylint: disable=line-too-long
         This link is 'durable' as it can maintain integrity across cloning of courseware across course-ids, e.g. reruns of  # pylint: disable=line-too-long
@@ -117,7 +123,7 @@ class StaticContent:  # pylint: disable=missing-class-docstring
         the actual /c4x/... path which the client needs to reference static content
         """
         if location is not None:
-            return f"/static/{location.block_id}"
+            return f"/static/{location.path}"
         else:
             return None
 
@@ -135,9 +141,12 @@ class StaticContent:  # pylint: disable=missing-class-docstring
         return url_path.replace(placeholder_id, '')
 
     @staticmethod
-    def get_location_from_path(path):
+    def get_location_from_path(path: str) -> AssetKey | None:
         """
         Generate an AssetKey for the given path (old c4x/org/course/asset/name syntax)
+
+        Returns None if the path is not a valid AssetKey and has no leading or
+        trailing slash (e.g. it's a URL).
         """
         try:
             return AssetKey.from_string(path)
@@ -146,6 +155,7 @@ class StaticContent:  # pylint: disable=missing-class-docstring
             if path.startswith('/') or path.endswith('/'):
                 # try stripping off the leading slash and try again
                 return AssetKey.from_string(path.strip('/'))
+            return None
 
     @staticmethod
     def is_versioned_asset_path(path):
@@ -348,48 +358,207 @@ class StaticContentStream(StaticContent):  # pylint: disable=missing-class-docst
         return content
 
 
+class ContentStoreAsset(TypedDict):
+    """
+    Information about an asset, as returned by ``ContentStore.get_all_content_for_course()``.
+
+    Backends may include additional keys (``MongoContentStore`` returns the raw GridFS document, with keys like
+    ``_id``, ``filename`` and ``custom_md5``), but callers should only rely on the keys defined here.
+
+    Note: there is deliberately no ``md5`` key. GridFS only stored ``md5`` for files uploaded before PyMongo 4, so it
+    was never reliably present. Use ``ContentStore.find(...).content_digest`` to get an asset's MD5 hash.
+    """
+
+    asset_key: AssetKey
+    """The key of the asset"""
+    displayname: str
+    """The human-readable name of the asset"""
+    contentType: str | None
+    """The MIME type of the asset, if known"""
+    uploadDate: datetime
+    """When the asset was last uploaded/saved"""
+    length: int
+    """The size of the asset, in bytes"""
+    locked: NotRequired[bool]
+    """Whether the asset is restricted to enrolled users (default False)"""
+    thumbnail_location: NotRequired[list[str | None] | None]
+    """
+    The location of the asset's thumbnail, if any, in the deprecated "c4x" list format:
+    ``['c4x', org, course, 'thumbnail', name, None]``
+    """
+    import_path: NotRequired[str | None]
+    """The path that the asset was imported from (e.g. ``images/foo.png``), if any"""
+
+
 class ContentStore:
-    '''
-    Abstraction for all ContentStore providers (e.g. MongoDB)
-    '''
-    def save(self, content):
+    """
+    Abstraction for all ContentStore providers.
+
+    This is the interface that the rest of the platform uses (via
+    ``xmodule.contentstore.django.contentstore()``) to store and retrieve
+    course "Files" (assets).
+
+    Implemented by ``RoutingContentStore``, which in turn sends requests to
+    either ``MongoContentStore`` (legacy) or the newer shim that wraps
+    ``openedx_content``.
+    """
+
+    # Methods that act on a single asset
+
+    def save(self, content: StaticContent, *, skip_unchanged: bool = False) -> StaticContent:
+        """
+        Save the given ``StaticContent``, replacing any existing asset with the same location.
+
+        Use ``skip_unchanged`` when saving many files that may not have changed, e.g. when re-importing a course. If
+        the store keeps a history of each asset, it won't add a new version of an asset whose data, name, and content
+        type are the same, so the asset's upload date doesn't change either. Other stores ignore this.
+
+        Returns the content.
+        """
         raise NotImplementedError
 
-    def find(self, filename):
+    @overload
+    def find(
+        self, location: AssetKey, throw_on_not_found: Literal[True] = True, as_stream: Literal[False] = False
+    ) -> StaticContent: ...
+
+    @overload
+    def find(
+        self, location: AssetKey, throw_on_not_found: Literal[True] = True, *, as_stream: Literal[True]
+    ) -> StaticContentStream: ...
+
+    @overload
+    def find(
+        self, location: AssetKey, throw_on_not_found: bool = True, as_stream: bool = False
+    ) -> StaticContent | None: ...
+
+    def find(
+        self, location: AssetKey, throw_on_not_found: bool = True, as_stream: bool = False
+    ) -> StaticContent | None:
+        """
+        Get the asset with the given ``AssetKey``.
+
+        Returns a ``StaticContent``, or a ``StaticContentStream`` if ``as_stream`` is True. If the asset doesn't exist,
+        raises ``NotFoundError``, or returns ``None`` if ``throw_on_not_found`` is False.
+        """
         raise NotImplementedError
 
-    def get_all_content_for_course(self, course_key, start=0, maxresults=-1, sort=None, filter_params=None):
-        '''
+    def delete(self, location: AssetKey) -> None:
+        """
+        Delete the asset with the given ``AssetKey``. Deleting an asset that doesn't exist is not an error.
+        """
+        raise NotImplementedError
+
+    def get_attrs(self, location: AssetKey) -> dict[str, Any]:
+        """
+        Get a dict of all the attributes of the asset with the given ``AssetKey``, including built-in attributes such
+        as ``length`` and ``uploadDate``.
+
+        Raises ``NotFoundError`` if the asset doesn't exist.
+        """
+        raise NotImplementedError
+
+    def set_attrs(self, location: AssetKey, attr_dict: dict[str, Any]) -> None:
+        """
+        Set several attributes (e.g. ``locked``) of the asset with the given ``AssetKey``.
+
+        Raises ``NotFoundError`` if the asset doesn't exist, or ``AttributeError`` if any of the attributes are
+        built-in attributes which cannot be changed.
+        """
+        raise NotImplementedError
+
+    def get_attr(self, location: AssetKey, attr: str, default: Any = None) -> Any:
+        """
+        Get the value of one attribute of the asset with the given ``AssetKey``, or ``default`` if it's not set.
+
+        Raises ``NotFoundError`` if the asset doesn't exist.
+        """
+        return self.get_attrs(location).get(attr, default)
+
+    def set_attr(self, location: AssetKey, attr: str, value: Any = True) -> None:
+        """
+        Set one attribute of the asset with the given ``AssetKey``. See ``set_attrs()``.
+        """
+        self.set_attrs(location, {attr: value})
+
+    def export(self, location: AssetKey, output_directory: str) -> None:
+        """
+        Write the asset with the given ``AssetKey`` to a file in ``output_directory``.
+        """
+        raise NotImplementedError
+
+    # Methods that act on all the assets of a course
+
+    def get_all_content_for_course(
+        self,
+        course_key: CourseKey,
+        start: int = 0,
+        maxresults: int = -1,
+        sort: Sequence[tuple[str, int]] | None = None,
+        filter_params: dict[str, Any] | None = None,
+    ) -> tuple[list[ContentStoreAsset], int]:
+        """
         Returns a list of static assets for a course, followed by the total number of assets.
         By default all assets are returned, but start and maxresults can be provided to limit the query.
 
-        The return format is a list of asset data dictionaries.
-        The asset data dictionaries have the following keys:
-            asset_key (:class:`opaque_keys.edx.AssetKey`): The key of the asset
-            displayname: The human-readable name of the asset
-            uploadDate (datetime.datetime): The date and time that the file was uploadDate
-            contentType: The mimetype string of the asset
-            md5: An md5 hash of the asset content
-        '''
+        See :class:`ContentStoreAsset` for the format of each asset in the list.
+        """
         raise NotImplementedError
 
-    def delete_all_course_assets(self, course_key):
+    def get_all_content_thumbnails_for_course(self, course_key: CourseKey) -> list[ContentStoreAsset]:
+        """
+        Returns a list of all the thumbnails for a course, in the same format as ``get_all_content_for_course()``.
+        """
+        raise NotImplementedError
+
+    def export_all_for_course(self, course_key: CourseKey, output_directory: str, assets_policy_file: str) -> None:
+        """
+        Export all of the course's assets to ``output_directory``, and their attributes to ``assets_policy_file``.
+        """
+        raise NotImplementedError
+
+    def delete_all_course_assets(self, course_key: CourseKey) -> None:
         """
         Delete all of the assets which use this course_key as an identifier
         :param course_key:
         """
         raise NotImplementedError
 
-    def copy_all_course_assets(self, source_course_key, dest_course_key):
+    def copy_all_course_assets(self, source_course_key: CourseKey, dest_course_key: CourseKey) -> None:
         """
         Copy all the course assets from source_course_key to dest_course_key
         """
         raise NotImplementedError
 
-    def generate_thumbnail(self, content, tempfile_path=None, dimensions=None):
+    # Methods that act on all courses, or on the store itself
+
+    def remove_redundant_content_for_courses(self) -> int:
+        """
+        Delete redundant files (Mac OS metadata files like ".DS_Store") from all courses.
+
+        Returns the number of assets deleted.
+        """
+        raise NotImplementedError
+
+    def close_connections(self) -> None:
+        """
+        Close any database connections held by this store.
+        """
+
+    def _drop_database(self, database: bool = True, collections: bool = True, connections: bool = True) -> None:
+        """
+        Delete all data in this store. Only for use in tests.
+        """
+
+    def generate_thumbnail(
+        self,
+        content: StaticContent,
+        tempfile_path: str | None = None,
+        dimensions: tuple[int, int] | None = None,
+    ) -> tuple[StaticContent | None, AssetKey]:
         """Create a thumbnail for a given image.
 
-        Returns a tuple of (StaticContent, AssetKey)
+        Returns a tuple of (StaticContent, AssetKey). The StaticContent is None if no thumbnail was created.
 
         `content` is the StaticContent representing the image you want to make a
         thumbnail out of.
@@ -402,13 +571,7 @@ class ContentStore:
         """
         thumbnail_content = None
         is_svg = content.content_type == 'image/svg+xml'
-        # use a naming convention to associate originals with the thumbnail
-        thumbnail_name = StaticContent.generate_thumbnail_name(
-            content.location.block_id, dimensions=dimensions, extension='.svg' if is_svg else None
-        )
-        thumbnail_file_location = StaticContent.compute_location(
-            content.location.course_key, thumbnail_name, is_thumbnail=True
-        )
+        thumbnail_name, thumbnail_file_location = self._get_thumbnail_name_and_location(content, dimensions)
 
         # if we're uploading an image, then let's generate a thumbnail so that we can
         # serve it up when needed without having to rescale on the fly
@@ -419,7 +582,7 @@ class ContentStore:
                 if tempfile_path is None:
                     thumbnail_file = BytesIO(content.data)
                 else:
-                    with open(tempfile_path) as f:
+                    with open(tempfile_path, "rb") as f:
                         thumbnail_file = BytesIO(f.read())
                 thumbnail_content = StaticContent(thumbnail_file_location, thumbnail_name,
                                                   'image/svg+xml', thumbnail_file)
@@ -429,6 +592,7 @@ class ContentStore:
                 # My understanding is that PIL will maintain aspect ratios while restricting
                 # the max-height/width to be whatever you pass in as 'size'
                 # @todo: move the thumbnail size to a configuration setting?!?
+                source: BytesIO | str
                 if tempfile_path is None:
                     source = BytesIO(content.data)
                 else:
@@ -445,7 +609,7 @@ class ContentStore:
                     if not dimensions:
                         dimensions = (128, 128)
 
-                    thumbnail_image.thumbnail(dimensions, Image.LANCZOS)
+                    thumbnail_image.thumbnail(dimensions, Image.Resampling.LANCZOS)
                     thumbnail_image.save(thumbnail_file, 'JPEG')
                     thumbnail_file.seek(0)
 
@@ -463,7 +627,25 @@ class ContentStore:
 
         return thumbnail_content, thumbnail_file_location
 
-    def ensure_indexes(self):
+    @staticmethod
+    def _get_thumbnail_name_and_location(
+        content: StaticContent, dimensions: tuple[int, int] | None = None
+    ) -> tuple[str, AssetKey]:
+        """
+        Get the name and ``AssetKey`` that ``generate_thumbnail()`` uses for the
+        thumbnail of the given content.
+        """
+        is_svg = content.content_type == 'image/svg+xml'
+        # use a naming convention to associate originals with the thumbnail
+        thumbnail_name = StaticContent.generate_thumbnail_name(
+            content.location.path, dimensions=dimensions, extension='.svg' if is_svg else None
+        )
+        thumbnail_location = StaticContent.compute_location(
+            content.location.course_key, thumbnail_name, is_thumbnail=True
+        )
+        return thumbnail_name, thumbnail_location
+
+    def ensure_indexes(self) -> None:
         """
         Ensure that all appropriate indexes are created that are needed by this modulestore, or raise
         an exception if unable to.

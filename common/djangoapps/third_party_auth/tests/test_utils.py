@@ -3,15 +3,19 @@ Tests for third_party_auth utility functions.
 """
 
 import io
+import json
 import socket
 from unittest import mock
 from unittest.mock import MagicMock
 
 import ddt
 import pytest
+from django.contrib.sessions.middleware import SessionMiddleware
 from django.test import override_settings
+from django.test.client import RequestFactory
 from lxml import etree
 from requests.models import Response
+from social_django import utils as social_utils
 
 from common.djangoapps.student.tests.factories import UserFactory
 from common.djangoapps.third_party_auth.models import SAMLProviderData
@@ -20,11 +24,14 @@ from common.djangoapps.third_party_auth.utils import (
     SAML_METADATA_MAX_REDIRECTS,
     SAMLMetadataURLError,
     create_or_update_bulk_saml_provider_data,
+    email_verified_claim,
     fetch_saml_metadata_response,
     get_associated_user_by_email_response,
     get_user_from_email,
+    is_email_verified_by_provider,
     is_oauth_provider,
     parse_metadata_xml,
+    provider_trusts_email_for_linking,
     user_exists,
     validate_saml_metadata_url,
 )
@@ -76,33 +83,192 @@ class TestUtils(TestCase):
 
             self.assertEqual(is_oauth_provider('backend_name'), oauth_provider)  # noqa: PT009
 
+    def _associate(self, matched_user, response=None, trusted=False):
+        """
+        Run get_associated_user_by_email_response for a Google login asserting
+        ``matched_user``'s e-mail (or one no account has), with ``response`` as the
+        provider response and the provider marked trusted for linking or not.  A
+        dict ``response`` carries the asserted e-mail as ``email`` unless it sets
+        its own, as a provider's response does.
+
+        Nothing is mocked: the provider configuration, the registry lookup, the
+        backend and python-social-auth's associate_by_email are all real.
+        """
+        self.configure_google_provider(
+            enabled=True, visible=True, key='google_oauth2_key', secret='google_oauth2_secret',
+            other_settings=json.dumps({'TRUST_EMAIL_FOR_LINKING': True}) if trusted else '',
+        )
+        request = RequestFactory().get('/')
+        SessionMiddleware(get_response=lambda request: None).process_request(request)
+        strategy = social_utils.load_strategy(request)
+        backend = social_utils.load_backend(strategy, 'google-oauth2', redirect_uri=None)
+        email = matched_user.email if matched_user else 'nobody@example.com'
+        if isinstance(response, dict):
+            response = {'email': email, **response}
+        return get_associated_user_by_email_response(
+            backend, {'email': email}, None, response=response,
+        )
+
+    @staticmethod
+    def _account(is_active=True, is_staff=False, is_superuser=False):
+        return UserFactory(is_active=is_active, is_staff=is_staff, is_superuser=is_superuser)
+
     @ddt.data(
-        (None, False),
-        (None, False),
-        ('The Muffin Man', True),
-        ('Gingerbread Man', False),
+        {'email_verified': True},
+        {'email_verified': 'true'},
+        {'email_verified': 'True'},
+        {'verified_email': True},
+    )
+    def test_links_when_provider_verified_email(self, response):
+        account = self._account()
+        association_response, usable = self._associate(account, response=response)
+        assert usable is True
+        assert association_response['user'] == account
+
+    @ddt.data(
+        None,
+        {},
+        {'email_verified': False},
+        {'email_verified': 'false'},
+        {'verified_email': False},
+        {'email_verified': 1},
+    )
+    def test_does_not_link_unverified_email(self, response):
+        assert self._associate(self._account(), response=response) == (None, False)
+
+    @ddt.data(
+        {'email_verified': False},
+        {'email_verified': 'false'},
+        {'verified_email': False},
+    )
+    def test_trusted_provider_does_not_override_explicit_not_verified(self, response):
+        assert self._associate(self._account(), response=response, trusted=True) == (None, False)
+
+    @ddt.data(
+        {'email_verified': True, 'verified_email': False},
+        {'email_verified': 'false', 'verified_email': True},
+    )
+    def test_conflicting_claims_do_not_link(self, response):
+        assert self._associate(self._account(), response=response) == (None, False)
+
+    @ddt.data(
+        (None, None),
+        ({}, None),
+        ({'email_verified': True}, True),
+        ({'email_verified': 'TRUE'}, True),
+        ({'email_verified': False}, False),
+        ({'email_verified': 1}, False),
+        ({'email_verified': True, 'verified_email': False}, False),
     )
     @ddt.unpack
-    def test_get_associated_user_by_email_response(self, user, user_is_active):
-        """
-        Tests if an association response is returned for a user
-        """
+    def test_email_verified_claim(self, response, expected):
+        assert email_verified_claim(response) is expected
+
+    def test_no_lookup_when_pipeline_already_has_a_user(self):
+        backend = MagicMock()
+        backend.name = 'test-backend'
         with mock.patch(
+            'common.djangoapps.third_party_auth.utils.provider.Registry.get_from_pipeline',
+        ) as get_from_pipeline, mock.patch(
             'common.djangoapps.third_party_auth.utils.associate_by_email',
-            side_effect=lambda _b, _d, u, *_a, **_k: {'user': u} if u else None,
-        ):
-            mock_user = MagicMock(return_value=user)
-            mock_user.is_active = user_is_active
+        ) as associate:
+            result = get_associated_user_by_email_response(
+                backend=backend, details={'email': 'someone@example.com'}, user=self._account(),
+                response={'email_verified': True},
+            )
+        assert result == (None, False)
+        get_from_pipeline.assert_not_called()
+        associate.assert_not_called()
 
-            association_response, user_is_active_resonse = get_associated_user_by_email_response(
-                backend=None, details=None, user=mock_user)
+    @ddt.data(
+        {'email_verified': True, 'email': 'attacker@example.org'},
+        {'verified_email': True, 'email': 'attacker@example.org'},
+        {'email_verified': True},
+    )
+    def test_claim_about_another_address_does_not_link(self, response):
+        """
+        The claim describes the response's own ``email``.  When the backend matched
+        on an address from another field, the claim does not vouch for it.
+        """
+        account = self._account()
+        if 'email' not in response:
+            response = {**response, 'email': None}
+        assert self._associate(account, response=response) == (None, False)
 
-            if association_response:
-                self.assertEqual(association_response['user'](), user)  # noqa: PT009
-                self.assertEqual(user_is_active_resonse, user_is_active)  # noqa: PT009
-            else:
-                self.assertIsNone(association_response)  # noqa: PT009
-                self.assertFalse(user_is_active_resonse)  # noqa: PT009
+    @ddt.data(
+        {'email_verified': True, 'email': 'attacker@example.org'},
+        {'email_verified': False, 'email': 'attacker@example.org'},
+    )
+    def test_trusted_provider_decides_when_claim_is_about_another_address(self, response):
+        account = self._account()
+        association_response, usable = self._associate(account, response=response, trusted=True)
+        assert usable is True
+        assert association_response['user'] == account
+
+    def test_claim_matches_address_case_insensitively(self):
+        account = self._account()
+        response = {'email_verified': True, 'email': account.email.upper()}
+        association_response, usable = self._associate(account, response=response)
+        assert usable is True
+        assert association_response['user'] == account
+
+    def test_trusted_provider_links_without_claim(self):
+        account = self._account()
+        association_response, usable = self._associate(account, response={}, trusted=True)
+        assert usable is True
+        assert association_response['user'] == account
+
+    @ddt.data(
+        {'is_staff': True},
+        {'is_superuser': True},
+    )
+    def test_never_links_staff_or_superuser(self, flags):
+        account = self._account(**flags)
+        assert self._associate(account, response={'email_verified': True}) == (None, False)
+        assert self._associate(account, response={'email_verified': True}, trusted=True) == (None, False)
+
+    def test_never_links_inactive_account(self):
+        account = self._account(is_active=False)
+        assert self._associate(account, response={'email_verified': True}) == (None, False)
+
+    def test_no_match(self):
+        assert self._associate(None, response={'email_verified': True}) == (None, False)
+
+    @ddt.data(
+        (True, True),
+        ('true', True),
+        ('True', True),
+        (False, False),
+        ('yes', False),
+    )
+    @ddt.unpack
+    def test_provider_trusts_email_for_linking(self, value, expected):
+        current_provider = self.configure_google_provider(
+            enabled=True, other_settings=json.dumps({'TRUST_EMAIL_FOR_LINKING': value}),
+        )
+        assert provider_trusts_email_for_linking(current_provider) is expected
+
+    @ddt.data('', '{}', '{"OTHER_SETTING": 1}')
+    def test_provider_trust_defaults_off(self, other_settings):
+        current_provider = self.configure_google_provider(enabled=True, other_settings=other_settings)
+        assert provider_trusts_email_for_linking(current_provider) is False
+
+    def test_no_provider_is_not_trusted(self):
+        assert provider_trusts_email_for_linking(None) is False
+
+    def test_no_email_in_details_does_not_link(self):
+        account = self._account()
+        self.configure_google_provider(enabled=True, visible=True, key='k', secret='s')
+        request = RequestFactory().get('/')
+        SessionMiddleware(get_response=lambda request: None).process_request(request)
+        backend = social_utils.load_backend(social_utils.load_strategy(request), 'google-oauth2', redirect_uri=None)
+        assert get_associated_user_by_email_response(
+            backend, {'email': ''}, None, response={'email_verified': True},
+        ) == (None, False)
+        assert account.social_auth.count() == 0
+
+    def test_is_email_verified_by_provider_ignores_non_dict(self):
+        assert is_email_verified_by_provider('email_verified') is False
 
     def test_parse_metadata_uses_signing_cert(self):
         entity_id = 'http://testid'

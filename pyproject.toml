@@ -278,8 +278,6 @@ constraint-dependencies = [
     "numpy<2.0.0",
     "openedx-core<2",
     "path<16.12.0",
-    "lxml==5.3.2",
-    "xmlsec==1.3.14",
     "django-debug-toolbar<6.0.0",
     "sphinx-autoapi<3.6.1",
     "setuptools<82",
@@ -358,15 +356,6 @@ uv_constraints = [
     # We are pinning this until we can upgrade to a version of elasticsearch that uses a more recent version of urllib3.
     # Issue for unpinning: https://github.com/openedx/edx-platform/issues/35126
     "elasticsearch==7.9.1",
-    # Date 2025-05-09
-    # lxml and xmlsec need to be constrained because the latest version builds against a newer
-    # version of libxml2 than what we're running with.  This leads to a version mismatch error
-    # at runtime.  You can re-produce it by running any test.
-    # If lxml is pinned in the future and you see this error, it may be that the system libxml2
-    # is now shipping the correct version and we can un-pin this.
-    # Issue: https://github.com/openedx/edx-platform/issues/36695
-    "lxml==5.3.2",
-    "xmlsec==1.3.14",
     # Date 2025-08-12
     # The newest version of the debug toolbar has a bug in it
     # https://github.com/django-commons/django-debug-toolbar/issues/2172
@@ -438,8 +427,8 @@ xmodule = ["js/module/*"]
 
 [project.entry-points."xblock.v1"]
 about = "xmodule.html_block:AboutBlock"
+annotatable = "xblock_annotatable:AnnotatableBlock"
 book = "xmodule.template_block:TranslateCustomTagBlock"
-annotatable = "xmodule.annotatable_block:AnnotatableBlock"
 chapter = "xmodule.seq_block:SectionBlock"
 conditional = "xmodule.conditional_block:ConditionalBlock"
 course = "xmodule.course_block:CourseBlock"
@@ -457,7 +446,7 @@ library = "xmodule.library_root_xblock:LibraryRoot"
 library_content = "xmodule.library_content_block:LegacyLibraryContentBlock"
 lti = "xblock_lti:LTIBlock"
 poll_question = "xblock_poll_question:PollBlock"
-problem = "xmodule.capa_block:ProblemBlock"
+problem = "xblock_problem:ProblemBlock"
 randomize = "xmodule.randomize_block:RandomizeBlock"
 sequential = "xmodule.seq_block:SequenceBlock"
 slides = "xmodule.template_block:TranslateCustomTagBlock"
@@ -653,7 +642,6 @@ omit = [
     "lms/djangoapps/*/features/*",
     "common/djangoapps/*/migrations/*",
     "openedx/core/djangoapps/*/migrations/*",
-    "openedx/core/djangoapps/debug/*",
     "openedx/envs/*",
     "openedx/features/*/migrations/*",
 ]
@@ -720,10 +708,6 @@ ignore_imports = [
     # lms side imports that we are ignoring for now
     "lms.djangoapps.course_home_api.outline.tests.test_view -> cms.djangoapps.contentstore.outlines",
     "lms.djangoapps.course_home_api.tests.utils -> cms.djangoapps.contentstore.outlines",
-    # lms.djangoapps.instructor.tests.test_api & lms.djangoapps.instructor.tests.test_tools
-    #   -> openedx.core.djangoapps.course_date_signals.handlers
-    #   -> cms.djangoapps.contentstore.config.waffle
-    "openedx.core.djangoapps.course_date_signals.handlers -> cms.djangoapps.contentstore.config.waffle",
     # cms side imports that we are ignoring for now
     "cms.djangoapps.contentstore.views.tests.test_block -> lms.djangoapps.lms_xblock.mixin",
     "cms.djangoapps.contentstore.signals.handlers -> lms.djangoapps.grades.api",
@@ -789,6 +773,7 @@ ignore_imports = [
     #  -> lms.djangoapps.courseware.access
     "openedx.core.djangoapps.content.learning_sequences.api.permissions -> lms.djangoapps.courseware.access",
     "cms.djangoapps.contentstore.rest_api.v1.views.settings -> lms.djangoapps.certificates.api",
+    "cms.djangoapps.contentstore.rest_api.v2.course_settings_service -> lms.djangoapps.certificates.api",
     # We are ignoring this existing import until we can refactor contenstore/helpers.
     # https://github.com/openedx/edx-platform/issues/37637
     "openedx.core.djangoapps.content_libraries.api.libraries -> cms.djangoapps.contentstore.helpers",

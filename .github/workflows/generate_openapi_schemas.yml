@@ -88,7 +88,7 @@ jobs:
           make ubuntu-requirements
 
       - name: Install uv
-        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
           # Without a pin uv uses the runner's system Python, which on
@@ -142,6 +142,7 @@ jobs:
           uv run python manage.py cms spectacular --file docs/cms-openapi.yaml
 
       - name: Open pull request if schemas changed
+        id: create_pr
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
         with:
           # The default GITHUB_TOKEN is scoped to this repository and cannot
@@ -179,6 +180,32 @@ jobs:
             operations it generates a client for.
 
             **Do not edit these files by hand** — they will be overwritten on the next run.
+
+            This PR is approved by the workflow and merges itself once the
+            required checks pass.
           add-paths: |
             docs/lms-openapi.yaml
             docs/cms-openapi.yaml
+
+      # The PR is kept for tracking, but nobody needs to review it: it only holds
+      # generated schemas. github-actions approves it, as edx-requirements-bot
+      # opened it and cannot approve its own PR. The on-call team is still
+      # requested as a reviewer so that a PR whose checks fail, and so is not
+      # merged, is still seen. Forks open the PR with GITHUB_TOKEN, which then
+      # cannot approve it either, so both steps run only here.
+      - name: Approve the schema PR
+        if: github.repository == 'openedx/openedx-platform' && steps.create_pr.outputs.pull-request-operation == 'created'
+        run: gh pr review --approve "${{ steps.create_pr.outputs.pull-request-number }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # Auto-merge is turned on with the bot's token because a merge made with
+      # GITHUB_TOKEN would not start the push workflows on master. A push to
+      # the branch after the approval still gets merged: auto-merge checks
+      # --match-head-commit only when it is turned on, and waiting here for the
+      # checks would hold a runner for hours. We accept that risk.
+      - name: Merge the schema PR once the required checks pass
+        if: github.repository == 'openedx/openedx-platform' && steps.create_pr.outputs.pull-request-operation == 'created'
+        run: gh pr merge --squash --auto "${{ steps.create_pr.outputs.pull-request-number }}"
+        env:
+          GH_TOKEN: ${{ secrets.REQUIREMENTS_BOT_GITHUB_TOKEN }}

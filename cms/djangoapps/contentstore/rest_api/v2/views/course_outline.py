@@ -133,7 +133,7 @@ FULL_VIEW_EXAMPLE = OpenApiExample(
         "reindex_link": None,
         "rerun_notification_id": None,
         "advance_settings_url": f"/settings/advanced/{_EXAMPLE_COURSE}",
-        "is_custom_relative_dates_active": False,
+        "is_custom_relative_dates_active": True,
         "created_on": "2025-11-02T09:30:00Z",
     },
 )

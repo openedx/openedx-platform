@@ -663,9 +663,11 @@ EXTENDED_VIDEO_TRANSCRIPT_LANGUAGES = []
 # .. setting_name: VIDEO_DOWNLOAD_RATE_LIMIT
 # .. setting_default: '12/hour'
 # .. setting_description: Per-user rate limit applied to the Studio
-#    video-download endpoint
-#    (``PUT /api/contentstore/v1/videos/{course_id}/download``). Bounds how
-#    often a single course author can initiate a multi-video zip download.
+#    video-download endpoints
+#    (``PUT /api/contentstore/v1/videos/{course_id}/download`` and
+#    ``POST /api/authoring/v2/courses/{course_key}/videos_archive/``, which
+#    share one budget). Bounds how often a single course author can initiate a
+#    multi-video zip download.
 # Rate format: DRF ``UserRateThrottle`` rate string. See
 # https://www.django-rest-framework.org/api-guide/throttling/#setting-the-throttling-policy
 VIDEO_DOWNLOAD_RATE_LIMIT = '12/hour'
@@ -975,6 +977,9 @@ INSTALLED_APPS = [
     # Core apps that power libraries
     "openedx_content",
     *openedx_content_backcompat_apps_to_install(),
+
+    # Stores course Files in openedx_content (the replacement for the legacy contentstore)
+    "openedx.core.djangoapps.contentstore_shim",
 ]
 
 ### Apps only installed in some instances
@@ -1380,6 +1385,10 @@ SPECTACULAR_SETTINGS = {
         'ContentTypeEnum': ['video/mp4', 'video/webm', 'video/ogg'],
         'VideoUploadContentTypeEnum':
             'cms.djangoapps.contentstore.rest_api.v1.serializers.video_uploads.SUPPORTED_UPLOAD_CONTENT_TYPES',
+        # Generic StatusEnum and TypeEnum names would move to whichever
+        # serializer next claims a status or type choice field.
+        'CourseOptimizerStatusEnum': 'cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service.RUN_STATES',
+        'CourseOptimizerLinkTypeEnum': ['course_content', 'course_updates', 'handouts', 'custom_pages'],
     },
     # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
     # than drf-spectacular's default unpinned jsdelivr CDN URLs.
