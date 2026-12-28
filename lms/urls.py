@@ -60,13 +60,12 @@ RENDER_VIDEO_XBLOCK_NAME = 'render_public_video_xblock'
 RENDER_VIDEO_XBLOCK_EMBED_NAME = 'render_public_video_xblock_embed'
 COURSE_PROGRESS_NAME = 'progress'
 
-if settings.DEBUG or settings.ENABLE_DJANGO_ADMIN_SITE:
-    django_autodiscover()
-    admin.site.site_header = _('LMS Administration')
-    admin.site.site_title = admin.site.site_header
+django_autodiscover()
+admin.site.site_header = _('LMS Administration')
+admin.site.site_title = admin.site.site_header
 
-    if password_policy_compliance.should_enforce_compliance_on_login():
-        admin.site.login_form = PasswordPolicyAwareAdminAuthForm
+if password_policy_compliance.should_enforce_compliance_on_login():
+    admin.site.login_form = PasswordPolicyAwareAdminAuthForm
 
 # Custom error pages
 # These are used by Django to render these error codes. Do not remove.
@@ -787,24 +786,21 @@ if settings.ENABLE_STUDENT_HISTORY_VIEW:
         ),
     ]
 
-if settings.DEBUG or settings.ENABLE_DJANGO_ADMIN_SITE:
-    # Jasmine and admin
-
-    # The password pages in the admin tool are disabled so that all password
-    # changes go through our user portal and follow complexity requirements.
-    # The form to change another user's password is conditionally enabled
-    # for backwards compatibility.
-    if not settings.ENABLE_CHANGE_USER_PASSWORD_ADMIN:
-        urlpatterns += [
-            re_path(r'^admin/auth/user/\d+/password/$', handler404),
-        ]
+# The password pages in the admin tool are disabled so that all password
+# changes go through our user portal and follow complexity requirements.
+# The form to change another user's password is conditionally enabled
+# for backwards compatibility.
+if not settings.ENABLE_CHANGE_USER_PASSWORD_ADMIN:
     urlpatterns += [
-        path('admin/password_change/', handler404),
-        # We are enforcing users to login through third party auth in site's
-        # login page so we are disabling the admin panel's login page.
-        path('admin/login/', redirect_to_lms_login),
-        path('admin/', admin.site.urls),
+        re_path(r'^admin/auth/user/\d+/password/$', handler404),
     ]
+urlpatterns += [
+    path('admin/password_change/', handler404),
+    # We are enforcing users to login through third party auth in site's
+    # login page so we are disabling the admin panel's login page.
+    path('admin/login/', redirect_to_lms_login),
+    path('admin/', admin.site.urls),
+]
 
 if configuration_helpers.get_value('ENABLE_BULK_ENROLLMENT_VIEW', settings.ENABLE_BULK_ENROLLMENT_VIEW):
     urlpatterns += [

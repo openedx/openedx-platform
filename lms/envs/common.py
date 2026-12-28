@@ -140,16 +140,6 @@ ENABLE_DISCUSSION_EMAIL_DIGEST = False
 # .. toggle_tickets: https://github.com/openedx/edx-platform/pull/14729
 ENABLE_UNICODE_USERNAME = False
 
-# .. toggle_name: settings.ENABLE_DJANGO_ADMIN_SITE
-# .. toggle_implementation: DjangoSetting
-# .. toggle_default: True
-# .. toggle_description: Set to False if you want to disable Django's admin site.
-# .. toggle_use_cases: open_edx
-# .. toggle_creation_date: 2013-09-26
-# .. toggle_warning: It is not recommended to disable this feature as there are many settings available on
-#  Django's admin site and will be inaccessible to the superuser.
-# .. toggle_tickets: https://github.com/openedx/edx-platform/pull/829
-ENABLE_DJANGO_ADMIN_SITE = True
 ENABLE_LMS_MIGRATION = False
 
 # .. toggle_name: ENABLE_FORUM_DAILY_DIGEST
