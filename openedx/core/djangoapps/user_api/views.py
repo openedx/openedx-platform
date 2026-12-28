@@ -32,6 +32,10 @@ from openedx.core.lib.api.view_utils import require_post_params
 class UserViewSet(viewsets.ReadOnlyModelViewSet):
     """
     DRF class for interacting with the User ORM object
+
+    Deprecated: retired without replacement, with the rest of the user
+    directory endpoints. Removal is tracked in the User API v1 entries on
+    https://github.com/openedx/openedx-platform/issues/39128.
     """
 
     permission_classes = (ApiKeyHeaderPermission,)
@@ -44,6 +48,10 @@ class UserViewSet(viewsets.ReadOnlyModelViewSet):
 class ForumRoleUsersListView(generics.ListAPIView):
     """
     Forum roles are represented by a list of user dicts
+
+    Deprecated: retired without replacement, with the rest of the user
+    directory endpoints. Removal is tracked in the User API v1 entries on
+    https://github.com/openedx/openedx-platform/issues/39128.
     """
 
     permission_classes = (ApiKeyHeaderPermission,)
@@ -68,6 +76,10 @@ class ForumRoleUsersListView(generics.ListAPIView):
 class UserPreferenceViewSet(viewsets.ReadOnlyModelViewSet):
     """
     DRF class for interacting with the UserPreference ORM
+
+    Deprecated: retired without replacement, with the rest of the user
+    directory endpoints. Removal is tracked in the User API v1 entries on
+    https://github.com/openedx/openedx-platform/issues/39128.
     """
 
     permission_classes = (ApiKeyHeaderPermission,)
@@ -82,6 +94,10 @@ class UserPreferenceViewSet(viewsets.ReadOnlyModelViewSet):
 class PreferenceUsersListView(generics.ListAPIView):
     """
     DRF class for listing a user's preferences
+
+    Deprecated: retired without replacement, with the rest of the user
+    directory endpoints. Removal is tracked in the User API v1 entries on
+    https://github.com/openedx/openedx-platform/issues/39128.
     """
 
     permission_classes = (ApiKeyHeaderPermission,)
