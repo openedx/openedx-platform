@@ -27,7 +27,6 @@ function parameterized_suite(label, globalPageOptions) {
             mockXBlockEditorHtml = readFixtures('templates/mock/mock-xblock-editor.underscore'),
             mockXBlockVisibilityEditorHtml = readFixtures('templates/mock/mock-xblock-visibility-editor.underscore'),
             PageClass = globalPageOptions.page,
-            pagedSpecificTests = globalPageOptions.pagedSpecificTests,
             hasVisibilityEditor = globalPageOptions.hasVisibilityEditor,
             hasMoveModal = globalPageOptions.hasMoveModal;
 
@@ -401,11 +400,6 @@ function parameterized_suite(label, globalPageOptions) {
                         null);
                     AjaxHelpers.respondWithNoContent(requests);
 
-                    // then handle the request to refresh the preview
-                    if (globalPageOptions.requiresPageRefresh) {
-                        handleContainerPageRefresh(requests);
-                    }
-
                     // final request to refresh the xblock info
                     AjaxHelpers.expectJsonRequest(requests, 'GET', '/xblock/locator-container');
                     AjaxHelpers.respondWithJson(requests, {});
@@ -414,13 +408,11 @@ function parameterized_suite(label, globalPageOptions) {
                 deleteComponentWithSuccess = function(componentIndex) {
                     deleteComponent(componentIndex);
 
-                    // verify the new list of components within the group (unless reloading)
-                    if (!globalPageOptions.requiresPageRefresh) {
-                        expectComponents(
-                            getGroupElement(),
-                            _.without(allComponentsInGroup, allComponentsInGroup[componentIndex])
-                        );
-                    }
+                    // verify the new list of components within the group
+                    expectComponents(
+                        getGroupElement(),
+                        _.without(allComponentsInGroup, allComponentsInGroup[componentIndex])
+                    );
                 };
 
                 it('can delete the first xblock', function() {
@@ -446,11 +438,6 @@ function parameterized_suite(label, globalPageOptions) {
                     // expect the second to last request to be a delete of the xblock
                     AjaxHelpers.expectJsonRequest(requests, 'DELETE', '/xblock/locator-broken-javascript');
                     AjaxHelpers.respondWithNoContent(requests);
-
-                    // handle the refresh request for pages that require a full refresh on delete
-                    if (globalPageOptions.requiresPageRefresh) {
-                        handleContainerPageRefresh(requests);
-                    }
 
                     // expect the last request to be a fetch of the xblock info for the parent container
                     AjaxHelpers.expectJsonRequest(requests, 'GET', '/xblock/locator-container');
@@ -566,49 +553,6 @@ function parameterized_suite(label, globalPageOptions) {
                     expect(refreshXBlockSpies).not.toHaveBeenCalled();
                     EditHelpers.verifyNotificationShowing(notificationSpy, /Duplicating/);
                 });
-            });
-
-            describe('Previews', function() {
-                var getButtonIcon, getButtonText;
-
-                // eslint-disable-next-line no-shadow
-                getButtonIcon = function(containerPage) {
-                    return containerPage.$('.action-toggle-preview .fa');
-                };
-
-                // eslint-disable-next-line no-shadow
-                getButtonText = function(containerPage) {
-                    return containerPage.$('.action-toggle-preview .preview-text').text().trim();
-                };
-
-                if (pagedSpecificTests) {
-                    it('has no text on the preview button to start with', function() {
-                        containerPage = getContainerPage();
-                        expect(getButtonIcon(containerPage)).toHaveClass('fa-refresh');
-                        expect(getButtonIcon(containerPage).parent()).toHaveClass('is-hidden');
-                        expect(getButtonText(containerPage)).toBe('');
-                    });
-
-                    var updatePreviewButtonTest = function(show_previews, expected_text) {
-                        it('can set preview button to "' + expected_text + '"', function() {
-                            containerPage = getContainerPage();
-                            containerPage.updatePreviewButton(show_previews);
-                            expect(getButtonText(containerPage)).toBe(expected_text);
-                        });
-                    };
-
-                    updatePreviewButtonTest(true, 'Hide Previews');
-                    updatePreviewButtonTest(false, 'Show Previews');
-
-                    it('triggers underlying view togglePreviews when preview button clicked', function() {
-                        containerPage = getContainerPage();
-                        containerPage.render();
-                        spyOn(containerPage.xblockView, 'togglePreviews');
-
-                        containerPage.$('.toggle-preview-button').click();
-                        expect(containerPage.xblockView.togglePreviews).toHaveBeenCalled();
-                    });
-                }
             });
 
             describe('createNewComponent ', function() {
@@ -852,11 +796,9 @@ function parameterized_suite(label, globalPageOptions) {
 parameterized_suite('Non paged',
     {
         page: ContainerPage,
-        requiresPageRefresh: false,
         initial: 'templates/mock/mock-container-xblock.underscore',
         addResponse: 'templates/mock/mock-xblock.underscore',
         hasVisibilityEditor: true,
-        pagedSpecificTests: false,
         hasMoveModal: true
     }
 );

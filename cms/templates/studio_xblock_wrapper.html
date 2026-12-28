@@ -78,9 +78,6 @@ can_unlink = upstream_info.upstream_ref and not upstream_info.top_level_parent_k
 
 <header class="xblock-header xblock-header-${xblock.category} ${'is-hidden' if is_loading else ''}">
     <div class="xblock-header-primary
-    % if not show_preview:
-        is-collapsed
-    % endif
     "
     use-new-editor-pdf = ${use_new_editor_pdf}
     use-video-gallery-flow = ${use_new_video_gallery_flow}
@@ -221,11 +218,7 @@ can_unlink = upstream_info.upstream_ref and not upstream_info.top_level_parent_k
                                             <a class="manage-tags-button" href="#" role="button">${_("Manage Tags")}</a>
                                         </li>
                                     % endif
-                                    % if is_course and can_edit:
-                                        <!--
-                                            Only show the "Copy to Clipboard" button for xblocks inside courses since
-                                            the copy/paste functionality is not yet implemented for LibraryContent.
-                                        -->
+                                    % if can_edit:
                                         <li class="nav-item">
                                             <a class="copy-button" href="#" role="button">${_("Copy to Clipboard")}</a>
                                         </li>
@@ -283,7 +276,6 @@ can_unlink = upstream_info.upstream_ref and not upstream_info.top_level_parent_k
     <div class="wrapper-xblock-message xblock-validation-messages" data-locator="${xblock.location}"/>
 % endif
 
-% if show_preview:
     % if is_root or not xblock_url:
         % if not is_root and language:
             <article class="xblock-render" lang="${language}">
@@ -297,7 +289,6 @@ can_unlink = upstream_info.upstream_ref and not upstream_info.top_level_parent_k
         ${content | n, decode.utf8}
         </div>
     % endif
- % endif
 
 % if not is_root:
     <!-- footer for xblock_aside -->

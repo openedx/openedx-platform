@@ -280,27 +280,6 @@ def xblock_view_handler(request, usage_key_string, view_name): # pylint: disable
                 if view_name == "reorderable_container_child_preview":
                     reorderable_items.add(xblock.location)
 
-                paging = None
-                try:
-                    if request.GET.get("enable_paging", "false") == "true":
-                        paging = {
-                            "page_number": int(request.GET.get("page_number", 0)),
-                            "page_size": int(request.GET.get("page_size", 0)),
-                        }
-                except ValueError:
-                    return HttpResponse(
-                        content="Couldn't parse paging parameters: enable_paging: "
-                        "{}, page_number: {}, page_size: {}".format(
-                            request.GET.get("enable_paging", "false"),
-                            request.GET.get("page_number", 0),
-                            request.GET.get("page_size", 0),
-                        ),
-                        status=400,
-                        content_type="text/plain",
-                    )
-
-                force_render = request.GET.get("force_render", None)
-
                 # Fetch tags of xblock and children components
                 tags_count_map = {}
                 if not is_tagging_feature_disabled():
@@ -320,8 +299,6 @@ def xblock_view_handler(request, usage_key_string, view_name): # pylint: disable
                         if (view_name == "container_preview")
                         else None,
                         "reorderable_items": reorderable_items,
-                        "paging": paging,
-                        "force_render": force_render,
                         "item_url": "/container/{usage_key}",
                         "tags_count_map": tags_count_map,
                     }

@@ -95,13 +95,6 @@ def is_unit(xblock, parent_xblock=None):
     return False
 
 
-def is_library_content(xblock):
-    """
-    Returns true if the specified xblock is library content.
-    """
-    return xblock.category == 'library_content'
-
-
 def get_parent_if_split_test(xblock):
     """
     Returns the parent of the specified xblock if it is a split test, otherwise returns None.

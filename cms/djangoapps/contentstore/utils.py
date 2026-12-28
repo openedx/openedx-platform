@@ -2365,8 +2365,6 @@ def get_xblock_render_error(request, xblock):
             "can_edit": can_edit,
             "root_xblock": xblock,
             "reorderable_items": set(),
-            "paging": None,
-            "force_render": None,
             "item_url": "/container/{block.location}",
             "tags_count_map": {},
         }

@@ -39,12 +39,6 @@
                             <span class="action-button-text">Add Component</span>
                         </a>
                    </li>
-                   <li class="action-item action-toggle-preview nav-item">
-                       <a href="#" class="button button-toggle-preview action-button toggle-preview-button is-hidden">
-                           <span class="icon fa fa-refresh" aria-hidden="true"></span>
-                           <span class="action-button-text preview-text"></span>
-                       </a>
-                   </li>
                 </ul>
             </nav>
         </header>
