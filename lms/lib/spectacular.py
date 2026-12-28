@@ -40,6 +40,8 @@ SCHEMA_PATH_PATTERNS = (
 SUPERSEDED_USER_PATHS = (
     "/api/user/v1/preferences/time_zones/",  # → /api/user/v2/time_zones/
     "/user_api/v1/preferences/time_zones/",  # the same view at its legacy mount
+    "/api/user/v1/me",                       # → /api/user/v2/accounts/me/
+    "/api/user/v1/accounts",                 # → /api/user/v2/accounts/
     # The user directory and stored preferences, retired without replacement:
     # they were built for the forum digest notifier, archived in 2020. Each is
     # served at /api/user/v1/ and at its legacy /user_api/v1/ mount.
