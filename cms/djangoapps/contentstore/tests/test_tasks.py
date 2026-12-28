@@ -22,7 +22,6 @@ from organizations.models import OrganizationCourse
 from organizations.tests.factories import OrganizationFactory
 from user_tasks.models import UserTaskArtifact, UserTaskStatus
 
-from cms.djangoapps.contentstore.tests.test_libraries import LibraryTestCase
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from common.djangoapps.course_action_state.models import CourseRerunState
 from common.djangoapps.student.tests.factories import UserFactory
@@ -129,25 +128,6 @@ class ExportCourseTestCase(CourseTestCase):
 
 
 @override_settings(CONTENTSTORE=TEST_DATA_CONTENTSTORE)
-class ExportLibraryTestCase(LibraryTestCase):
-    """
-    Tests of the export_olx task applied to libraries
-    """
-
-    def test_success(self):
-        """
-        Verify that a routine library export task succeeds
-        """
-        key = str(self.lib_key)
-        result = export_olx.delay(self.user.id, key, 'en')
-        status = UserTaskStatus.objects.get(task_id=result.id)
-        self.assertEqual(status.state, UserTaskStatus.SUCCEEDED)  # noqa: PT009
-        artifacts = UserTaskArtifact.objects.filter(status=status)
-        self.assertEqual(len(artifacts), 1)  # noqa: PT009
-        output = artifacts[0]
-        self.assertEqual(output.name, 'Output')  # noqa: PT009
-
-
 @override_settings(CONTENTSTORE=TEST_DATA_CONTENTSTORE)
 class RerunCourseTaskTestCase(CourseTestCase):  # pylint: disable=missing-class-docstring
 

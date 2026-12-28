@@ -9,11 +9,9 @@ from unittest.mock import patch
 
 import ddt
 from django.test.utils import override_settings
-from django.urls import reverse
 
-from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient, CourseTestCase, parse_json
+from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient, CourseTestCase
 from cms.djangoapps.course_creators.models import CourseCreator
-from xmodule.modulestore.tests.factories import LibraryFactory  # pylint: disable=wrong-import-order
 
 from ..course import get_allowed_organizations_for_libraries
 
@@ -30,24 +28,6 @@ class UnitTestLibraries(CourseTestCase):
 
         self.client = AjaxEnabledTestClient()
         self.client.login(username=self.user.username, password=self.user_password)
-
-    def test_component_limits(self):
-        """
-        Test that component limits in libraries are respected.
-        """
-        with self.settings(MAX_BLOCKS_PER_CONTENT_LIBRARY=1):
-            library = LibraryFactory.create()
-            data = {
-                'parent_locator': str(library.location),
-                'category': 'html'
-            }
-            response = self.client.ajax_post(reverse('xblock_handler'), data)
-            self.assertEqual(response.status_code, 200)  # noqa: PT009
-
-            # Adding another component should cause failure:
-            response = self.client.ajax_post(reverse('xblock_handler'), data)
-            self.assertEqual(response.status_code, 400)  # noqa: PT009
-            self.assertIn('cannot have more than 1 component', parse_json(response)['error'])  # noqa: PT009
 
     def test_allowed_organizations_for_library(self):
         """

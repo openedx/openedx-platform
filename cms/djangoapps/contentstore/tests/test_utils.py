@@ -9,7 +9,7 @@ import ddt
 from django.test import TestCase
 from django.test.utils import override_settings
 from opaque_keys.edx.keys import CourseKey
-from opaque_keys.edx.locator import CourseLocator, LibraryLocator
+from opaque_keys.edx.locator import CourseLocator
 from openedx_events.testing import OpenEdxEventsTestMixin
 from path import Path as path
 from pytz import UTC
@@ -654,14 +654,6 @@ class ValidateCourseOlxTests(CourseTestCase):
         self.status = UserTaskStatus.objects.create(
             user=self.user, task_id=str(uuid4()), task_class='sample_task', name='CourseImport', total_steps=4
         )
-
-    def test_with_library_locator(self, mock_olxcleaner_validate):
-        """
-        Tests that olx is validation is skipped with library locator.
-        """
-        library_key = LibraryLocator(org='TestOrg', library='TestProbs')
-        self.assertTrue(validate_course_olx(library_key, self.toy_course_path, self.status))  # noqa: PT009
-        self.assertFalse(mock_olxcleaner_validate.called)  # noqa: PT009
 
     def test_config_settings_enabled(self, mock_olxcleaner_validate):
         """
