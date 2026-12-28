@@ -14,6 +14,9 @@ from openedx.core.djangolib.testing.utils import skip_unless_lms
 class BarrierList(list):
     """
     A list whose extend() and remove() wait until a second thread calls one of them too.
+
+    Code that works on a copy never calls either one, so the barrier only comes into play if
+    the in-place changes come back. Both threads then change the list at the same moment.
     """
 
     def __init__(self, items, barrier):
@@ -74,7 +77,14 @@ class RegistrationFieldOrderTest(TestCase):
 
     def test_fields_context_on_two_threads_keeps_year_of_birth_in_setting(self):
         field_order = BarrierList(RegistrationFieldsContext.EXTRA_FIELDS, threading.Barrier(2, timeout=2))
-        with override_settings(REGISTRATION_FIELD_ORDER=field_order, ENABLE_COPPA_COMPLIANCE=True):
-            errors = run_in_two_threads(RegistrationFieldsContext)
+        contexts = []
+        with override_settings(
+            REGISTRATION_FIELD_ORDER=field_order,
+            REGISTRATION_EXTRA_FIELDS={'year_of_birth': 'required'},
+            ENABLE_COPPA_COMPLIANCE=True,
+        ):
+            errors = run_in_two_threads(lambda: contexts.append(RegistrationFieldsContext()))
         assert not errors
         assert 'year_of_birth' in field_order
+        # Neither form shows the field, so the flag above was in effect.
+        assert all('year_of_birth' not in context.valid_fields for context in contexts)
