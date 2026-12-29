@@ -2182,6 +2182,7 @@ SPECTACULAR_SETTINGS = {
     # A generic ScopeEnum name would move to whichever serializer next claims a scope choice field.
     'ENUM_NAME_OVERRIDES': {
         'RetirementErasureScopeEnum': ['lms_core', 'lms_misc'],
+        'RetirementCleanupOutcomeEnum': ['deleted', 'skipped', 'already_absent'],
     },
     # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
     # than drf-spectacular's default unpinned jsdelivr CDN URLs, keeping them

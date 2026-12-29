@@ -782,6 +782,9 @@ class AccountRetirementPartnerReportView(ViewSet):
 
         Deletes UserRetirementPartnerReportingStatus objects for a list of users
         that have been reported on.
+
+        Superseded by POST /api/user/v2/retirement_partner_report_cleanups/.
+        Its removal is tracked on https://github.com/openedx/openedx-platform/issues/39128
         """
         usernames = [u["original_username"] for u in request.data]
 
@@ -1057,6 +1060,9 @@ class AccountRetirementStatusView(ViewSet):
         ```
 
         Redacts and then deletes a batch of retirement requests by username.
+
+        Superseded by POST /api/user/v2/retirement_cleanups/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128
         """
         try:
             usernames = request.data["usernames"]

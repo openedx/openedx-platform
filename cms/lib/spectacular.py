@@ -63,6 +63,8 @@ SUPERSEDED_PATHS = (
     "/api/user/v1/accounts/retire/",  # → /api/user/v2/retirements/{username}/erasures/
     "/api/user/v1/accounts/retire_misc/",  # → /api/user/v2/retirements/{username}/erasures/
     "/api/user/v1/accounts/retirement_partner_report/",  # → /api/user/v2/retirement_partner_reports/
+    "/api/user/v1/accounts/retirement_partner_report_cleanup/",  # → /api/user/v2/retirement_partner_report_cleanups/
+    "/api/user/v1/accounts/retirement_cleanup/",  # → /api/user/v2/retirement_cleanups/
     # The user directory and stored preferences, retired without replacement:
     # they were built for the forum digest notifier, archived in 2020.
     "/api/user/v1/users/",
