@@ -7,7 +7,8 @@ import os
 
 from django.conf import settings
 from django.core.checks import Error, Tags, register
-from edx_toggles.toggles import SettingToggle
+
+from openedx.core.djangoapps.theming.helpers import ENABLE_COMPREHENSIVE_THEMING
 
 
 @register(Tags.compatibility)
@@ -24,7 +25,7 @@ def check_comprehensive_theme_settings(app_configs, **kwargs):  # pylint: disabl
     Returns:
         List of any Errors.
     """
-    if not SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False).is_enabled():
+    if not ENABLE_COMPREHENSIVE_THEMING.is_enabled():
         # Only perform checks when comprehensive theming is enabled.
         return []
 
