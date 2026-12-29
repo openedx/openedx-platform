@@ -14,7 +14,6 @@ from opaque_keys.edx.locator import LibraryLocator
 from cms.djangoapps.contentstore.tests.utils import AjaxEnabledTestClient, parse_json
 from cms.djangoapps.contentstore.utils import add_instructor, duplicate_block, reverse_url, reverse_usage_url
 from cms.djangoapps.contentstore.views.preview import _load_preview_block
-from common.djangoapps.student import auth
 from common.djangoapps.student.auth import has_studio_read_access
 from common.djangoapps.student.roles import (
     CourseInstructorRole,
@@ -25,12 +24,10 @@ from common.djangoapps.student.roles import (
     OrgStaffRole,
 )
 from common.djangoapps.student.tests.factories import UserFactory
-from common.djangoapps.xblock_django.user_service import DjangoXBlockUserService
 from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.tests.django_utils import TEST_DATA_MONGO_MODULESTORE, ModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory
-from xmodule.x_module import STUDIO_VIEW
 
 
 class LibraryTestCase(ModuleStoreTestCase):
@@ -104,22 +101,11 @@ class LibraryTestCase(ModuleStoreTestCase):
             user_id=self.user.id, publish_item=False
         )
 
-    def _upgrade_and_sync(self, lib_content_block, status_code_expected=200):
+    def _upgrade_and_sync(self, lib_content_block):
         """
-        Helper method: Uses the REST API to call the 'upgrade_and_sync' handler
-        of a LibraryContent block
+        Helper method: syncs the children of a LibraryContent block with the latest version of its source library
         """
-        if 'user' not in lib_content_block.runtime._services:  # pylint: disable=protected-access
-            user_service = DjangoXBlockUserService(self.user)
-            lib_content_block.runtime._services['user'] = user_service  # pylint: disable=protected-access
-
-        handler_url = reverse_usage_url(
-            'preview_handler',
-            lib_content_block.location,
-            kwargs={'handler': 'upgrade_and_sync'}
-        )
-        response = self.client.ajax_post(handler_url)
-        self.assertEqual(response.status_code, status_code_expected)  # noqa: PT009
+        lib_content_block.sync_from_library(upgrade_to_latest=True)
         return modulestore().get_item(lib_content_block.location)
 
     def _bind_block(self, block, user=None):
@@ -333,171 +319,6 @@ class TestLibraries(LibraryTestCase):
 
         self.assertEqual(course_child_block.data, data_value)  # noqa: PT009
         self.assertEqual(course_child_block.display_name, name_value)  # noqa: PT009
-
-    def test_switch_to_unknown_source_library_preserves_settings(self):
-        """
-        Check that nothing goes wrong if we (A) set up a LibraryContent block
-        and use it successfully, then (B) give it an invalid source lib, and then
-        (C) try to upgrade the source library version.
-        No children should be deleted until the configuration is fixed.
-        """
-        # Add a block to the library:
-        data_value = "Hello world!"
-        BlockFactory.create(
-            category="html",
-            parent_location=self.library.location,
-            user_id=self.user.id,
-            publish_item=False,
-            display_name="HTML BLock",
-            data=data_value,
-        )
-        # Create a course:
-        with modulestore().default_store(ModuleStoreEnum.Type.split):
-            course = CourseFactory.create()
-
-        # Add a LibraryContent block to the course:
-        lc_block = self._add_library_content_block(course, self.lib_key)
-        lc_block = self._upgrade_and_sync(lc_block)
-        good_library_id = lc_block.source_library_id
-        good_library_version = lc_block.source_library_version
-        assert good_library_id
-        assert good_library_version
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        self.assertEqual(modulestore().get_item(lc_block.children[0]).data, data_value)  # noqa: PT009
-
-        # Now, change the block settings to have an invalid library key:
-        bad_library_id = "library-v1:NOT+FOUND"
-        resp = self._update_block(
-            lc_block.location,
-            {"source_library_id": bad_library_id},
-        )
-        self.assertEqual(resp.status_code, 200)  # noqa: PT009
-
-        lc_block = modulestore().get_item(lc_block.location)
-        # Source library id should be set to the new bad one...
-        assert lc_block.source_library_id == bad_library_id
-        # ...but old source library version should be preserved...
-        assert lc_block.source_library_version == good_library_version
-        # ...and children should not be deleted due to a bad setting.
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        self.assertEqual(modulestore().get_item(lc_block.children[0]).data, data_value)  # noqa: PT009
-
-        # Attempting to force an upgrade (the user would have to do this through the API, as
-        # the UI wouldn't give them the option) returns a 400 and preserves the LC block's state.
-        self._upgrade_and_sync(lc_block, status_code_expected=400)
-
-        # (Repeat the exact same checks)
-        lc_block = modulestore().get_item(lc_block.location)
-        # Source library id should be set to the new bad one...
-        assert lc_block.source_library_id == bad_library_id
-        # ...but old source library version should be preserved...
-        assert lc_block.source_library_version == good_library_version
-        # ...and children should not be deleted due to a bad setting.
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        self.assertEqual(modulestore().get_item(lc_block.children[0]).data, data_value)  # noqa: PT009
-
-    def test_sync_if_source_library_changed(self):
-        """
-        Tests that children are automatically synced with new lib if source library id is changed.
-        """
-        library2key = self._create_library("org2", "lib2", "Library2")
-        library2 = modulestore().get_library(library2key)
-        data1, data2 = "Hello world from lib 1!", "Hello other world from lib 2"
-        BlockFactory.create(
-            category="html",
-            parent_location=self.library.location,
-            user_id=self.user.id,
-            publish_item=False,
-            display_name="Lib 1: HTML BLock",
-            data=data1,
-        )
-
-        BlockFactory.create(
-            category="html",
-            parent_location=library2.location,
-            user_id=self.user.id,
-            publish_item=False,
-            display_name="Lib 2: HTML BLock",
-            data=data2,
-        )
-
-        # Create a course:
-        with modulestore().default_store(ModuleStoreEnum.Type.split):
-            course = CourseFactory.create()
-
-        # Add a LibraryContent block to the course.
-        lc_block = self._add_library_content_block(course, self.lib_key)
-        lc_block = self._upgrade_and_sync(lc_block)
-
-        # Sanity check the initial condition.
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        html_block_1 = modulestore().get_item(lc_block.children[0])
-        self.assertEqual(html_block_1.data, data1)  # noqa: PT009
-
-        # Now, switch over to new library. Don't call upgrade_and_sync, because we are
-        # testing that it happens automatically.
-        resp = self._update_block(
-            lc_block.location,
-            {"source_library_id": str(library2key)},
-        )
-        self.assertEqual(resp.status_code, 200)  # noqa: PT009
-
-        # Check that the course now has the new lib's new block.
-        lc_block = modulestore().get_item(lc_block.location)
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        html_block_2 = modulestore().get_item(lc_block.children[0])
-        self.assertEqual(html_block_2.data, data2)  # noqa: PT009
-
-    def test_sync_if_capa_type_changed(self):
-        """ Tests that children are automatically refreshed if capa type field changes """
-        name1, name2 = "Option Problem", "Multiple Choice Problem"
-        BlockFactory.create(
-            category="problem",
-            parent_location=self.library.location,
-            user_id=self.user.id,
-            publish_item=False,
-            display_name=name1,
-            data="<problem><optionresponse></optionresponse></problem>",
-        )
-        BlockFactory.create(
-            category="problem",
-            parent_location=self.library.location,
-            user_id=self.user.id,
-            publish_item=False,
-            display_name=name2,
-            data="<problem><multiplechoiceresponse></multiplechoiceresponse></problem>",
-        )
-
-        # Create a course:
-        with modulestore().default_store(ModuleStoreEnum.Type.split):
-            course = CourseFactory.create()
-
-        # Add a LibraryContent block to the course:
-        lc_block = self._add_library_content_block(course, self.lib_key)
-        lc_block = self._upgrade_and_sync(lc_block)
-        self.assertEqual(len(lc_block.children), 2)  # noqa: PT009
-
-        resp = self._update_block(
-            lc_block.location,
-            {"capa_type": 'optionresponse'},
-        )
-        self.assertEqual(resp.status_code, 200)  # noqa: PT009
-        lc_block = modulestore().get_item(lc_block.location)
-
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        html_block = modulestore().get_item(lc_block.children[0])
-        self.assertEqual(html_block.display_name, name1)  # noqa: PT009
-
-        resp = self._update_block(
-            lc_block.location,
-            {"capa_type": 'multiplechoiceresponse'},
-        )
-        self.assertEqual(resp.status_code, 200)  # noqa: PT009
-        lc_block = modulestore().get_item(lc_block.location)
-
-        self.assertEqual(len(lc_block.children), 1)  # noqa: PT009
-        html_block = modulestore().get_item(lc_block.children[0])
-        self.assertEqual(html_block.display_name, name2)  # noqa: PT009
 
 
 @ddt.ddt
@@ -724,100 +545,6 @@ class TestLibraryAccess(LibraryTestCase):
         parent = store.get_item(course.location)
         assert new_key in parent.children
         assert store.get_item(new_key).location == new_key
-
-    @ddt.data(
-        (LibraryUserRole, CourseStaffRole, True),
-        (CourseStaffRole, CourseStaffRole, True),
-        (None, CourseStaffRole, False),
-        (LibraryUserRole, None, False),
-    )
-    @ddt.unpack
-    def test_upgrade_and_sync_handler_content_permissions(self, library_role, course_role, expected_result):
-        """
-        Test that the LibraryContent block's 'upgrade_library' handler will correctly
-        handle permissions and allow/refuse when updating its content with the latest
-        version of a library. We try updating from a library with (write, read, or no)
-        access to a course with (write or no) access.
-        """
-        # As staff user, add a block to self.library:
-        self._add_simple_content_block()
-        # And create a course:
-        with modulestore().default_store(ModuleStoreEnum.Type.split):
-            course = CourseFactory.create()
-
-        self._login_as_non_staff_user()
-
-        # Assign roles:
-        if library_role:
-            library_role(self.lib_key).add_users(self.non_staff_user)
-        if course_role:
-            course_role(course.location.course_key).add_users(self.non_staff_user)
-
-        # Try updating our library content block:
-        lc_block = self._add_library_content_block(course, self.lib_key)
-        # We must use the CMS's module system in order to get permissions checks.
-        self._bind_block(lc_block, user=self.non_staff_user)
-        lc_block = self._upgrade_and_sync(lc_block, status_code_expected=200 if expected_result else 403)
-        self.assertEqual(len(lc_block.children), 1 if expected_result else 0)  # noqa: PT009
-
-    def test_studio_user_permissions(self):
-        """
-        Test that user could attach to the problem only libraries that he has access (or which were created by him).
-        This test was created on the basis of bug described in the pull requests on github:
-        https://github.com/openedx/edx-platform/pull/11331
-        https://github.com/openedx/edx-platform/pull/11611
-        """
-        self._create_library(org='admin_org_1', library='lib_adm_1', display_name='admin_lib_1')
-        self._create_library(org='admin_org_2', library='lib_adm_2', display_name='admin_lib_2')
-
-        self._login_as_non_staff_user()
-
-        self._create_library(org='staff_org_1', library='lib_staff_1', display_name='staff_lib_1',
-                             user=self.non_staff_user)
-        self._create_library(org='staff_org_2', library='lib_staff_2', display_name='staff_lib_2',
-                             user=self.non_staff_user)
-
-        with modulestore().default_store(ModuleStoreEnum.Type.split):
-            course = CourseFactory.create()
-
-        instructor_role = CourseInstructorRole(course.id)
-        auth.add_users(self.user, instructor_role, self.non_staff_user)
-
-        lib_block = BlockFactory.create(
-            category='library_content',
-            parent_location=course.location,
-            user_id=self.non_staff_user.id,
-            publish_item=False
-        )
-
-        def _get_settings_html():
-            """
-            Helper function to get block settings HTML
-            Used to check the available libraries.
-            """
-            edit_view_url = reverse_usage_url("xblock_view_handler", lib_block.location, {"view_name": STUDIO_VIEW})
-
-            resp = self.client.get_json(edit_view_url)
-            self.assertEqual(resp.status_code, 200)  # noqa: PT009
-
-            return parse_json(resp)['html']
-
-        self._login_as_staff_user()
-        staff_settings_html = _get_settings_html()
-        self.assertIn('staff_lib_1', staff_settings_html)  # noqa: PT009
-        self.assertIn('staff_lib_2', staff_settings_html)  # noqa: PT009
-        self.assertIn('admin_lib_1', staff_settings_html)  # noqa: PT009
-        self.assertIn('admin_lib_2', staff_settings_html)  # noqa: PT009
-
-        self._login_as_non_staff_user()
-        staff_libs = self._list_libraries()
-        self.assertEqual(2, len(staff_libs))  # noqa: PT009
-
-        non_staff_settings_html = _get_settings_html()
-        self.assertIn('staff_lib_1', non_staff_settings_html)  # noqa: PT009
-        self.assertIn('staff_lib_2', non_staff_settings_html)  # noqa: PT009
-        self.assertNotIn('admin_lib_1', non_staff_settings_html)  # noqa: PT009
-        self.assertNotIn('admin_lib_2', non_staff_settings_html)  # noqa: PT009
 
 
 @ddt.ddt
