@@ -41,6 +41,7 @@ from openedx.core.djangoapps.catalog.tests.factories import CourseRunFactory as 
 from openedx.core.djangoapps.catalog.tests.factories import ProgramFactory
 from openedx.core.djangoapps.content.course_overviews.tests.factories import CourseOverviewFactory
 from openedx.core.djangoapps.site_configuration.tests.factories import SiteFactory
+from openedx.core.djangoapps.site_configuration.tests.test_util import with_site_configuration
 from xmodule.modulestore.tests.django_utils import TEST_DATA_SPLIT_MODULESTORE, SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import CourseFactory
 
@@ -122,7 +123,7 @@ class TestGetUserAccountConfirmationInfo(SharedModuleStoreTestCase):
         "django.conf.settings.SEND_ACTIVATION_EMAIL_URL",
         MOCK_SETTINGS["SEND_ACTIVATION_EMAIL_URL"],
     )
-    def test_email_url_support_link(self):
+    def test_email_url_configured(self):
         # Given an SEND_ACTIVATION_EMAIL_URL is supplied
         # When I get user account confirmation info
         user_account_confirmation_info = get_user_account_confirmation_info(self.user)
@@ -133,20 +134,44 @@ class TestGetUserAccountConfirmationInfo(SharedModuleStoreTestCase):
             self.MOCK_SETTINGS["SEND_ACTIVATION_EMAIL_URL"],
         )
 
-    @patch("lms.djangoapps.learner_home.views.configuration_helpers")
-    @patch("django.conf.settings.SUPPORT_SITE_LINK", MOCK_SETTINGS["SUPPORT_SITE_LINK"])
-    def test_email_url_support_fallback_link(self, mock_config_helpers):
+    @override_settings(
+        SEND_ACTIVATION_EMAIL_URL="",
+        SUPPORT_SITE_LINK=MOCK_SETTINGS["SUPPORT_SITE_LINK"],
+        LMS_ROOT_URL="https://lms.example.com",
+    )
+    def test_email_url_fallback(self):
         # Given an SEND_ACTIVATION_EMAIL_URL is NOT supplied
-        mock_config_helpers.get_value.return_value = None
-
         # When I get user account confirmation info
         user_account_confirmation_info = get_user_account_confirmation_info(self.user)
 
-        # Then sendEmailUrl falls back to SUPPORT_SITE_LINK
-        self.assertEqual(  # noqa: PT009
-            user_account_confirmation_info["sendEmailUrl"],
-            self.MOCK_SETTINGS["SUPPORT_SITE_LINK"],
+        # Then sendEmailUrl falls back to the LMS endpoint, even if there is a SUPPORT_SITE_LINK
+        assert user_account_confirmation_info["sendEmailUrl"] == (
+            "https://lms.example.com/api/send_account_activation_email"
         )
+
+    @override_settings(SEND_ACTIVATION_EMAIL_URL="", LMS_ROOT_URL="https://lms.example.com")
+    @with_site_configuration(configuration={"LMS_ROOT_URL": "https://site.example.com"})
+    def test_email_url_fallback_uses_site_root_url(self):
+        """The fallback uses the LMS_ROOT_URL from the site configuration, if there is one"""
+        user_account_confirmation_info = get_user_account_confirmation_info(self.user)
+
+        assert user_account_confirmation_info["sendEmailUrl"] == (
+            "https://site.example.com/api/send_account_activation_email"
+        )
+
+    @override_settings(SEND_ACTIVATION_EMAIL_URL="")
+    @patch("openedx.core.djangoapps.user_authn.api.views.compose_and_send_activation_email")
+    def test_email_url_fallback_sends_email(self, mock_send_email):
+        """A POST request to the fallback URL re-sends the activation email"""
+        user = UserFactory(password="password")
+        assert self.client.login(username=user.username, password="password")
+        user.is_active = False
+        user.save()
+
+        response = self.client.post(get_user_account_confirmation_info(user)["sendEmailUrl"])
+
+        assert response.status_code == 200
+        mock_send_email.assert_called_once()
 
 
 class TestGetEnrollments(SharedModuleStoreTestCase):
