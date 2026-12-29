@@ -10,6 +10,7 @@ from rest_framework import serializers
 from rest_framework.fields import ProhibitSurrogateCharactersValidator
 
 from lms.djangoapps.verify_student.models import ManualVerification, SoftwareSecurePhotoVerification
+from openedx.core.djangoapps.user_api.models import RetirementState
 from openedx.core.djangoapps.user_authn.views.registration_form import contains_html, contains_url
 
 
@@ -438,3 +439,51 @@ class RetirementSerializer(serializers.Serializer):  # pylint: disable=abstract-
     )
     created = serializers.DateTimeField(help_text="When retirement was requested.")
     modified = serializers.DateTimeField(help_text="When the record last changed.")
+
+
+class RetirementMoveSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """A move of one retirement to another step of the pipeline. A field not listed here is refused."""
+
+    new_state = serializers.CharField(help_text="Name of the pipeline step to move the retirement to.")
+    response = serializers.CharField(
+        allow_blank=True,
+        help_text="What happened, appended to the retirement's log.",
+    )
+    force = serializers.BooleanField(
+        default=False,
+        help_text="Move even to a step that does not come later, so that a step can be repeated.",
+    )
+
+    @property
+    def partial(self):
+        """Always false: a move is read whole, so ``new_state`` stays required for a PATCH."""
+        return False
+
+    @partial.setter
+    def partial(self, value):
+        """Ignore the flag DRF and the schema generator set for a PATCH."""
+
+    def to_internal_value(self, data):
+        """Refuse each field the move does not read, along with any unusable value."""
+        errors = {}
+        try:
+            value = super().to_internal_value(data)
+        except serializers.ValidationError as error:
+            errors = dict(error.detail)
+        unknown = [name for name in data if name not in self.fields] if isinstance(data, dict) else []
+        try:
+            # A refused name is echoed back, so it must be encodable.
+            for name in unknown:
+                ProhibitSurrogateCharactersValidator()(name)
+        except serializers.ValidationError as error:
+            raise serializers.ValidationError(serializers.as_serializer_error(error)) from error
+        errors.update({name: ["No such field."] for name in unknown})
+        if errors:
+            raise serializers.ValidationError(errors)
+        return value
+
+    def validate_new_state(self, value):
+        """Refuse a name no configured step holds, compared exactly."""
+        if value not in RetirementState.get_state_names_list():
+            raise serializers.ValidationError("No pipeline step has this name.")
+        return value

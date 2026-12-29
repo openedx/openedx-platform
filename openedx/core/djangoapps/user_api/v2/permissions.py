@@ -3,6 +3,8 @@
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 
+from openedx.core.djangoapps.user_api.accounts.permissions import CanCancelUserRetirement, CanRetireUser
+
 #: Name a signed-in caller may use to address their own account.
 OWN_ACCOUNT_NAME = "me"
 
@@ -35,3 +37,16 @@ class IsAccountOwnerOrStaffReader(BasePermission):
         if view.kwargs["username"] in (OWN_ACCOUNT_NAME, request.user.username):
             return True
         return request.method in SAFE_METHODS and request.user.is_staff and request.user.is_active
+
+
+class HasRetirementCapability(BasePermission):
+    """
+    Admits callers who may retire accounts, except to cancel a retirement.
+
+    Cancelling is a capability of its own, as on v1.
+    """
+
+    def has_permission(self, request, view):
+        """Ask for the capability the action needs."""
+        capability = CanCancelUserRetirement if view.action == "destroy" else CanRetireUser
+        return capability().has_permission(request, view)
