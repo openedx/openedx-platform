@@ -856,6 +856,10 @@ class CancelAccountRetirementStatusView(ViewSet):
 class AccountRetirementStatusView(ViewSet):
     """
     Provides API endpoints for managing the user retirement process.
+
+    GET /api/user/v1/accounts/{username}/retirement_status/ is superseded by
+    GET /api/user/v2/retirements/{username}/. Its removal is tracked on
+    https://github.com/openedx/openedx-platform/issues/39128
     """
 
     permission_classes = (

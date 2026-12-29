@@ -73,6 +73,7 @@ SUPERSEDED_USER_PATHS = (
     # publishes the first as current: it serves no replacement.
     "/api/user/v1/preferences/email_opt_in/",
     "/user_api/v1/preferences/email_opt_in/",
+    "/api/user/v1/accounts/{username}/retirement_status/",  # → /api/user/v2/retirements/{username}/
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the

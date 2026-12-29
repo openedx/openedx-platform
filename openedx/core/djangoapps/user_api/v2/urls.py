@@ -15,6 +15,7 @@ from .views import (
     IDVerificationStatusView,
     NameChangeViewSet,
     ProfileImageView,
+    RetirementViewSet,
 )
 
 app_name = "user_v2"
@@ -24,6 +25,8 @@ router.register("accounts", AccountViewSet, basename="account")
 router.register("email_opt_ins", EmailOptInViewSet, basename="email-opt-in")
 router.register("email_searches", EmailSearchViewSet, basename="email-search")
 router.register("name_changes", NameChangeViewSet, basename="name-change")
+# A retirement record is its own resource, addressed by the name the account was registered under.
+router.register("retirements", RetirementViewSet, basename="retirement")
 
 urlpatterns = [
     path("time_zones/", CountryTimeZoneListView.as_view(), name="time_zone_list"),

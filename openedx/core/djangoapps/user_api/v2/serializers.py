@@ -396,3 +396,45 @@ class AccountPreferencesSerializerExtension(OpenApiSerializerExtension):
             additionalProperties={"type": "string", **({"nullable": True} if is_update else {})},
             **({"minProperties": 1} if is_update else {}),
         )
+
+
+class RetirementProfileSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """The profile of an account a retirement record is about."""
+
+    id = serializers.IntegerField(help_text="Numeric identifier of the profile.")
+    name = serializers.CharField(help_text="Full name on the profile now, empty once it has been erased.")
+
+
+class RetirementAccountSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """The account a retirement record is about, as it is stored now."""
+
+    id = serializers.IntegerField(help_text="Numeric identifier of the account.")
+    username = serializers.CharField(help_text="Name the account is stored under now.")
+    email = serializers.CharField(help_text="Email address the account is stored under now.")
+    profile = RetirementProfileSerializer(allow_null=True, help_text="Null for an account without a profile.")
+
+
+class RetirementSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """
+    How far one account has been taken through the retirement pipeline.
+
+    The log of what happened at each step is not published.
+    """
+
+    id = serializers.IntegerField(help_text="Numeric identifier of the retirement record.")
+    user = RetirementAccountSerializer(help_text="The account being retired.")
+    original_username = serializers.CharField(help_text="Username when retirement was requested.")
+    original_email = serializers.CharField(help_text="Email address when retirement was requested.")
+    original_name = serializers.CharField(help_text="Full name when retirement was requested.")
+    retired_username = serializers.CharField(help_text="Hashed username that replaces the original one.")
+    retired_email = serializers.CharField(help_text="Hashed email address that replaces the original one.")
+    current_state = serializers.CharField(
+        source="current_state.state_name",
+        help_text="Name of the pipeline step the retirement stands at.",
+    )
+    last_state = serializers.CharField(
+        source="last_state.state_name",
+        help_text="Name of the pipeline step it stood at before this one.",
+    )
+    created = serializers.DateTimeField(help_text="When retirement was requested.")
+    modified = serializers.DateTimeField(help_text="When the record last changed.")
