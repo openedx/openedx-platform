@@ -1111,6 +1111,9 @@ class LMSAccountRetirementView(ViewSet):
         ```
 
         Retires the user with the given username in the LMS.
+
+        Superseded by POST /api/user/v2/retirements/{username}/erasures/ with `scope` `lms_misc`.
+        Its removal is tracked on https://github.com/openedx/openedx-platform/issues/39128
         """
 
         username = request.data["username"]
@@ -1172,6 +1175,9 @@ class AccountRetirementView(ViewSet):
 
         Retires the user with the given username.  This includes retiring this username, the associated email address,
         and any other PII associated with this user.
+
+        Superseded by POST /api/user/v2/retirements/{username}/erasures/ with `scope` `lms_core`.
+        Its removal is tracked on https://github.com/openedx/openedx-platform/issues/39128
         """
         username = request.data["username"]
 
