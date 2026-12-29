@@ -876,6 +876,9 @@ class AccountRetirementStatusView(ViewSet):
 
         Returns the list of RetirementStatus users in the given states that were
         created in the retirement queue at least `cool_off_days` ago.
+
+        Superseded by GET /api/user/v2/retirements/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128
         """
         try:
             cool_off_days = int(request.GET["cool_off_days"])
@@ -929,6 +932,9 @@ class AccountRetirementStatusView(ViewSet):
         RetirementStatus rows in the given state that were created in the
         retirement queue between the dates given. Date range is inclusive,
         so to get one day you would set both dates to that day.
+
+        Superseded by GET /api/user/v2/retirements/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128
         """
         try:
             start_date = (

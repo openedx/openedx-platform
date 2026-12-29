@@ -518,6 +518,7 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_email_searches_create",
             "v2_name_changes_create",
             "v2_name_changes_confirmations_create",
+            "v2_retirements_list",
             "v2_retirements_retrieve",
             "v2_accounts_verification_status_retrieve",
             "v2_accounts_verifications_list",

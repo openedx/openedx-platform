@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.db import transaction
+from django_filters.rest_framework import DjangoFilterBackend
 from django_ratelimit.core import is_ratelimited
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
@@ -60,6 +61,7 @@ from openedx.core.djangoapps.user_api.preferences.api import (
 from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
 from openedx.core.lib.api.parsers import MergePatchParser, TypedFileUploadParser
 
+from .filters import RetirementFilterSet, StrictOrderingFilter
 from .permissions import OWN_ACCOUNT_NAME, IsAccountOwnerOrStaffReader, IsStaffOrAbsent
 from .serializers import (
     AccountDetailQuerySerializer,
@@ -662,6 +664,23 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
 
 @extend_schema(tags=["user", "openedx-platform-sdk"])
 @extend_schema_view(
+    list=extend_schema(
+        summary="List retirement records",
+        description=(
+            "Returns a page of retirement records, in the order retirement was requested unless "
+            "`ordering` names other fields: `created`, `modified`, `original_username` or "
+            "`current_state` (the order of the pipeline steps), each optionally prefixed with `-`. "
+            "A query parameter the list does not read is refused. Admitted only to callers allowed "
+            "to retire accounts."
+        ),
+        responses={
+            200: RetirementSerializer(many=True),
+            400: _error("The query holds an unknown parameter or a value that cannot be used."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            404: _error("The page asked for does not exist."),
+        },
+    ),
     retrieve=extend_schema(
         summary="Get one retirement record",
         description=(
@@ -688,21 +707,43 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
     """
 
     permission_classes = (permissions.IsAuthenticated, CanRetireUser)
+    queryset = UserRetirementStatus.objects.select_related("user", "user__profile", "current_state", "last_state")
     serializer_class = RetirementSerializer
+    pagination_class = DefaultPagination
+    filter_backends = (DjangoFilterBackend, StrictOrderingFilter)
+    filterset_class = RetirementFilterSet
+    ordering_fields = ("created", "modified", "original_username", "current_state")
+    ordering = ("id",)
     lookup_field = "username"
     # The router's default lookup pattern excludes dots, which usernames allow.
     lookup_value_regex = settings.USERNAME_REGEX_PARTIAL
+
+    def list(self, request):
+        """Return a page of the retirement records the query selects."""
+        self._refuse_unknown_parameters(request)
+        page = self.paginate_queryset(self.filter_queryset(self.get_queryset()))
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
     def retrieve(self, request, username):
         """Return the retirement record this name addresses."""
         return Response(self.get_serializer(self._addressed_record(username)).data)
 
-    @staticmethod
-    def _addressed_record(username):
-        """Return the one retirement record this name addresses, refusing a name several share."""
-        records = UserRetirementStatus.objects.select_related(
-            "user", "user__profile", "current_state", "last_state",
+    def _refuse_unknown_parameters(self, request):
+        """Refuse a query parameter the list does not read, which would otherwise widen the answer."""
+        accepted = (
+            *self.filterset_class.base_filters,
+            StrictOrderingFilter.ordering_param,
+            self.paginator.page_query_param,
+            self.paginator.page_size_query_param,
         )
+        refusal = f"No such query parameter. Send any of: {', '.join(accepted)}."
+        unknown = {name: [refusal] for name in request.query_params if name not in accepted}
+        if unknown:
+            raise ValidationError(unknown)
+
+    def _addressed_record(self, username):
+        """Return the one retirement record this name addresses, refusing a name several share."""
+        records = self.get_queryset()
         # Compared again here because the database collation may ignore case.
         requested = [
             record for record in records.filter(original_username=username)
