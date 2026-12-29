@@ -15,6 +15,8 @@ from .views import (
     IDVerificationStatusView,
     NameChangeViewSet,
     ProfileImageView,
+    RetirementCleanupViewSet,
+    RetirementPartnerReportCleanupViewSet,
     RetirementPartnerReportViewSet,
     RetirementViewSet,
 )
@@ -30,6 +32,13 @@ router.register("name_changes", NameChangeViewSet, basename="name-change")
 router.register("retirements", RetirementViewSet, basename="retirement")
 # A queue of its own: an entry outlives the retirement record it was made from.
 router.register("retirement_partner_reports", RetirementPartnerReportViewSet, basename="retirement-partner-report")
+# A batch disposal has no single resource to address, so each has a collection to post to.
+router.register("retirement_cleanups", RetirementCleanupViewSet, basename="retirement-cleanup")
+router.register(
+    "retirement_partner_report_cleanups",
+    RetirementPartnerReportCleanupViewSet,
+    basename="retirement-partner-report-cleanup",
+)
 
 urlpatterns = [
     path("time_zones/", CountryTimeZoneListView.as_view(), name="time_zone_list"),

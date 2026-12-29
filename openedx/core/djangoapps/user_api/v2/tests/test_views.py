@@ -525,6 +525,8 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_retirements_erasures_create",
             "v2_retirement_partner_reports_create",
             "v2_retirement_partner_reports_update",
+            "v2_retirement_cleanups_create",
+            "v2_retirement_partner_report_cleanups_create",
             "v2_accounts_verification_status_retrieve",
             "v2_accounts_verifications_list",
             "v2_accounts_profile_image_create",

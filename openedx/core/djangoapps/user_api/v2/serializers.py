@@ -542,3 +542,52 @@ class RetirementPartnerReportSerializer(serializers.Serializer):  # pylint: disa
 
 class NoBodySerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
     """A request that takes no body: any field sent is refused."""
+
+
+class RetirementCleanupRequestSerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
+    """The accounts whose finished entries are to be deleted. A field not listed here is refused."""
+
+    usernames = serializers.ListField(
+        child=serializers.CharField(trim_whitespace=False),
+        allow_empty=False,
+        help_text=(
+            "Usernames the accounts had when retirement was requested, compared exactly as "
+            "spelled. A name sent twice is answered once."
+        ),
+    )
+
+    def to_internal_value(self, data):
+        """Report a refused name under its position in the list, as in ``usernames[1]``."""
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError as error:
+            errors = dict(error.detail)
+            positions = errors.get("usernames")
+            if isinstance(positions, dict):
+                del errors["usernames"]
+                errors.update({f"usernames[{index}]": messages for index, messages in positions.items()})
+            raise serializers.ValidationError(errors) from error
+
+    def validate_usernames(self, value):
+        """Return each name once, in the order first sent."""
+        return list(dict.fromkeys(value))
+
+
+class RetirementCleanupResultSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """What a cleanup did about one of the names sent."""
+
+    username = serializers.CharField(help_text="The name, as sent.")
+    outcome = serializers.ChoiceField(
+        choices=("deleted", "skipped", "already_absent"),
+        help_text=(
+            "`deleted`: what was finished under the name is now deleted. `skipped`: the name is "
+            "held, but by nothing finished, so nothing was deleted. `already_absent`: nothing is "
+            "held under the name, as when a request is sent again."
+        ),
+    )
+
+
+class RetirementCleanupSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """What a cleanup did, name by name."""
+
+    results = RetirementCleanupResultSerializer(many=True, help_text="One result per name, in the order sent.")

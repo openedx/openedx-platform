@@ -13,6 +13,8 @@ from django.contrib.auth.models import Permission, User  # pylint: disable=impor
 from django.contrib.sites.models import Site
 from django.core.cache import cache
 from django.db import connection
+from django.db.models.query import QuerySet
+from django.db.models.signals import pre_delete
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -1850,3 +1852,453 @@ class RetirementPartnerReportParityTests(APITestCase):
             assert [report["original_username"] for report in reports] == [f"{version}-first"]
             marked[version] = taken()
         assert marked == {"v1": {"v1-first", "v1-late"}, "v2": {"v2-first"}}
+
+
+CLEANUP_URL = "/api/user/v2/retirement_cleanups/"
+REPORT_CLEANUP_URL = "/api/user/v2/retirement_partner_report_cleanups/"
+CLEANUP_URLS = (CLEANUP_URL, REPORT_CLEANUP_URL)
+
+
+def complete_state():
+    """Return the COMPLETE step, creating it where the fixture has not."""
+    return RetirementState.objects.get_or_create(
+        state_name="COMPLETE",
+        defaults={"state_execution_order": 30, "required": True, "is_dead_end_state": True},
+    )[0]
+
+
+def retiring(name, state):
+    """
+    Return a retirement record requested under ``name``, standing at ``state``.
+
+    The name is written by queryset update: registration refuses a retired name,
+    so records that share one come only from older data.
+    """
+    record = create_retirement_status(UserFactory(), state=state)
+    UserRetirementStatus.objects.filter(id=record.id).update(original_username=name)
+    return UserRetirementStatus.objects.get(id=record.id)
+
+
+def stored_report(name, **fields):
+    """Return a partner report under ``name``, which may be one an older report already holds."""
+    entry = queue(UserFactory(), **fields)
+    UserRetirementPartnerReportingStatus.objects.filter(id=entry.id).update(original_username=name)
+    return UserRetirementPartnerReportingStatus.objects.get(id=entry.id)
+
+
+def records_left():
+    """Return every retirement record as it is stored."""
+    return list(UserRetirementStatus.objects.order_by("id").values())
+
+
+def answered(response):
+    """Return the name and outcome of each result, in the order answered."""
+    assert response.status_code == 200, response.content
+    assert set(response.json()) == {"results"}
+    return [(result["username"], result["outcome"]) for result in response.json()["results"]]
+
+
+class _CleanupTestCase(_RetirementTestCase):
+    """One finished and one unfinished entry of each kind, on top of the shared callers."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.states["COMPLETE"] = complete_state()
+        cls.done = retiring("done.a", cls.states["COMPLETE"])
+        cls.other = retiring("other", cls.states["COMPLETE"])
+        cls.taken_report = stored_report("done.a", is_being_processed=True)
+        cls.waiting_report = stored_report("waiting")
+
+    def clean(self, names, url=CLEANUP_URL, caller="worker", scheme="jwt"):
+        """Ask for the entries under ``names`` to be cleaned up, as ``caller``."""
+        return self.change_as(caller, scheme, "post", url, {"usernames": names})
+
+    def everything(self):
+        """Return every row a cleanup could touch."""
+        return self.stored() + [queued()]
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementCleanupRequestTests(_CleanupTestCase):
+    """Who may call the two cleanups, and what a request to them may hold."""
+
+    @ddt.data(*product(CLEANUP_URLS, SCHEMES, ALLOWED_CALLERS))
+    @ddt.unpack
+    def test_callers_allowed_to_retire_accounts_clean_up(self, url, scheme, caller):
+        response = self.clean(["done.a"], url, caller, scheme)
+        assert answered(response) == [("done.a", "deleted")]
+
+    @ddt.data(*product(CLEANUP_URLS, SCHEMES, REFUSED_CALLERS))
+    @ddt.unpack
+    def test_other_callers_delete_nothing(self, url, scheme, caller):
+        before = self.everything()
+        self.assert_problem(self.clean(["done.a"], url, caller, scheme), 403, "authz")
+        assert self.everything() == before
+
+    @ddt.data(*CLEANUP_URLS)
+    def test_a_cleanup_requires_a_signed_in_caller(self, url):
+        before = self.everything()
+        self.assert_problem(self.client.post(url, {"usernames": ["done.a"]}, format="json"), 401, "authn")
+        assert self.everything() == before
+
+    @ddt.data(*product(CLEANUP_URLS, ((False, 200), (True, 403))))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, url, case):
+        is_restricted, expected = case
+        token = create_jwt_for_user(self.superuser, additional_claims={"is_restricted": is_restricted})
+        before = self.everything()
+        response = self.client.post(
+            url, {"usernames": ["done.a"]}, format="json", HTTP_AUTHORIZATION=f"JWT {token}",
+        )
+        assert response.status_code == expected
+        assert (self.everything() == before) is is_restricted
+
+    @ddt.data(*product(CLEANUP_URLS, (
+        ({}, {"usernames"}),
+        ({"usernames": []}, {"usernames"}),
+        ({"usernames": "done.a"}, {"usernames"}),
+        ({"usernames": None}, {"usernames"}),
+        ({"usernames": ["done.a", None, ""]}, {"usernames[1]", "usernames[2]"}),
+        ({"usernames": ["done.a", {"original_username": "done.a"}]}, {"usernames[1]"}),
+        ({"usernames": ["done.a"], "dry_run": True}, {"dry_run"}),
+        ({"usernames": ["done.a", ""], "limit": 1}, {"usernames[1]", "limit"}),
+        ([{"original_username": "done.a"}], {"non_field_errors"}),
+    )))
+    @ddt.unpack
+    def test_an_unusable_body_deletes_nothing(self, url, case):
+        body, fields = case
+        before = self.everything()
+        response = self.change_as("worker", "jwt", "post", url, body)
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == fields
+        assert self.everything() == before
+
+    @ddt.data(*product(CLEANUP_URLS, ("dry_run", "usernames", "limit")))
+    @ddt.unpack
+    def test_a_query_parameter_deletes_nothing(self, url, name):
+        before = self.everything()
+        response = self.clean(["done.a"], f"{url}?{name}=1")
+        self.assert_problem(response, 400, "validation")
+        assert response.json()["errors"] == {name: ["This request takes no query parameter."]}
+        assert self.everything() == before
+
+    @ddt.data(*product(
+        CLEANUP_URLS,
+        SCHEMES,
+        (("usernames=done.a", "application/x-www-form-urlencoded"), (None, "multipart")),
+    ))
+    @ddt.unpack
+    def test_a_form_body_deletes_nothing(self, url, scheme, form):
+        body, content_type = form
+        before = self.everything()
+        headers = {}
+        if scheme == "session":
+            self.login(self.worker)
+        else:
+            headers["HTTP_AUTHORIZATION"] = f"JWT {create_jwt_for_user(self.worker)}"
+        if body is None:
+            response = self.client.post(url, {"usernames": ["done.a"]}, format=content_type, **headers)
+        else:
+            response = self.client.post(url, body, content_type=content_type, **headers)
+        assert response.status_code == 415
+        assert self.everything() == before
+
+    @ddt.data(*CLEANUP_URLS)
+    def test_a_name_is_compared_as_it_is_sent(self, url):
+        before = self.everything()
+        names = [" done.a", "done.a ", "DONE.A"]
+        assert answered(self.clean(names, url)) == [(name, "already_absent") for name in names]
+        assert self.everything() == before
+
+    @ddt.data(*CLEANUP_URLS)
+    def test_each_name_is_answered_once_in_the_order_first_sent(self, url):
+        response = self.clean(["ghost", "done.a", "ghost", "done.a"], url)
+        assert answered(response) == [("ghost", "already_absent"), ("done.a", "deleted")]
+
+    @ddt.data(*CLEANUP_URLS)
+    def test_a_repeated_cleanup_finds_nothing_left(self, url):
+        assert answered(self.clean(["done.a"], url)) == [("done.a", "deleted")]
+        before = self.everything()
+        assert answered(self.clean(["done.a"], url)) == [("done.a", "already_absent")]
+        assert self.everything() == before
+
+    @ddt.data(*CLEANUP_URLS)
+    def test_a_failed_delete_changes_nothing_and_tells_nothing(self, url):
+        before = self.everything()
+        with mock.patch.object(QuerySet, "delete", side_effect=RuntimeError("secret detail")):
+            response = self.clean(["done.a"], url)
+        self.assert_problem(response, 500, "internal")
+        assert "secret detail" not in response.content.decode()
+        assert self.everything() == before
+
+    @ddt.data(*CLEANUP_URLS)
+    def test_the_published_cleanup(self, url):
+        document = yaml.safe_load(self.client.get("/lms-api/schema/").content)
+        operation = document["paths"][url]["post"]
+        schemas = document["components"]["schemas"]
+        assert "parameters" not in operation
+        assert sorted(operation["responses"]) == ["200", "400", "401", "403", "415"]
+        request = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert request == {"$ref": "#/components/schemas/RetirementCleanupRequest"}
+        assert schemas["RetirementCleanupRequest"]["required"] == ["usernames"]
+        answer = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert answer == {"$ref": "#/components/schemas/RetirementCleanup"}
+        [outcome] = schemas["RetirementCleanupResult"]["properties"]["outcome"]["allOf"]
+        assert outcome["$ref"] == "#/components/schemas/RetirementCleanupOutcomeEnum"
+        assert schemas["RetirementCleanupOutcomeEnum"]["enum"] == ["deleted", "skipped", "already_absent"]
+        assert "OutcomeEnum" not in schemas
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementCleanupTests(_CleanupTestCase):
+    """Which records POST /api/user/v2/retirement_cleanups/ deletes."""
+
+    def test_only_the_finished_records_named_are_redacted_and_deleted(self):
+        expected = [row for row in records_left() if row["id"] != self.done.id]
+        accounts, reports = self.stored()[1:], queued()
+        response = self.clean(["done.a", "subject.a", "ghost"])
+        assert answered(response) == [("done.a", "deleted"), ("subject.a", "skipped"), ("ghost", "already_absent")]
+        assert records_left() == expected
+        assert self.stored()[1:] == accounts
+        assert queued() == reports
+
+    def test_a_record_is_redacted_before_it_is_deleted(self):
+        deleted = []
+
+        def note(instance, **_):
+            deleted.append((instance.id, instance.original_username, instance.original_email, instance.original_name))
+
+        pre_delete.connect(note, sender=UserRetirementStatus)
+        self.addCleanup(pre_delete.disconnect, note, sender=UserRetirementStatus)
+        assert self.clean(["done.a"]).status_code == 200
+        assert deleted == [(
+            self.done.id, "redacted-before-delete", "redacted-before-delete@safe.com", "redacted-before-delete",
+        )]
+
+    def test_an_unfinished_record_under_a_finished_ones_name_is_left(self):
+        twin = retiring("done.a", self.states["LOCKING_ACCOUNT"])
+        expected = [row for row in records_left() if row["id"] != self.done.id]
+        assert answered(self.clean(["done.a"])) == [("done.a", "deleted")]
+        assert records_left() == expected
+        assert answered(self.clean(["done.a"])) == [("done.a", "skipped")]
+        assert UserRetirementStatus.objects.filter(id=twin.id).exists()
+
+    def test_every_finished_record_under_a_name_is_deleted(self):
+        twin = retiring("done.a", self.states["COMPLETE"])
+        assert answered(self.clean(["done.a"])) == [("done.a", "deleted")]
+        assert not UserRetirementStatus.objects.filter(id__in=[self.done.id, twin.id]).exists()
+
+    def test_a_record_moved_off_complete_while_being_cleaned_up_is_not_deleted(self):
+        def move_after_redaction(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if sql.startswith("UPDATE") and "redacted-before-delete" in params:
+                UserRetirementStatus.objects.filter(id=self.done.id).update(
+                    current_state=self.states["LOCKING_ACCOUNT"],
+                )
+            return result
+
+        with connection.execute_wrapper(move_after_redaction):
+            assert self.clean(["done.a"]).status_code == 200
+        assert UserRetirementStatus.objects.filter(id=self.done.id).exists()
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementPartnerReportCleanupTests(_CleanupTestCase):
+    """Which entries POST /api/user/v2/retirement_partner_report_cleanups/ deletes."""
+
+    def clean_reports(self, names):
+        """Ask for the partner reports under ``names`` to be deleted."""
+        return self.clean(names, REPORT_CLEANUP_URL)
+
+    def test_only_the_taken_reports_named_are_deleted(self):
+        stored_report("kept", is_being_processed=True)
+        expected = [row for row in queued() if row["id"] != self.taken_report.id]
+        records = self.stored()
+        response = self.clean_reports(["done.a", "waiting", "ghost"])
+        assert answered(response) == [("done.a", "deleted"), ("waiting", "skipped"), ("ghost", "already_absent")]
+        assert queued() == expected
+        assert self.stored() == records
+
+    def test_a_waiting_report_under_a_taken_ones_name_is_left_to_be_claimed(self):
+        twin = stored_report("done.a")
+        assert answered(self.clean_reports(["done.a"])) == [("done.a", "deleted")]
+        assert not UserRetirementPartnerReportingStatus.objects.filter(id=self.taken_report.id).exists()
+        claimed = self.change_as("worker", "jwt", "post", "/api/user/v2/retirement_partner_reports/")
+        assert twin.user_id in [entry["user_id"] for entry in claimed.json()]
+
+    def test_every_taken_report_under_a_name_is_deleted(self):
+        stored_report("done.a", is_being_processed=True)
+        assert answered(self.clean_reports(["done.a"])) == [("done.a", "deleted")]
+        assert not UserRetirementPartnerReportingStatus.objects.filter(original_username="done.a").exists()
+
+
+class CleanupNameMatchingTests(APITestCase):
+    """A database whose collation ignores case answers more entries than were named."""
+
+    def test_an_entry_differing_only_in_case_is_left(self):
+        entries = [SimpleNamespace(id=1, original_username="name"), SimpleNamespace(id=2, original_username="Name")]
+        every_case = SimpleNamespace(filter=lambda **_: entries)
+        finished, results = views._sort_for_cleanup(  # pylint: disable=protected-access
+            every_case, ["Name"], lambda entry: True,
+        )
+        assert finished == [2]
+        assert results == [{"username": "Name", "outcome": "deleted"}]
+
+
+@pytest.mark.usefixtures("setup_retirement_states")
+class _CleanupParityTestCase(APITestCase):
+    """The same stored entries, cleaned up by each version in turn."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(UserFactory(is_superuser=True))
+        # The statuses of v1's failures are compared too.
+        self.client.raise_request_exception = False
+
+
+@skip_unless_lms
+class RetirementCleanupParityTests(_CleanupParityTestCase):
+    """v1 and v2 redact and delete the same records, except where a batch holds an unfinished name."""
+
+    def run_on(self, version, seed, names):
+        """Store ``seed``, ask ``version`` to clean up ``names``, and return its answer and what is left."""
+        UserRetirementStatus.objects.all().delete()
+        for name, state in seed:
+            retiring(name, RetirementState.objects.get(state_name=state))
+        url = reverse(
+            "accounts_retirement_cleanup" if version == "v1" else "user_v2:retirement-cleanup-list",
+        )
+        response = self.client.post(url, {"usernames": names}, format="json")
+        left = sorted(UserRetirementStatus.objects.values_list("original_username", "current_state__state_name"))
+        return response, left
+
+    def both(self, seed, names):
+        """Return each version's status, and what each leaves stored."""
+        runs = {version: self.run_on(version, seed, names) for version in ("v1", "v2")}
+        statuses = (runs["v1"][0].status_code, runs["v2"][0].status_code)
+        return statuses, runs["v1"][1], runs["v2"][1], runs["v2"][0]
+
+    def test_the_address_is_the_published_one(self):
+        assert reverse("user_v2:retirement-cleanup-list") == CLEANUP_URL
+
+    def test_both_versions_delete_the_same_finished_records(self):
+        seed = [("one", "COMPLETE"), ("two", "COMPLETE"), ("kept", "COMPLETE"), ("busy", "PENDING")]
+        statuses, v1, v2, _ = self.both(seed, ["one", "two"])
+        assert statuses == (204, 200)
+        assert v1 == v2 == [("busy", "PENDING"), ("kept", "COMPLETE")]
+
+    def test_complete_is_the_only_step_either_version_deletes(self):
+        for state in RetirementState.objects.values_list("state_name", flat=True):
+            statuses, v1, v2, response = self.both([("one", state)], ["one"])
+            finished = state == "COMPLETE"
+            assert statuses == (204 if finished else 400, 200), state
+            assert v1 == v2 == ([] if finished else [("one", state)]), state
+            assert answered(response) == [("one", "deleted" if finished else "skipped")], state
+
+    def test_both_versions_delete_a_finished_record_whose_name_one_in_progress_shares(self):
+        seed = [("one", "COMPLETE"), ("one", "LOCKING_ACCOUNT"), ("two", "COMPLETE")]
+        statuses, v1, v2, response = self.both(seed, ["one", "two"])
+        assert statuses == (204, 200)
+        assert v1 == v2 == [("one", "LOCKING_ACCOUNT")]
+        assert answered(response) == [("one", "deleted"), ("two", "deleted")]
+
+    def test_v1_refuses_a_batch_over_one_unfinished_or_unknown_name_and_v2_skips_it(self):
+        seed = [("one", "COMPLETE"), ("busy", "LOCKING_ACCOUNT")]
+        statuses, v1, v2, response = self.both(seed, ["one", "busy", "ghost"])
+        assert statuses == (400, 200)
+        assert v1 == [("busy", "LOCKING_ACCOUNT"), ("one", "COMPLETE")]
+        assert v2 == [("busy", "LOCKING_ACCOUNT")]
+        assert answered(response) == [("one", "deleted"), ("busy", "skipped"), ("ghost", "already_absent")]
+
+    def test_v1_refuses_two_finished_records_under_a_name_sent_once_and_v2_deletes_both(self):
+        statuses, v1, v2, _ = self.both([("one", "COMPLETE"), ("one", "COMPLETE")], ["one"])
+        assert statuses == (400, 200)
+        assert (v1, v2) == ([("one", "COMPLETE"), ("one", "COMPLETE")], [])
+
+    def test_v1_refuses_a_name_sent_twice_and_v2_answers_it_once(self):
+        statuses, v1, v2, response = self.both([("one", "COMPLETE")], ["one", "one"])
+        assert statuses == (400, 200)
+        assert (v1, v2) == ([("one", "COMPLETE")], [])
+        assert answered(response) == [("one", "deleted")]
+
+    def test_both_versions_redact_the_same_way_before_deleting(self):
+        deleted = []
+
+        def note(instance, **_):
+            deleted.append((instance.original_username, instance.original_email, instance.original_name))
+
+        pre_delete.connect(note, sender=UserRetirementStatus)
+        self.addCleanup(pre_delete.disconnect, note, sender=UserRetirementStatus)
+        for version in ("v1", "v2"):
+            self.run_on(version, [("one", "COMPLETE")], ["one"])
+        assert deleted[0] == deleted[1]
+        assert deleted[0][0] == "redacted-before-delete"
+
+
+@skip_unless_lms
+class RetirementPartnerReportCleanupParityTests(_CleanupParityTestCase):
+    """v1 and v2 delete the same partner reports, except where a batch holds a name not taken."""
+
+    def run_on(self, version, seed, names):
+        """Store ``seed``, ask ``version`` to delete ``names``, and return its answer and what is left."""
+        UserRetirementPartnerReportingStatus.objects.all().delete()
+        for name, is_taken in seed:
+            stored_report(name, is_being_processed=is_taken)
+        if version == "v1":
+            body = [{"original_username": name} for name in names]
+            response = self.client.post(
+                reverse("accounts_retirement_partner_report_cleanup"), body, format="json",
+            )
+        else:
+            response = self.client.post(
+                reverse("user_v2:retirement-partner-report-cleanup-list"), {"usernames": names}, format="json",
+            )
+        left = sorted(UserRetirementPartnerReportingStatus.objects.values_list(
+            "original_username", "is_being_processed",
+        ))
+        return response, left
+
+    def both(self, seed, names):
+        """Return each version's status, and what each leaves stored."""
+        runs = {version: self.run_on(version, seed, names) for version in ("v1", "v2")}
+        statuses = (runs["v1"][0].status_code, runs["v2"][0].status_code)
+        return statuses, runs["v1"][1], runs["v2"][1], runs["v2"][0]
+
+    def test_the_address_is_the_published_one(self):
+        assert reverse("user_v2:retirement-partner-report-cleanup-list") == REPORT_CLEANUP_URL
+
+    def test_both_versions_delete_the_same_taken_reports(self):
+        seed = [("one", True), ("two", True), ("kept", True), ("waiting", False)]
+        statuses, v1, v2, _ = self.both(seed, ["one", "two"])
+        assert statuses == (204, 200)
+        assert v1 == v2 == [("kept", True), ("waiting", False)]
+
+    def test_both_versions_delete_a_taken_report_whose_name_a_waiting_one_shares(self):
+        statuses, v1, v2, _ = self.both([("one", True), ("one", False)], ["one"])
+        assert statuses == (204, 200)
+        assert v1 == v2 == [("one", False)]
+
+    def test_both_versions_delete_two_taken_reports_under_a_name_sent_twice(self):
+        # What the driver sends when one claim hands out both.
+        statuses, v1, v2, _ = self.both([("one", True), ("one", True)], ["one", "one"])
+        assert statuses == (204, 200)
+        assert v1 == v2 == []
+
+    def test_v1_refuses_two_taken_reports_under_a_name_sent_once_and_v2_deletes_both(self):
+        statuses, v1, v2, _ = self.both([("one", True), ("one", True)], ["one"])
+        assert statuses == (400, 200)
+        assert (v1, v2) == ([("one", True), ("one", True)], [])
+
+    def test_v1_refuses_a_batch_over_one_name_not_taken_and_v2_skips_it(self):
+        statuses, v1, v2, response = self.both([("one", True), ("waiting", False)], ["one", "waiting", "ghost"])
+        assert statuses == (400, 200)
+        assert v1 == [("one", True), ("waiting", False)]
+        assert v2 == [("waiting", False)]
+        assert answered(response) == [("one", "deleted"), ("waiting", "skipped"), ("ghost", "already_absent")]

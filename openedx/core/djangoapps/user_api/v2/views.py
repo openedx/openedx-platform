@@ -114,6 +114,8 @@ from .serializers import (
     NameChangeSerializer,
     NoBodySerializer,
     ProfileImageUploadSerializer,
+    RetirementCleanupRequestSerializer,
+    RetirementCleanupSerializer,
     RetirementErasureSerializer,
     RetirementMoveSerializer,
     RetirementPartnerReportClaimSerializer,
@@ -779,7 +781,9 @@ def _erase_misc_data(record):
 
 def _refuse_unknown_parameters(request, accepted):
     """Refuse a query parameter the operation does not read, which would otherwise widen the request."""
-    refusal = f"No such query parameter. Send any of: {', '.join(accepted)}."
+    refusal = "This request takes no query parameter."
+    if accepted:
+        refusal = f"No such query parameter. Send any of: {', '.join(accepted)}."
     unknown = {name: [refusal] for name in request.query_params if name not in accepted}
     if unknown:
         raise ValidationError(unknown)
@@ -1115,3 +1119,133 @@ class RetirementPartnerReportViewSet(StandardizedErrorMixin, viewsets.GenericVie
                 },
             )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _names_to_clean_up(request):
+    """Return the usernames a cleanup request names, refusing anything else it holds."""
+    _refuse_unknown_parameters(request, ())
+    # A session's CSRF check reads a multipart body first, which then parses as empty here.
+    if is_form_media_type(request.content_type):
+        raise UnsupportedMediaType(request.content_type)
+    batch = RetirementCleanupRequestSerializer(data=request.data)
+    batch.is_valid(raise_exception=True)
+    return batch.validated_data["usernames"]
+
+
+def _sort_for_cleanup(entries, usernames, is_finished):
+    """
+    Return the identifiers of the finished entries under these names, and a result for each name.
+
+    Only finished entries are selected, so one still in progress neither is
+    deleted nor holds up the rest of the batch.
+    """
+    names = set(usernames)
+    # Compared again here because the database collation may ignore case.
+    held = [entry for entry in entries.filter(original_username__in=names) if entry.original_username in names]
+    finished = [entry for entry in held if is_finished(entry)]
+    deleted_names = {entry.original_username for entry in finished}
+    held_names = {entry.original_username for entry in held}
+    results = []
+    for name in usernames:
+        if name in deleted_names:
+            outcome = "deleted"
+        elif name in held_names:
+            outcome = "skipped"
+        else:
+            outcome = "already_absent"
+        results.append({"username": name, "outcome": outcome})
+    return [entry.id for entry in finished], results
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Delete finished retirement records",
+        description=(
+            "Overwrites the username, email and name on the retirement records that stand at "
+            "COMPLETE under the names sent, then deletes those records. A record at any other "
+            "step is left as it is and does not hold up the others; `results` says what happened "
+            "for each name. Admitted only to callers allowed to retire accounts."
+        ),
+        request=RetirementCleanupRequestSerializer,
+        responses={
+            200: RetirementCleanupSerializer,
+            400: _error("`usernames` is missing or unusable, or the request holds an unknown field or parameter."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+)
+class RetirementCleanupViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    Disposal of the retirement records the pipeline has finished with.
+
+    Cancelling a retirement the pipeline has not started on is a different
+    operation. Authentication is the platform default, as for the retirement
+    records.
+    """
+
+    permission_classes = (permissions.IsAuthenticated, HasRetirementCapability)
+    parser_classes = (JSONParser,)
+    queryset = UserRetirementStatus.objects.select_related("current_state")
+    serializer_class = RetirementCleanupSerializer
+
+    def create(self, request):
+        """Redact and delete the COMPLETE records under the names sent."""
+        usernames = _names_to_clean_up(request)
+        # The error envelope answers a failure, so the request's own transaction would commit.
+        with transaction.atomic():
+            finished, results = _sort_for_cleanup(
+                self.get_queryset(), usernames, lambda record: record.current_state.state_name == "COMPLETE",
+            )
+            # Redacted before the delete, for a data warehouse that keeps deleted rows.
+            UserRetirementStatus.objects.filter(id__in=finished).update(
+                original_username="redacted-before-delete",
+                original_email="redacted-before-delete@safe.com",
+                original_name="redacted-before-delete",
+            )
+            UserRetirementStatus.objects.filter(id__in=finished, current_state__state_name="COMPLETE").delete()
+        return Response(self.get_serializer({"results": results}).data)
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Delete processed partner reports",
+        description=(
+            "Deletes the partner report entries under the names sent that have been taken for "
+            "processing. An entry nobody has taken has not been reported, so it is left waiting "
+            "and does not hold up the others; `results` says what happened for each name. "
+            "Admitted only to callers allowed to retire accounts."
+        ),
+        request=RetirementCleanupRequestSerializer,
+        responses={
+            200: RetirementCleanupSerializer,
+            400: _error("`usernames` is missing or unusable, or the request holds an unknown field or parameter."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+)
+class RetirementPartnerReportCleanupViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    Disposal of the partner report entries that have been reported on.
+
+    Authentication is the platform default, as for the retirement records.
+    """
+
+    permission_classes = (permissions.IsAuthenticated, HasRetirementCapability)
+    parser_classes = (JSONParser,)
+    queryset = UserRetirementPartnerReportingStatus.objects.all()
+    serializer_class = RetirementCleanupSerializer
+
+    def create(self, request):
+        """Delete the taken partner report entries under the names sent."""
+        usernames = _names_to_clean_up(request)
+        finished, results = _sort_for_cleanup(
+            self.get_queryset(), usernames, lambda entry: entry.is_being_processed,
+        )
+        self.get_queryset().filter(id__in=finished).delete()
+        return Response(self.get_serializer({"results": results}).data)
