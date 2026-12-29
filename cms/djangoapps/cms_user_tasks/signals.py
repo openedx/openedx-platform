@@ -17,7 +17,6 @@ from openedx.core.djangoapps.content_libraries.api import is_library_backup_task
 from .tasks import send_task_complete_email
 
 LOGGER = logging.getLogger(__name__)
-LIBRARY_CONTENT_TASK_NAME_TEMPLATE = 'updating .*type@library_content.* from library'
 LIBRARY_IMPORT_TASK_NAME_TEMPLATE = '(.*)?migrate_from_modulestore'
 LEGACY_LIB_CONTENT_REF_UPDATE_TASK_TEMPLATE = 'updating legacy library content blocks references of course-v1:.*'
 
@@ -38,21 +37,6 @@ def user_task_stopped_handler(sender, **kwargs):  # pylint: disable=unused-argum
     Returns:
         None
     """
-
-    def is_library_content_update(task_name: str) -> bool:
-        """
-        Decides whether to suppress an end-of-task email on the basis that the just-ended task was a library content
-        XBlock update operation, and that emails following such operations amount to spam
-        Arguments:
-            task_name: The name of the just-ended task. By convention, if this was a library content XBlock update
-            task, then the task name follows the pattern prescribed in LibrarySyncChildrenTask
-            (content_libraries under openedx) 'Updating {key} from library'. Moreover, the block type
-            in the task name is always of type 'library_content' for such operations
-        Returns:
-            True if the end-of-task email should be suppressed
-        """
-        p = re.compile(LIBRARY_CONTENT_TASK_NAME_TEMPLATE)
-        return p.match(task_name) is not None
 
     def is_library_import_task(task_name: str) -> bool:
         """
@@ -102,7 +86,6 @@ def user_task_stopped_handler(sender, **kwargs):  # pylint: disable=unused-argum
         # between tasks. A better long term solution would be to add a separate
         # task type identifier field to Django User Tasks.
         return (
-            is_library_content_update(task_name) or
             is_library_backup_task(task_name) or
             is_library_restore_task(task_name) or
             is_library_import_task(task_name) or

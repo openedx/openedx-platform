@@ -13,21 +13,24 @@ from __future__ import annotations
 import logging
 import typing as t
 
-from django.core.exceptions import PermissionDenied
+from crum import get_current_user
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from opaque_keys.edx.locator import LibraryLocator, LibraryUsageLocatorV2
 from web_fragments.fragment import Fragment
 from webob import Response
 from xblock.core import XBlock
 from xblock.fields import Boolean, Scope, String
 
+from openedx.core.lib import ensure_cms
 from xmodule.item_bank_block import ItemBankMixin
+from xmodule.modulestore import ModuleStoreEnum
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.validation import StudioValidation, StudioValidationMessage
 from xmodule.x_module import XModuleToXBlockMixin
 
 if t.TYPE_CHECKING:
-    from xmodule.library_tools import LegacyLibraryToolsService
+    from xmodule.modulestore.mixed import MixedModuleStore
 
 
 _ = lambda text: text
@@ -37,15 +40,93 @@ logger = logging.getLogger(__name__)
 ANY_CAPA_TYPE_VALUE = 'any'
 
 
-class LibraryToolsUnavailable(ValueError):
+def _filter_child(store, usage_key, capa_type):
     """
-    Raised when the library_tools service is requested in a runtime that doesn't provide it.
+    Return whether this block is both a problem and has a `capa_type` which is included in the filter.
     """
-    def __init__(self):
-        super().__init__("Needed 'library_tools' features which were not available in the current runtime")
+    from xblock_problem import ProblemBlock  # pylint: disable=import-outside-toplevel
+
+    if usage_key.block_type != "problem":
+        return False
+
+    descriptor = store.get_item(usage_key, depth=0)
+    assert isinstance(descriptor, ProblemBlock)
+    return capa_type in descriptor.problem_types
 
 
-@XBlock.wants('library_tools')
+def _problem_type_filter(store, library, capa_type):
+    """ Filters library children by capa type."""
+    return [key for key in library.children if _filter_child(store, key, capa_type)]
+
+
+def _sync_children(
+    store: MixedModuleStore,
+    user_id: int | None,
+    dest_block: LegacyLibraryContentBlock,
+    library_version: str | None,
+) -> None:
+    """
+    Copy the children of `dest_block` from its source library, at `library_version` or latest (`None`).
+
+    Raises ObjectDoesNotExist if the library or version cannot be found.
+    """
+    source_blocks = []
+    library_key = dest_block.source_library_key.for_branch(
+        ModuleStoreEnum.BranchName.library
+    ).for_version(library_version)
+    try:
+        library = store.get_library(library_key, remove_version=False, remove_branch=False, head_validation=False)
+    except ItemNotFoundError as exc:
+        if library_version:
+            raise ObjectDoesNotExist(f"Version {library_version} of library {library_key} not found.") from exc
+        raise ObjectDoesNotExist(f"Library {library_key} not found.") from exc
+    filter_children = (dest_block.capa_type != ANY_CAPA_TYPE_VALUE)
+    if filter_children:
+        # Apply simple filtering based on CAPA problem types:
+        source_blocks.extend(_problem_type_filter(store, library, dest_block.capa_type))
+    else:
+        source_blocks.extend(library.children)
+    with store.bulk_operations(dest_block.scope_ids.usage_id.context_key):
+        dest_block.source_library_version = str(library.location.library_key.version_guid)
+        store.update_item(dest_block, user_id)
+        dest_block.children = store.copy_from_template(
+            source_blocks, dest_block.location, user_id, head_validation=True
+        )
+        # ^-- copy_from_template updates the children in the DB
+        # but we must also set .children here to avoid overwriting the DB again
+
+
+def _copy_overrides(
+    store: MixedModuleStore,
+    user_id: int | None,
+    source_block: LegacyLibraryContentBlock,
+    dest_block: LegacyLibraryContentBlock
+) -> None:
+    """
+    Copy any overrides the user has made on children of `source` over to the children of `dest_block`, recursively.
+    """
+    for field in source_block.fields.values():
+        if field.scope == Scope.settings and field.is_set_on(source_block):
+            setattr(dest_block, field.name, field.read_from(source_block))
+    if source_block.has_children:
+        for source_child_key, dest_child_key in zip(source_block.children, dest_block.children):  # noqa: B905
+            _copy_overrides(
+                store=store,
+                user_id=user_id,
+                source_block=store.get_item(source_child_key),
+                dest_block=store.get_item(dest_child_key),
+            )
+    store.update_item(dest_block, user_id)
+
+
+def _current_user_id() -> int | None:
+    """
+    The id of the user making the current request, if any.
+    """
+    user = get_current_user()
+    return user.id if user else None
+
+
 @XBlock.wants('studio_user_permissions')  # Only available in CMS.
 class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
     """
@@ -179,15 +260,6 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
         ])
         return non_editable_fields
 
-    def get_tools(self, to_read_library_content: bool = False) -> LegacyLibraryToolsService:
-        """
-        Grab the library tools service and confirm that it'll work for us. Else, raise LibraryToolsUnavailable.
-        """
-        if tools := self.runtime.service(self, 'library_tools'):
-            if (not to_read_library_content) or tools.can_use_library_content(self):
-                return tools
-        raise LibraryToolsUnavailable()
-
     def _validate_sync_permissions(self):
         """
         Raises PermissionDenied() if we can't confirm that user has write on this block and read on source library.
@@ -211,8 +283,15 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
 
         Raises ObjectDoesNotExist if library or version is missing.
         """
-        self.get_tools(to_read_library_content=True).trigger_library_sync(
-            dest_block=self,
+        ensure_cms("library_content block children may only be synced in a CMS context")
+        if not self.source_library_id:
+            self.source_library_version = ""
+            return
+        store = modulestore()
+        _sync_children(
+            store=store,
+            user_id=_current_user_id(),
+            dest_block=store.get_item(self.scope_ids.usage_id),
             library_version=(None if upgrade_to_latest else self.source_library_version),
         )
 
@@ -231,12 +310,43 @@ class LegacyLibraryContentBlock(ItemBankMixin, XModuleToXBlockMixin, XBlock):
             return False  # Children have not been handled
 
         self._validate_sync_permissions()
-        self.get_tools(to_read_library_content=True).trigger_duplication(source_block=source_block, dest_block=self)
+        ensure_cms("library_content block children may only be duplicated in a CMS context")
+        if source_block.scope_ids.usage_id.context_key != source_block.scope_ids.usage_id.context_key:
+            raise ValueError(
+                "Cannot duplicate_children across different learning contexts "
+                f"(source={source_block.scope_ids.usage_id}, dest={self.scope_ids.usage_id})"
+            )
+        if source_block.source_library_key != self.source_library_key:
+            raise ValueError(
+                "Cannot duplicate_children across different source libraries or versions thereof "
+                f"({source_block.source_library_key=}, {self.source_library_key=})."
+            )
+        # Copy the children at the version pinned on this block (someone may be duplicating an out-of-date block),
+        # then copy over any overridden settings the course author applied to the source block's children.
+        # As when this ran in a background task, a failure here does not fail the duplication itself.
+        user_id = _current_user_id()
+        dest_block = store.get_item(self.scope_ids.usage_id)
+        try:
+            _sync_children(
+                store=store, user_id=user_id, dest_block=dest_block, library_version=dest_block.source_library_version
+            )
+        except Exception:  # pylint: disable=broad-except
+            logger.exception('Error importing children for %s', self.scope_ids.usage_id)
+            return True
+        source_block = store.get_item(source_block.scope_ids.usage_id)
+        with store.bulk_operations(source_block.scope_ids.usage_id.context_key):
+            try:
+                logger.info('Copying Overrides from %s to %s', source_block.scope_ids.usage_id, self.scope_ids.usage_id)
+                _copy_overrides(store=store, user_id=user_id, source_block=source_block, dest_block=dest_block)
+            except Exception:  # pylint: disable=broad-except
+                logger.exception(
+                    'Error Copying Overrides from %s to %s', source_block.scope_ids.usage_id, self.scope_ids.usage_id
+                )
         return True  # Children have been handled.
 
     def studio_post_paste(self, store, source_node) -> bool:
         """
-        Pull the children from the library and let library_tools assign their IDs.
+        Pull the children from the library, at the version pinned on this block.
         """
         if hasattr(super(), 'studio_post_paste'):
             super().studio_post_paste(store, source_node)
