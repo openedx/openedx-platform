@@ -19,7 +19,7 @@ from edx_rest_framework_extensions.paginators import DefaultPagination
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -49,6 +49,7 @@ from openedx.core.djangoapps.user_api.errors import (
 from openedx.core.djangoapps.user_api.preferences.api import (
     get_country_time_zones,
     get_user_preferences,
+    update_email_opt_in,
     update_user_preferences,
 )
 from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
@@ -61,6 +62,7 @@ from .serializers import (
     AccountPreferencesUpdateSerializer,
     AccountQuerySerializer,
     AccountSerializer,
+    EmailOptInSerializer,
     EmailSearchResultSerializer,
     EmailSearchSerializer,
     NameChangeSerializer,
@@ -72,6 +74,11 @@ from .serializers import (
 )
 
 log = logging.getLogger(__name__)
+
+
+def _error(description):
+    """Document a refusal answered in the standardized error envelope."""
+    return OpenApiResponse(response=ErrorResponseSerializer, description=description)
 
 
 #: Properties whose change is rate limited, and the setting holding each limit.
@@ -268,6 +275,54 @@ class EmailSearchViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         search.is_valid(raise_exception=True)
         found = User.objects.filter(email__in=search.validated_data["emails"]).order_by("username")
         return Response(self.get_serializer(found, many=True).data)
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Record an email opt-in choice",
+        description=(
+            "Records whether the caller wants email from the organization running a course. The "
+            "choice covers every course of that organization, and a later one replaces it. A "
+            "caller who needs parental consent is recorded as opted out whatever the body says."
+        ),
+        request=EmailOptInSerializer,
+        responses={
+            204: OpenApiResponse(description="The choice is recorded."),
+            400: _error("The course key is not valid, or the choice is missing or not a boolean."),
+            401: _error("The caller is not signed in."),
+            403: _error("The session sent no CSRF token, or the token belongs to a restricted application."),
+            404: _error("The caller's account has no profile."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+)
+class EmailOptInViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    Choices about receiving email from the organizations that run courses.
+
+    A choice is always the caller's own, so no username is read.
+    """
+
+    # Differs from the platform default only in admitting a session whose email
+    # is not yet confirmed, as v1 does: the choice is made while enrolling.
+    authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
+    permission_classes = (permissions.IsAuthenticated,)
+    # JSON only: a form that leaves the choice out would be read as opting out.
+    parser_classes = (JSONParser,)
+    serializer_class = EmailOptInSerializer
+
+    def create(self, request):
+        """Record the caller's choice for the organization running the course."""
+        choice = self.get_serializer(data=request.data)
+        choice.is_valid(raise_exception=True)
+        organization = choice.validated_data["course_key"].org
+        try:
+            with transaction.atomic():
+                update_email_opt_in(request.user, organization, choice.validated_data["email_opt_in"])
+        except UserNotFound as error:
+            raise NotFound("The caller's account has no profile.") from error
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 @extend_schema(tags=["user", "openedx-platform-sdk"])
@@ -517,11 +572,6 @@ class AccountDeactivationView(StandardizedErrorMixin, APIView):
         # Matches the other deactivation paths, which also revoke API access.
         retire_dot_oauth2_models(user)
         return Response(get_account_settings(request, [username])[0])
-
-
-def _error(description):
-    """Document a refusal answered in the standardized error envelope."""
-    return OpenApiResponse(response=ErrorResponseSerializer, description=description)
 
 
 @extend_schema(tags=["user", "openedx-platform-sdk"])

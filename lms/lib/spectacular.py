@@ -69,6 +69,10 @@ SUPERSEDED_USER_PATHS = (
     # as current: its header changes the language there and it serves no replacement.
     "/api/user/v1/preferences/{username}",
     "/api/user/v1/preferences/{username}/{preference_key}",
+    # The same view at two addresses, both → /api/user/v2/email_opt_ins/. Studio
+    # publishes the first as current: it serves no replacement.
+    "/api/user/v1/preferences/email_opt_in/",
+    "/user_api/v1/preferences/email_opt_in/",
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the
