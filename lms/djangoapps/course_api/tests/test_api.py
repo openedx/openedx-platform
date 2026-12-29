@@ -19,6 +19,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
+from common.djangoapps.student.models import UserProfile
 from common.djangoapps.student.roles import CourseLimitedStaffRole
 from common.djangoapps.student.tests.factories import StaffFactory, UserFactory
 from lms.djangoapps.courseware.exceptions import CourseAccessRedirect
@@ -603,6 +604,25 @@ class TestGetCourseMembers(CourseApiTestMixin, SharedModuleStoreTestCase):
                 members_enrollments[user.id][item]
             )
 
+    def test_members_without_profile_have_an_empty_name(self):
+        """
+        Members without a profile are listed with an empty name, whether they come from an
+        enrollment or from a course access role, and the other members are not affected.
+        """
+        enrolled = self.create_user('enrolled_no_profile', is_staff=False)
+        team_member = self.create_user('team_no_profile', is_staff=False)
+        self.create_enrollment(user=enrolled, course_id=self.course.id)
+        self.create_courseaccessrole(user=team_member, course_id=self.course.id, role='staff')
+        UserProfile.objects.filter(user__in=[enrolled, team_member]).delete()
+
+        members = get_course_members(self.course.id)
+
+        assert members[enrolled.id]['name'] == ''
+        assert members[enrolled.id]['roles'] == ['student']
+        assert members[team_member.id]['name'] == ''
+        assert members[team_member.id]['roles'] == ['staff']
+        assert members[self.honor.id]['name'] == self.honor.profile.name
+
     @override_settings(COURSE_MEMBER_API_ENROLLMENT_LIMIT=1)
     def test_course_members_fails_overlimit(self):
         """
@@ -658,6 +678,16 @@ class TestGetCourseMembersAuthz(AuthzTestMixin, CourseApiTestMixin, SharedModule
                 'roles': ['staff'],
             }
         }
+
+    def test_team_member_without_profile_has_an_empty_name(self):
+        """An AuthZ team member without a profile is listed with an empty name."""
+        self.assign_authz_role(self.user, COURSE_STAFF.external_key, self.course.id)
+        UserProfile.objects.filter(user=self.user).delete()
+
+        member = get_course_members(self.course.id)[self.user.id]
+
+        assert member['name'] == ''
+        assert member['roles'] == ['staff']
 
     def test_enrolled_learner_is_only_a_student(self):
         """A learner without AuthZ roles is only a student."""

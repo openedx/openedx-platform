@@ -385,12 +385,15 @@ def get_course_members(course_key):
     def make_user_info_dict(user, enrollment_mode=None):
         """
         Utility function to extract user information from model.
+
+        Users without a profile get an empty name, so one of them doesn't break the whole list.
         """
+        profile = getattr(user, "profile", None)
         return {
             "id": user.id,
             "username": user.username,
             "email": user.email,
-            "name": user.profile.name,
+            "name": profile.name if profile else "",
             "enrollment_mode": enrollment_mode,
         }
 
