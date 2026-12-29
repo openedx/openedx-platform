@@ -52,6 +52,7 @@ from ..tasks import (
     extract_content_URLs_from_course,
     rerun_course,
     sync_discussion_settings,
+    update_course_rerun_links,
     update_special_exams_and_publish,
 )
 from ..utils import replace_course_references
@@ -565,6 +566,32 @@ class CheckBrokenLinksTaskTest(ModuleStoreTestCase):
 
         assert modulestore().get_item(own.location).data == new_url
         assert modulestore().get_item(foreign.location).data == old_url
+
+    def test_link_update_reports_block_of_another_course_as_failed(self):
+        """
+        The results report the course's own link as updated and a link of another course's block as failed.
+        """
+        previous_run = CourseKey.from_string("course-v1:org+course+run1")
+        old_url = f"/courses/{previous_run}/info"
+        own, foreign = (
+            BlockFactory.create(category="html", parent_location=course.location, data=old_url)
+            for course in (self.test_course, CourseFactory.create())
+        )
+        links = [{"id": str(block.location), "url": old_url, "type": "course_content"} for block in (own, foreign)]
+
+        with mock.patch(
+            "cms.djangoapps.contentstore.tasks.get_previous_run_course_key", return_value=previous_run,
+        ):
+            result = update_course_rerun_links.delay(
+                UserFactory.create().id, str(self.test_course.id), "single", links, "en",
+            )
+
+        artifact = UserTaskArtifact.objects.get(status__task_id=result.id, name="LinkUpdateResults")
+        with artifact.file.open() as results_file:
+            results = json.load(results_file)
+        assert [(link["id"], link["success"]) for link in results] == [
+            (str(own.location), True), (str(foreign.location), False),
+        ]
 
     def test_update_course_content_link_publishes_next_to_new_unpublished_sibling(self):
         """
