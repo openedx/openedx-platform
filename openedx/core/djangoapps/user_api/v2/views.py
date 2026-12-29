@@ -10,9 +10,10 @@ from django.contrib.auth.models import User  # pylint: disable=imported-auth-use
 from django.db import transaction
 from django_ratelimit.core import is_ratelimited
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
+from edx_rest_framework_extensions.errors import ErrorResponseSerializer
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
 from rest_framework import generics, permissions, status, viewsets
@@ -43,13 +44,14 @@ from openedx.core.djangoapps.user_api.errors import (
     UserNotAuthorized,
     UserNotFound,
 )
-from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones
+from openedx.core.djangoapps.user_api.preferences.api import get_country_time_zones, get_user_preferences
 from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_models
 from openedx.core.lib.api.parsers import MergePatchParser, TypedFileUploadParser
 
-from .permissions import IsStaffOrAbsent
+from .permissions import OWN_ACCOUNT_NAME, IsAccountOwnerOrStaffReader, IsStaffOrAbsent
 from .serializers import (
     AccountDetailQuerySerializer,
+    AccountPreferencesSerializer,
     AccountQuerySerializer,
     AccountSerializer,
     EmailSearchResultSerializer,
@@ -64,8 +66,6 @@ from .serializers import (
 
 log = logging.getLogger(__name__)
 
-#: Name a signed-in caller may use to address their own account.
-OWN_ACCOUNT_NAME = "me"
 
 #: Properties whose change is rate limited, and the setting holding each limit.
 #: The rate-limit groups are shared with v1, so the limits count across versions.
@@ -510,3 +510,49 @@ class AccountDeactivationView(StandardizedErrorMixin, APIView):
         # Matches the other deactivation paths, which also revoke API access.
         retire_dot_oauth2_models(user)
         return Response(get_account_settings(request, [username])[0])
+
+
+def _error(description):
+    """Document a refusal answered in the standardized error envelope."""
+    return OpenApiResponse(response=ErrorResponseSerializer, description=description)
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    get=extend_schema(
+        summary="Get an account's preferences",
+        description=(
+            "Returns every preference the account stores, as an object of preference name to text; "
+            "`me` addresses the caller's own. A user may read their own preferences, and a staff "
+            "caller anyone's."
+        ),
+        responses={
+            200: AccountPreferencesSerializer,
+            401: _error("The caller is not signed in."),
+            403: _error("The account is not the caller's own, and the caller is not staff."),
+            404: _error("No account holds this username."),
+        },
+    ),
+)
+class AccountPreferencesView(StandardizedErrorMixin, APIView):
+    """
+    The preferences one account stores, read as a single document.
+
+    The names are free-form: each feature that remembers a choice of the user
+    stores it under a name of its own.
+    """
+
+    # Differs from the platform default only in admitting a session whose email
+    # is not yet confirmed, as v1 does: such a user can already choose a language.
+    authentication_classes = (JwtAuthentication, SessionAuthenticationAllowInactiveUser)
+    permission_classes = (permissions.IsAuthenticated, IsAccountOwnerOrStaffReader)
+
+    def get(self, request, username):
+        """Return every preference the account stores."""
+        if username == OWN_ACCOUNT_NAME:
+            username = request.user.username
+        try:
+            preferences = get_user_preferences(request.user, username=username)
+        except UserNotFound as error:
+            raise NotFound("No account holds this username.") from error
+        return Response(AccountPreferencesSerializer(preferences).data)

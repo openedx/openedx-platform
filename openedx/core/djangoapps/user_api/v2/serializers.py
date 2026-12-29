@@ -2,6 +2,8 @@
 
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django_countries.serializer_fields import CountryField
+from drf_spectacular.extensions import OpenApiSerializerExtension
+from drf_spectacular.plumbing import build_object_type, get_doc
 from rest_framework import serializers
 
 from lms.djangoapps.verify_student.models import ManualVerification, SoftwareSecurePhotoVerification
@@ -331,3 +333,24 @@ class TimeZoneQuerySerializer(serializers.Serializer):  # pylint: disable=abstra
             "with no time zones."
         ),
     )
+
+
+class AccountPreferencesSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """An account's preferences, as an object of preference name to stored text."""
+
+    def to_representation(self, instance):
+        """Return the stored preferences, which are already names and text."""
+        return dict(instance)
+
+
+class AccountPreferencesSerializerExtension(OpenApiSerializerExtension):
+    """Publish the preferences as an object with free-form names, since any feature may store its own."""
+
+    target_class = AccountPreferencesSerializer
+
+    def map_serializer(self, auto_schema, direction):
+        """Return an object schema whose every member is text."""
+        return build_object_type(
+            description=get_doc(self.target.__class__),
+            additionalProperties={"type": "string"},
+        )
