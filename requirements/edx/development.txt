@@ -1631,3 +1631,5 @@ yarl==1.25.1
     # via aiohttp
 zipp==4.1.2
     # via importlib-metadata
+zstandard==0.26.0
+    # via openedx-platform
