@@ -13,7 +13,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
-from edx_rest_framework_extensions.errors import ErrorResponseSerializer
+from edx_rest_framework_extensions.errors import ErrorResponseSerializer, register_error_type
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
 from rest_framework import generics, permissions, status, viewsets
@@ -23,7 +23,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from common.djangoapps.student.models import is_email_retired
+from common.djangoapps.student.models import get_potentially_retired_user_by_username, is_email_retired
 from common.djangoapps.student.models_api import confirm_name_change, do_name_change_request, get_pending_name_change
 from common.djangoapps.track import segment
 from lms.djangoapps.verify_student.services import IDVerificationService
@@ -37,7 +37,11 @@ from openedx.core.djangoapps.profile_images.images import (
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
 from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_names, set_has_profile_image
-from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
+from openedx.core.djangoapps.user_api.accounts.permissions import (
+    CanDeactivateUser,
+    CanGetAccountInfo,
+    CanRetireUser,
+)
 from openedx.core.djangoapps.user_api.errors import (
     AccountUpdateError,
     AccountValidationError,
@@ -46,6 +50,7 @@ from openedx.core.djangoapps.user_api.errors import (
     UserNotAuthorized,
     UserNotFound,
 )
+from openedx.core.djangoapps.user_api.models import UserRetirementStatus
 from openedx.core.djangoapps.user_api.preferences.api import (
     get_country_time_zones,
     get_user_preferences,
@@ -67,6 +72,7 @@ from .serializers import (
     EmailSearchSerializer,
     NameChangeSerializer,
     ProfileImageUploadSerializer,
+    RetirementSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
     VerificationSerializer,
@@ -79,6 +85,13 @@ log = logging.getLogger(__name__)
 def _error(description):
     """Document a refusal answered in the standardized error envelope."""
     return OpenApiResponse(response=ErrorResponseSerializer, description=description)
+
+
+class AmbiguousAccountName(ValidationError):
+    """A name more than one retirement record was requested under, so no one of them is meant."""
+
+
+register_error_type(AmbiguousAccountName, "user/ambiguous-account-name", "Ambiguous Account Name")
 
 
 #: Properties whose change is rate limited, and the setting holding each limit.
@@ -645,3 +658,63 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
         except PreferenceUpdateError as error:
             raise ValidationError(error.user_message) from error
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    retrieve=extend_schema(
+        summary="Get one retirement record",
+        description=(
+            "Returns the retirement record of the account requested for retirement under this "
+            "username. The hashed name a retired account is stored under addresses it too. "
+            "Admitted only to callers allowed to retire accounts."
+        ),
+        responses={
+            200: RetirementSerializer,
+            400: _error("More than one retirement record was requested under this name."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            404: _error("No retirement was requested under this name."),
+        },
+    ),
+)
+class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    The accounts being retired, addressed by the name each was registered under.
+
+    Authentication is the platform default, as on v1. An inactive account's
+    session is therefore not admitted: the allowance for it serves people still
+    confirming their own account, and these records are pipeline operators' work.
+    """
+
+    permission_classes = (permissions.IsAuthenticated, CanRetireUser)
+    serializer_class = RetirementSerializer
+    lookup_field = "username"
+    # The router's default lookup pattern excludes dots, which usernames allow.
+    lookup_value_regex = settings.USERNAME_REGEX_PARTIAL
+
+    def retrieve(self, request, username):
+        """Return the retirement record this name addresses."""
+        return Response(self.get_serializer(self._addressed_record(username)).data)
+
+    @staticmethod
+    def _addressed_record(username):
+        """Return the one retirement record this name addresses, refusing a name several share."""
+        records = UserRetirementStatus.objects.select_related(
+            "user", "user__profile", "current_state", "last_state",
+        )
+        # Compared again here because the database collation may ignore case.
+        requested = [
+            record for record in records.filter(original_username=username)
+            if record.original_username == username
+        ]
+        if len(requested) > 1:
+            log.warning("Refused a name shared by retirement records %s.", [record.id for record in requested])
+            raise AmbiguousAccountName("More than one retirement record was requested under this name.")
+        if requested:
+            return requested[0]
+        # As on v1, the name the account is stored under now addresses its record too.
+        try:
+            return records.get(user=get_potentially_retired_user_by_username(username))
+        except (User.DoesNotExist, UserRetirementStatus.DoesNotExist) as error:
+            raise NotFound("No retirement was requested under this name.") from error
