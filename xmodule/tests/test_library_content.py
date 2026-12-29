@@ -139,14 +139,17 @@ class LegacyLibraryContentGeneralTest(LegacyLibraryContentTest):
 
         # Check that all blocks from the library are now children of the block:
         assert self.lc_block.source_library_key == source_library_key  # Unchanged
-        library = self.store.get_library(source_library_key, remove_version=False, remove_branch=False)
-        assert self.lc_block.source_library_version == str(library.location.library_key.version_guid)
         assert len(self.lc_block.children) == len(self.lib_blocks)
 
 
 class TestLegacyLibraryContentValidation(LegacyLibraryContentTest):
     """
     Validation messages and editable settings of a legacy Randomized Content Block.
+
+    Legacy libraries are deprecated, so the block can no longer pick a library, filter by problem type or sync
+    new content from a legacy library. Existing blocks stay in courses until the Yucca release, and these tests
+    cover what authors still see on them: the "no longer supported" error, the "migrate the library" warning,
+    the "Update reference" action, and the read-only library settings. Remove them together with the block.
     """
 
     def test_no_source_library(self):
