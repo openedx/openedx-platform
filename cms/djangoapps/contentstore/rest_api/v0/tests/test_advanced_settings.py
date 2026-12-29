@@ -17,6 +17,7 @@ from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core import toggles as core_toggles
 from openedx.core.djangoapps.authz.tests.fixtures import seed_policies
+from xmodule.course_settings_field_options import SHOWANSWER_FIELD_OPTIONS
 
 
 @ddt.ddt
@@ -39,6 +40,22 @@ class CourseAdvanceSettingViewTest(CourseTestCase, MilestonesTestCaseMixin):
         content = json.loads(response.content.decode("utf-8"))
         assert "developer_message" in content
         return content["developer_message"]
+
+    def test_response_includes_field_type_and_options(self):
+        """
+        Test that every setting carries its field `type` and `options`, so the
+        frontend can pick an input type without hardcoding field metadata.
+        """
+        response = self.client.get(self.url)
+        assert response.status_code == 200
+        content = json.loads(response.content.decode("utf-8"))
+        for field_name, field in content.items():
+            assert "type" in field, f"{field_name} is missing 'type'"
+            assert "options" in field, f"{field_name} is missing 'options'"
+        assert content["showanswer"]["type"] == "String"
+        assert content["showanswer"]["options"] == SHOWANSWER_FIELD_OPTIONS
+        assert content["display_name"]["type"] == "String"
+        assert content["display_name"]["options"] is None
 
     def test_permissions_unauthenticated(self):
         """

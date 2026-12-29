@@ -11,6 +11,7 @@ from xblock.fields import Any, Boolean, Date, Dict, Float, Integer, List, Relati
 from xblock.runtime import DictKeyValueStore, KvsFieldData
 
 from xmodule.course_block import CourseBlock
+from xmodule.course_settings_field_options import SHOWANSWER_FIELD_OPTIONS
 from xmodule.modulestore.inheritance import InheritanceKeyValueStore, InheritanceMixin, InheritingFieldData
 from xmodule.modulestore.split_mongo.split_mongo_kvs import SplitMongoKVS
 from xmodule.seq_block import SequenceBlock
@@ -318,6 +319,8 @@ class EditableMetadataFieldsTest(unittest.TestCase):
             explicitly_set=False,
             value="inherited",
             default_value="inherited",
+            type="Select",
+            options=SHOWANSWER_FIELD_OPTIONS,
         )
 
         # Mimic the case where display_name WOULD have been inherited, except we explicitly set it.
@@ -334,6 +337,8 @@ class EditableMetadataFieldsTest(unittest.TestCase):
             explicitly_set=True,
             value="explicit",
             default_value="inheritable value",
+            type="Select",
+            options=SHOWANSWER_FIELD_OPTIONS,
         )
 
     def test_type_and_options(self):
