@@ -2,14 +2,17 @@
 
 from datetime import UTC, datetime, timedelta
 from itertools import product
+from unittest import mock
 
 import ddt
 import pytest
+import yaml
 from django.conf import settings
 from django.contrib.auth.models import Permission, User  # pylint: disable=imported-auth-user
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from edx_rest_framework_extensions.errors import error_type_uri
 from rest_framework.fields import DateTimeField
 from rest_framework.test import APITestCase
@@ -19,7 +22,10 @@ from common.djangoapps.student.models import UserProfile
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.lang_pref import LANGUAGE_KEY
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
-from openedx.core.djangoapps.user_api.accounts.tests.retirement_helpers import create_retirement_status
+from openedx.core.djangoapps.user_api.accounts.tests.retirement_helpers import (  # pylint: disable=unused-import
+    create_retirement_status,
+    setup_retirement_states,  # noqa: F401
+)
 from openedx.core.djangoapps.user_api.models import (
     RetirementState,
     UserPreference,
@@ -74,6 +80,23 @@ class _RetirementTestCase(APITestCase):
             self.login(user)
             return self.client.get(url, params)
         return self.client.get(url, params, HTTP_AUTHORIZATION=f"JWT {create_jwt_for_user(user)}")
+
+    def change_as(self, caller, scheme, method, url, body=None):
+        """Send a JSON ``method`` request to ``url`` as ``caller``, authenticated as ``scheme`` says."""
+        user = getattr(self, caller)
+        headers = {}
+        if scheme == "session":
+            self.login(user)
+        else:
+            headers["HTTP_AUTHORIZATION"] = f"JWT {create_jwt_for_user(user)}"
+        return getattr(self.client, method)(url, body, format="json", **headers)
+
+    def stored(self):
+        """Return every row a retirement change could touch, leaving out when accounts last signed in."""
+        return [
+            list(model.objects.order_by("id").values())
+            for model in (UserRetirementStatus, UserRetirementRequest, UserProfile)
+        ] + [list(User.objects.order_by("id").values("id", "username", "email", "password", "is_active"))]
 
     def stored_record(self, record):
         """Return the body this record is expected to be answered with, from the stored rows."""
@@ -540,3 +563,371 @@ class RetirementListTests(_RetirementTestCase):
     def test_queries_v1_refused_are_answered(self, v1_url, v1_query, query, expected):
         assert self.v1(getattr(self, v1_url), v1_query).status_code == 400
         assert self.names(query) == expected
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementMoveTests(_RetirementTestCase):
+    """Behaviour of PATCH /api/user/v2/retirements/{username}/."""
+
+    next_step = {"new_state": "LOCKING_COMPLETE", "response": "done"}
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.states["LOCKING_COMPLETE"] = RetirementState.objects.create(
+            state_name="LOCKING_COMPLETE", state_execution_order=30, required=False, is_dead_end_state=False,
+        )
+
+    def url(self, username="subject.a"):
+        """Return the address of the retirement record under this name."""
+        return f"/api/user/v2/retirements/{username}/"
+
+    def move(self, body=None, username="subject.a", caller="worker", scheme="jwt"):
+        """Ask for this move, by default to the next step."""
+        body = self.next_step if body is None else body
+        return self.change_as(caller, scheme, "patch", self.url(username), body)
+
+    def standing(self, record=None):
+        """Return the stored current step, last step and log of a record."""
+        record = UserRetirementStatus.objects.get(id=(record or self.record).id)
+        return record.current_state.state_name, record.last_state.state_name, record.responses
+
+    def assert_moved(self, to, response="done"):
+        """Assert the record moved there from where it started, and logged ``response``."""
+        entry = f"Moved from {self.states['LOCKING_ACCOUNT']} to {self.states[to]}:\n{response}\n"
+        log = f"{self.record.responses}\n {entry}"
+        assert self.standing() == (to, "LOCKING_ACCOUNT", log)
+
+    @ddt.data(*product(SCHEMES, ALLOWED_CALLERS))
+    @ddt.unpack
+    def test_callers_allowed_to_retire_accounts_move_a_retirement(self, scheme, caller):
+        response = self.move(caller=caller, scheme=scheme)
+        assert response.status_code == 204
+        assert response.content == b""
+        self.assert_moved("LOCKING_COMPLETE")
+
+    @ddt.data(*product(SCHEMES, REFUSED_CALLERS))
+    @ddt.unpack
+    def test_other_callers_move_nothing(self, scheme, caller):
+        before = self.stored()
+        self.assert_problem(self.move(caller=caller, scheme=scheme), 403, "authz")
+        assert self.stored() == before
+
+    def test_requires_a_signed_in_caller(self):
+        before = self.stored()
+        response = self.client.patch(self.url(), self.next_step, format="json")
+        self.assert_problem(response, 401, "authn")
+        assert self.stored() == before
+
+    @ddt.data((False, 204, "LOCKING_COMPLETE"), (True, 403, "LOCKING_ACCOUNT"))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, is_restricted, expected, step):
+        token = create_jwt_for_user(self.superuser, additional_claims={"is_restricted": is_restricted})
+        response = self.client.patch(self.url(), self.next_step, format="json", HTTP_AUTHORIZATION=f"JWT {token}")
+        assert response.status_code == expected
+        assert self.standing()[0] == step
+
+    def test_the_step_and_the_log_entry_are_trimmed(self):
+        body = {"new_state": " LOCKING_COMPLETE\n", "response": "  done \n"}
+        assert self.move(body).status_code == 204
+        self.assert_moved("LOCKING_COMPLETE")
+
+    def test_the_log_entry_may_be_empty(self):
+        assert self.move({"new_state": "LOCKING_COMPLETE", "response": ""}).status_code == 204
+        self.assert_moved("LOCKING_COMPLETE", response="")
+
+    @ddt.data("PENDING", "LOCKING_ACCOUNT")
+    def test_a_step_that_does_not_come_later_is_refused_and_nothing_changes(self, step):
+        before = self.stored()
+        response = self.move({"new_state": step, "response": "done"})
+        self.assert_problem(response, 409, "user/retirement-state-conflict")
+        assert response.json()["title"] == "Retirement State Conflict"
+        assert response.json()["detail"] == "The retirement cannot be moved to that step from the step it stands at."
+        assert "errors" not in response.json()
+        assert self.stored() == before
+
+    def test_a_forced_move_goes_back(self):
+        assert self.move({"new_state": "PENDING", "response": "again", "force": True}).status_code == 204
+        self.assert_moved("PENDING", response="again")
+
+    @ddt.data(
+        ({}, {"new_state", "response"}),
+        ({"new_state": "LOCKING_COMPLETE"}, {"response"}),
+        ({"response": "done"}, {"new_state"}),
+        ({"new_state": "  ", "response": "done"}, {"new_state"}),
+        ({"new_state": "NOPE", "response": "done"}, {"new_state"}),
+        ({"new_state": "NOPE", "response": "done", "force": True}, {"new_state"}),
+        ({"new_state": "locking_complete", "response": "done", "force": True}, {"new_state"}),
+        ({"new_state": "LOCKING_COMPLETE", "response": None}, {"response"}),
+        ({"new_state": "LOCKING_COMPLETE", "response": "done", "force": "perhaps"}, {"force"}),
+        # A misspelled name is refused rather than dropped with what it carried.
+        ({"new_state": "LOCKING_COMPLETE", "respones": "done"}, {"response", "respones"}),
+        ({"new_state": "LOCKING_COMPLETE", "response": "done", "forced": True}, {"forced"}),
+        ({"new_state": "LOCKING_COMPLETE", "response": "done", "username": "subject.a"}, {"username"}),
+        ({"new_state": "NOPE", "response": "done", "extra": 1, "more": 2}, {"new_state", "extra", "more"}),
+    )
+    @ddt.unpack
+    def test_an_unusable_body_is_refused_and_nothing_changes(self, body, fields):
+        before = self.stored()
+        response = self.move(body)
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == fields
+        assert self.stored() == before
+
+    @ddt.data('[]', '"LOCKING_COMPLETE"', '{"\\ud800": 1}')
+    def test_a_body_that_cannot_be_read_as_a_move_is_refused(self, body):
+        self.login(self.worker)
+        response = self.client.patch(self.url(), body, content_type="application/json")
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == {"non_field_errors"}
+        assert self.standing()[0] == "LOCKING_ACCOUNT"
+
+    def test_a_body_that_is_not_json_is_refused(self):
+        self.login(self.worker)
+        response = self.client.patch(self.url(), self.next_step, format="multipart")
+        assert response.status_code == 415
+        assert self.standing()[0] == "LOCKING_ACCOUNT"
+
+    @ddt.data("ghost", "learner", "Subject.A")
+    def test_a_name_with_no_record_is_not_found(self, name):
+        before = self.stored()
+        self.assert_problem(self.move(username=name), 404, "not-found")
+        assert self.stored() == before
+
+    def test_the_hashed_name_reads_a_record_but_does_not_move_it(self):
+        self.hash_account_name(self.record)
+        url = self.url(self.record.retired_username)
+        before = self.stored()
+        assert self.get_as("worker", "jwt", url).status_code == 200
+        self.assert_problem(self.move(username=self.record.retired_username), 404, "not-found")
+        assert self.stored() == before
+        assert self.move().status_code == 204
+
+    def test_a_name_two_records_share_moves_neither(self):
+        create_retirement_status(self.give_the_freed_name_to_a_new_account())
+        before = self.stored()
+        self.assert_problem(self.move(), 400, "user/ambiguous-account-name")
+        assert self.stored() == before
+
+    def test_the_published_body_requires_the_step_and_the_log_entry(self):
+        document = yaml.safe_load(self.client.get("/lms-api/schema/").content)
+        operation = document["paths"]["/api/user/v2/retirements/{username}/"]["patch"]
+        [schema] = [media["schema"] for media in operation["requestBody"]["content"].values()]
+        component = document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+        assert sorted(component["required"]) == ["new_state", "response"]
+        assert sorted(component["properties"]) == ["force", "new_state", "response"]
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementCancelTests(_RetirementTestCase):
+    """Behaviour of DELETE /api/user/v2/retirements/{username}/."""
+
+    #: Cancelling takes staff holding its own permission, or a superuser.
+    ALLOWED = ("superuser", "canceller")
+    REFUSED = ("subject", "learner", "staff", "worker", "permitted_staff", "permitted_learner", "cancelling_learner")
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        permission = Permission.objects.get(
+            content_type__app_label="user_api", codename="change_userretirementstatus",
+        )
+        cls.canceller = UserFactory(username="canceller", password=PASSWORD, is_staff=True)
+        cls.cancelling_learner = UserFactory(username="cancelling_learner", password=PASSWORD)
+        for user in (cls.canceller, cls.cancelling_learner):
+            user.user_permissions.add(permission)
+        cls.record.current_state = cls.states["PENDING"]
+        cls.record.save()
+        # As a retirement request leaves the account: stored under a replaced address.
+        User.objects.filter(id=cls.subject.id).update(email=cls.record.retired_email)
+
+    def url(self, username="subject.a"):
+        """Return the address of the retirement record under this name."""
+        return f"/api/user/v2/retirements/{username}/"
+
+    def cancel(self, username="subject.a", caller="canceller", scheme="jwt"):
+        """Cancel the retirement under ``username`` as ``caller``."""
+        return self.change_as(caller, scheme, "delete", self.url(username))
+
+    def assert_cancelled(self):
+        """Assert the request is gone and the account is its owner's to recover."""
+        assert not UserRetirementStatus.objects.filter(id=self.record.id).exists()
+        assert not UserRetirementRequest.objects.filter(user=self.subject).exists()
+        account = User.objects.get(id=self.subject.id)
+        assert (account.username, account.email) == (self.record.original_username, self.record.original_email)
+        assert account.has_usable_password()
+        assert not account.check_password(PASSWORD)
+
+    @ddt.data(*product(SCHEMES, ALLOWED))
+    @ddt.unpack
+    def test_callers_allowed_to_cancel_return_the_account_to_its_owner(self, scheme, caller):
+        response = self.cancel(caller=caller, scheme=scheme)
+        assert response.status_code == 204
+        assert response.content == b""
+        self.assert_cancelled()
+
+    @ddt.data(*product(SCHEMES, REFUSED))
+    @ddt.unpack
+    def test_other_callers_cancel_nothing_including_those_who_run_the_pipeline(self, scheme, caller):
+        before = self.stored()
+        self.assert_problem(self.cancel(caller=caller, scheme=scheme), 403, "authz")
+        assert self.stored() == before
+
+    def test_the_capability_to_cancel_does_not_read_or_move_a_retirement(self):
+        assert self.get_as("canceller", "jwt", self.url()).status_code == 403
+        body = {"new_state": "LOCKING_ACCOUNT", "response": "done"}
+        response = self.change_as("canceller", "jwt", "patch", self.url(), body)
+        assert response.status_code == 403
+
+    def test_requires_a_signed_in_caller(self):
+        before = self.stored()
+        self.assert_problem(self.client.delete(self.url()), 401, "authn")
+        assert self.stored() == before
+
+    @ddt.data((False, 204), (True, 403))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, is_restricted, expected):
+        token = create_jwt_for_user(self.superuser, additional_claims={"is_restricted": is_restricted})
+        response = self.client.delete(self.url(), HTTP_AUTHORIZATION=f"JWT {token}")
+        assert response.status_code == expected
+        assert UserRetirementStatus.objects.filter(id=self.record.id).exists() is is_restricted
+
+    def test_a_retirement_the_pipeline_has_started_on_is_not_cancelled(self):
+        UserRetirementStatus.objects.filter(id=self.record.id).update(current_state=self.states["LOCKING_ACCOUNT"])
+        self.login(self.superuser)
+        before = self.stored()
+        response = self.client.delete(self.url())
+        self.assert_problem(response, 409, "user/retirement-state-conflict")
+        assert response.json()["detail"] == "Only a retirement still at PENDING can be cancelled."
+        assert self.stored() == before
+
+    @ddt.data("ghost", "learner", "Subject.A")
+    def test_a_name_with_no_record_is_not_found(self, name):
+        self.login(self.superuser)
+        before = self.stored()
+        self.assert_problem(self.client.delete(self.url(name)), 404, "not-found")
+        assert self.stored() == before
+
+    def test_the_hashed_name_reads_a_record_but_does_not_cancel_it(self):
+        self.hash_account_name(self.record)
+        url = self.url(self.record.retired_username)
+        self.login(self.superuser)
+        before = self.stored()
+        assert self.client.get(url).status_code == 200
+        self.assert_problem(self.client.delete(url), 404, "not-found")
+        assert self.stored() == before
+
+    def test_a_name_two_records_share_cancels_neither(self):
+        create_retirement_status(self.give_the_freed_name_to_a_new_account())
+        self.login(self.superuser)
+        before = self.stored()
+        self.assert_problem(self.client.delete(self.url()), 400, "user/ambiguous-account-name")
+        assert self.stored() == before
+
+    def test_a_cancellation_that_fails_part_way_leaves_the_account_as_it_was(self):
+        self.login(self.superuser)
+        before = self.stored()
+        with mock.patch.object(UserRetirementStatus, "delete", side_effect=RuntimeError("failed")):
+            # The error envelope answers this, so the request's own transaction would commit.
+            assert self.client.delete(self.url()).status_code == 500
+        assert self.stored() == before
+
+
+@skip_unless_lms
+@pytest.mark.usefixtures("setup_retirement_states")
+class RetirementChangeParityTests(APITestCase):
+    """v1 and v2 carry out and refuse the same moves and cancellations, from every step."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(UserFactory(is_superuser=True))
+
+    def test_both_versions_carry_out_and_refuse_the_same_moves(self):
+        states = list(RetirementState.objects.order_by("state_execution_order"))
+        records = {version: create_retirement_status(UserFactory()) for version in ("v1", "v2")}
+        moved = []
+        for standing, asked, force in product(states, states, (False, True)):
+            outcomes = {}
+            for version, record in records.items():
+                UserRetirementStatus.objects.filter(id=record.id).update(
+                    current_state=standing, last_state=states[0], responses="",
+                )
+                body = {"new_state": asked.state_name, "response": "done", "force": force}
+                if version == "v1":
+                    response = self.client.patch(
+                        reverse("accounts_retirement_update"),
+                        {**body, "username": record.original_username},
+                        format="json",
+                    )
+                else:
+                    response = self.client.patch(
+                        reverse("user_v2:retirement-detail", args=[record.original_username]), body, format="json",
+                    )
+                stored = UserRetirementStatus.objects.get(id=record.id)
+                outcomes[version] = (
+                    response.status_code,
+                    stored.current_state.state_name,
+                    stored.last_state.state_name,
+                    stored.responses,
+                )
+            move = (standing.state_name, asked.state_name, force)
+            refused = outcomes["v1"][0] == 400
+            assert outcomes["v1"][0] == (400 if refused else 204), move
+            assert outcomes["v2"][0] == (409 if refused else 204), move
+            assert outcomes["v1"][1:] == outcomes["v2"][1:], move
+            if not refused:
+                moved.append(move)
+        names = [state.state_name for state in states]
+        later = {(standing, asked, False) for i, standing in enumerate(names) for asked in names[i + 1:]}
+        forced = set(product(names, names, (True,)))
+        assert len(names) == 22
+        assert set(moved) == later | forced
+
+    def test_both_versions_refuse_the_same_bodies(self):
+        record = create_retirement_status(UserFactory())
+        stored = UserRetirementStatus.objects.filter(id=record.id).values()
+        before = list(stored)
+        for body in (
+            {"new_state": "LOCKING_ACCOUNT"},
+            {"response": "done"},
+            {"new_state": "LOCKING_ACCOUNT", "respones": "done"},
+            {"new_state": "LOCKING_ACCOUNT", "response": "done", "forced": True},
+        ):
+            v1 = self.client.patch(
+                reverse("accounts_retirement_update"),
+                {**body, "username": record.original_username},
+                format="json",
+            )
+            v2 = self.client.patch(
+                reverse("user_v2:retirement-detail", args=[record.original_username]), body, format="json",
+            )
+            assert (v1.status_code, v2.status_code) == (400, 400), body
+            assert list(stored) == before, body
+
+    def test_both_versions_cancel_from_the_same_step_and_leave_the_same_account(self):
+        cancelled = {"v1": [], "v2": []}
+        for state in RetirementState.objects.all():
+            for version in ("v1", "v2"):
+                record = create_retirement_status(UserFactory(), state=state)
+                User.objects.filter(id=record.user_id).update(email=record.retired_email, password="!unusable")
+                if version == "v1":
+                    response = self.client.post(reverse("cancel_account_retirement"), {"retirement_id": record.id})
+                else:
+                    response = self.client.delete(
+                        reverse("user_v2:retirement-detail", args=[record.original_username]),
+                    )
+                done = state.state_name == "PENDING"
+                assert response.status_code == ({"v1": 200, "v2": 204}[version] if done else
+                                                {"v1": 400, "v2": 409}[version]), state.state_name
+                account = User.objects.get(id=record.user_id)
+                assert account.email == (record.original_email if done else record.retired_email)
+                assert account.has_usable_password() is done
+                assert UserRetirementStatus.objects.filter(id=record.id).exists() is not done
+                assert UserRetirementRequest.objects.filter(user=account).exists() is not done
+                if done:
+                    cancelled[version].append(state.state_name)
+        assert cancelled == {"v1": ["PENDING"], "v2": ["PENDING"]}

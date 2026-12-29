@@ -19,7 +19,7 @@ from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -38,11 +38,8 @@ from openedx.core.djangoapps.profile_images.images import (
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
 from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_names, set_has_profile_image
-from openedx.core.djangoapps.user_api.accounts.permissions import (
-    CanDeactivateUser,
-    CanGetAccountInfo,
-    CanRetireUser,
-)
+from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
+from openedx.core.djangoapps.user_api.accounts.utils import handle_retirement_cancellation
 from openedx.core.djangoapps.user_api.errors import (
     AccountUpdateError,
     AccountValidationError,
@@ -51,7 +48,7 @@ from openedx.core.djangoapps.user_api.errors import (
     UserNotAuthorized,
     UserNotFound,
 )
-from openedx.core.djangoapps.user_api.models import UserRetirementStatus
+from openedx.core.djangoapps.user_api.models import RetirementStateError, UserRetirementStatus
 from openedx.core.djangoapps.user_api.preferences.api import (
     get_country_time_zones,
     get_user_preferences,
@@ -62,7 +59,12 @@ from openedx.core.djangolib.oauth2_retirement_utils import retire_dot_oauth2_mod
 from openedx.core.lib.api.parsers import MergePatchParser, TypedFileUploadParser
 
 from .filters import RetirementFilterSet, StrictOrderingFilter
-from .permissions import OWN_ACCOUNT_NAME, IsAccountOwnerOrStaffReader, IsStaffOrAbsent
+from .permissions import (
+    OWN_ACCOUNT_NAME,
+    HasRetirementCapability,
+    IsAccountOwnerOrStaffReader,
+    IsStaffOrAbsent,
+)
 from .serializers import (
     AccountDetailQuerySerializer,
     AccountPreferencesSerializer,
@@ -74,6 +76,7 @@ from .serializers import (
     EmailSearchSerializer,
     NameChangeSerializer,
     ProfileImageUploadSerializer,
+    RetirementMoveSerializer,
     RetirementSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
@@ -94,6 +97,17 @@ class AmbiguousAccountName(ValidationError):
 
 
 register_error_type(AmbiguousAccountName, "user/ambiguous-account-name", "Ambiguous Account Name")
+
+
+class RetirementStateConflict(APIException):
+    """A retirement does not stand at a step from which the change asked for can be made."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "The retirement does not stand at a step that admits this change."
+    default_code = "retirement_state_conflict"
+
+
+register_error_type(RetirementStateConflict, "user/retirement-state-conflict", "Retirement State Conflict")
 
 
 #: Properties whose change is rate limited, and the setting holding each limit.
@@ -696,17 +710,60 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
             404: _error("No retirement was requested under this name."),
         },
     ),
+    partial_update=extend_schema(
+        summary="Move a retirement to another pipeline step",
+        description=(
+            "Records the step the retirement now stands at and appends `response` to its log. A "
+            "step that does not come later than the current one is refused unless `force` is sent. "
+            "The username is the registered one, spelled exactly; the hashed name does not address "
+            "a change. Admitted only to callers allowed to retire accounts."
+        ),
+        request=RetirementMoveSerializer,
+        responses={
+            204: OpenApiResponse(description="The retirement stands at the step named."),
+            400: _error(
+                "The body lacks a value, holds an unknown field or an unusable value, or more than "
+                "one record was requested under this name."
+            ),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            404: _error("No retirement was requested under this name."),
+            409: _error("The step asked for cannot follow the step the retirement stands at."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+    destroy=extend_schema(
+        summary="Cancel a retirement",
+        description=(
+            "Deletes a retirement the pipeline has not started on, and returns the account to the "
+            "email address it was registered under with a password nobody holds, so its owner asks "
+            "for a new one. The username is the registered one, spelled exactly. Admitted only to "
+            "callers allowed to cancel retirements."
+        ),
+        responses={
+            204: OpenApiResponse(description="The retirement is cancelled."),
+            400: _error("More than one retirement record was requested under this name."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not cancel retirements, or the token belongs to a restricted application."),
+            404: _error("No retirement was requested under this name."),
+            409: _error("The retirement has moved past PENDING."),
+        },
+    ),
 )
 class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
     """
     The accounts being retired, addressed by the name each was registered under.
+
+    A read also answers to the hashed name a retired account is stored under. A
+    change takes the registered name alone, so it reaches no other account.
 
     Authentication is the platform default, as on v1. An inactive account's
     session is therefore not admitted: the allowance for it serves people still
     confirming their own account, and these records are pipeline operators' work.
     """
 
-    permission_classes = (permissions.IsAuthenticated, CanRetireUser)
+    permission_classes = (permissions.IsAuthenticated, HasRetirementCapability)
+    parser_classes = (JSONParser,)
     queryset = UserRetirementStatus.objects.select_related("user", "user__profile", "current_state", "last_state")
     serializer_class = RetirementSerializer
     pagination_class = DefaultPagination
@@ -726,7 +783,32 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
 
     def retrieve(self, request, username):
         """Return the retirement record this name addresses."""
-        return Response(self.get_serializer(self._addressed_record(username)).data)
+        record = self._addressed_record(username, by_retired_name=True)
+        return Response(self.get_serializer(record).data)
+
+    def partial_update(self, request, username):
+        """Move the retirement to the step the body names and log what happened."""
+        move = RetirementMoveSerializer(data=request.data)
+        move.is_valid(raise_exception=True)
+        record = self._addressed_record(username)
+        try:
+            record.update_state({"username": record.original_username, **move.validated_data})
+        except RetirementStateError as error:
+            log.info("Retirement %s was not moved: %s", record.id, error)
+            raise RetirementStateConflict(
+                "The retirement cannot be moved to that step from the step it stands at.",
+            ) from error
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def destroy(self, request, username):  # pylint: disable=unused-argument
+        """Cancel a retirement the pipeline has not started on."""
+        record = self._addressed_record(username)
+        if record.current_state.state_name != "PENDING":
+            log.info("Retirement %s stands at %s, so it was not cancelled.", record.id, record.current_state)
+            raise RetirementStateConflict("Only a retirement still at PENDING can be cancelled.")
+        with transaction.atomic():
+            handle_retirement_cancellation(record)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _refuse_unknown_parameters(self, request):
         """Refuse a query parameter the list does not read, which would otherwise widen the answer."""
@@ -741,8 +823,13 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         if unknown:
             raise ValidationError(unknown)
 
-    def _addressed_record(self, username):
-        """Return the one retirement record this name addresses, refusing a name several share."""
+    def _addressed_record(self, username, *, by_retired_name=False):
+        """
+        Return the one retirement record this name addresses, refusing a name several share.
+
+        The name is the one retirement was requested under. ``by_retired_name``
+        also takes the name the account is stored under now, as v1's read does.
+        """
         records = self.get_queryset()
         # Compared again here because the database collation may ignore case.
         requested = [
@@ -754,8 +841,9 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
             raise AmbiguousAccountName("More than one retirement record was requested under this name.")
         if requested:
             return requested[0]
-        # As on v1, the name the account is stored under now addresses its record too.
-        try:
-            return records.get(user=get_potentially_retired_user_by_username(username))
-        except (User.DoesNotExist, UserRetirementStatus.DoesNotExist) as error:
-            raise NotFound("No retirement was requested under this name.") from error
+        if by_retired_name:
+            try:
+                return records.get(user=get_potentially_retired_user_by_username(username))
+            except (User.DoesNotExist, UserRetirementStatus.DoesNotExist):
+                pass
+        raise NotFound("No retirement was requested under this name.")

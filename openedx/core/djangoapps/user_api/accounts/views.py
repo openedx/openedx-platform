@@ -827,6 +827,9 @@ class CancelAccountRetirementStatusView(ViewSet):
 
         Cancels the retirement for a user's account.
         This also handles the top level error handling, and permissions.
+
+        Superseded by DELETE /api/user/v2/retirements/{username}/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128
         """
         try:
             retirement_id = request.data["retirement_id"]
@@ -1004,6 +1007,9 @@ class AccountRetirementStatusView(ViewSet):
 
         Note that this implementation DOES NOT use the "merge patch" implementation seen in AccountViewSet.
         The content type for this request is 'application/json'.
+
+        Superseded by PATCH /api/user/v2/retirements/{username}/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128
         """
         try:
             username = request.data["username"]
