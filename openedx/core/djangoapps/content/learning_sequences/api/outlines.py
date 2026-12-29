@@ -419,10 +419,12 @@ def _update_course_context(course_outline: CourseOutlineData):
     """
     Update CourseContext with given param:course_outline data.
     """
+    # Course names come from course content and can exceed the column; saving one would fail the whole outline update.
+    title_max_length = LearningContext._meta.get_field('title').max_length
     learning_context, _ = LearningContext.objects.update_or_create(
         context_key=course_outline.course_key,
         defaults={
-            'title': course_outline.title,
+            'title': course_outline.title[:title_max_length],
             'published_at': course_outline.published_at,
             'published_version': course_outline.published_version,
         }
