@@ -704,6 +704,9 @@ class AccountRetirementPartnerReportView(ViewSet):
         Returns the list of UserRetirementPartnerReportingStatus users
         that are not already being processed and updates their status
         to indicate they are currently being processed.
+
+        Superseded by POST /api/user/v2/retirement_partner_reports/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128
         """
         retirement_statuses = UserRetirementPartnerReportingStatus.objects.filter(is_being_processed=False).order_by(
             "id"
@@ -747,6 +750,9 @@ class AccountRetirementPartnerReportView(ViewSet):
 
         Creates a UserRetirementPartnerReportingStatus object for the given user
         as part of the retirement pipeline.
+
+        Superseded by PUT /api/user/v2/retirement_partner_reports/{username}/.
+        Its removal is tracked on https://github.com/openedx/openedx-platform/issues/39128
         """
         username = request.data["username"]
 

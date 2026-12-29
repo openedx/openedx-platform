@@ -506,3 +506,39 @@ class RetirementErasureSerializer(_ClosedBodySerializer):  # pylint: disable=abs
             "the account out of course email."
         ),
     )
+
+
+#: Most partner reports one claim may be limited to.
+PARTNER_REPORT_CLAIM_MAX = 100
+
+
+class RetirementPartnerReportClaimSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """Query parameter a claim of partner reports reads."""
+
+    limit = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=PARTNER_REPORT_CLAIM_MAX,
+        help_text=(
+            f"Take at most this many reports, from 1 to {PARTNER_REPORT_CLAIM_MAX}. "
+            "Without it every waiting report is taken."
+        ),
+    )
+
+
+class RetirementPartnerReportSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """What an organization needs in order to forget one retired account."""
+
+    user_id = serializers.IntegerField(help_text="Numeric identifier of the account.")
+    original_username = serializers.CharField(help_text="Username when retirement was requested.")
+    original_email = serializers.CharField(help_text="Email address when retirement was requested.")
+    original_name = serializers.CharField(help_text="Full name when retirement was requested.")
+    orgs = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Organizations whose courses the account was enrolled in, in alphabetical order.",
+    )
+    created = serializers.DateTimeField(help_text="When the account was queued for reporting.")
+
+
+class NoBodySerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
+    """A request that takes no body: any field sent is refused."""
