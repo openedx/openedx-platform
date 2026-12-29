@@ -76,6 +76,11 @@ from .serializers import (
 log = logging.getLogger(__name__)
 
 
+def _error(description):
+    """Document a refusal answered in the standardized error envelope."""
+    return OpenApiResponse(response=ErrorResponseSerializer, description=description)
+
+
 #: Properties whose change is rate limited, and the setting holding each limit.
 #: The rate-limit groups are shared with v1, so the limits count across versions.
 RATE_LIMITED_ACCOUNT_FIELDS = (
@@ -284,17 +289,11 @@ class EmailSearchViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         request=EmailOptInSerializer,
         responses={
             204: OpenApiResponse(description="The choice is recorded."),
-            400: OpenApiResponse(
-                response=ErrorResponseSerializer,
-                description="The course key is not valid, or the choice is missing or not a boolean.",
-            ),
-            401: OpenApiResponse(response=ErrorResponseSerializer, description="The caller is not signed in."),
-            403: OpenApiResponse(
-                response=ErrorResponseSerializer,
-                description="The session sent no CSRF token, or the token belongs to a restricted application.",
-            ),
-            404: OpenApiResponse(response=ErrorResponseSerializer, description="The caller's account has no profile."),
-            415: OpenApiResponse(response=ErrorResponseSerializer, description="The body is not JSON."),
+            400: _error("The course key is not valid, or the choice is missing or not a boolean."),
+            401: _error("The caller is not signed in."),
+            403: _error("The session sent no CSRF token, or the token belongs to a restricted application."),
+            404: _error("The caller's account has no profile."),
+            415: _error("The body is not JSON."),
         },
     ),
 )
@@ -573,11 +572,6 @@ class AccountDeactivationView(StandardizedErrorMixin, APIView):
         # Matches the other deactivation paths, which also revoke API access.
         retire_dot_oauth2_models(user)
         return Response(get_account_settings(request, [username])[0])
-
-
-def _error(description):
-    """Document a refusal answered in the standardized error envelope."""
-    return OpenApiResponse(response=ErrorResponseSerializer, description=description)
 
 
 @extend_schema(tags=["user", "openedx-platform-sdk"])
