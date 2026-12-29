@@ -9,11 +9,11 @@ attrs==26.1.0
     # via zeep
 backoff==2.2.1
     # via edx-platform-user-retirement-scripts
-boto3==1.45.6
+boto3==1.45.9
     # via
     #   edx-platform-user-retirement-scripts
     #   moto
-botocore==1.45.6
+botocore==1.45.9
     # via
     #   boto3
     #   moto
@@ -111,7 +111,7 @@ pyasn1-modules==0.4.2
     # via google-auth
 pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi
-pygments==2.21.0
+pygments==2.21.1
     # via pytest
 pyjwt==2.15.1
     # via
@@ -181,5 +181,5 @@ werkzeug==3.1.9
     # via moto
 xmltodict==1.1.1
     # via moto
-zeep==5.0.0
+zeep==5.0.1
     # via simple-salesforce
