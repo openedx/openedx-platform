@@ -441,7 +441,30 @@ class RetirementSerializer(serializers.Serializer):  # pylint: disable=abstract-
     modified = serializers.DateTimeField(help_text="When the record last changed.")
 
 
-class RetirementMoveSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+class _ClosedBodySerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """A request body in which a field that is not declared is refused."""
+
+    def to_internal_value(self, data):
+        """Refuse each field the body does not take, along with any unusable value."""
+        errors = {}
+        try:
+            value = super().to_internal_value(data)
+        except serializers.ValidationError as error:
+            errors = dict(error.detail)
+        unknown = [name for name in data if name not in self.fields] if isinstance(data, dict) else []
+        try:
+            # A refused name is echoed back, so it must be encodable.
+            for name in unknown:
+                ProhibitSurrogateCharactersValidator()(name)
+        except serializers.ValidationError as error:
+            raise serializers.ValidationError(serializers.as_serializer_error(error)) from error
+        errors.update({name: ["No such field."] for name in unknown})
+        if errors:
+            raise serializers.ValidationError(errors)
+        return value
+
+
+class RetirementMoveSerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
     """A move of one retirement to another step of the pipeline. A field not listed here is refused."""
 
     new_state = serializers.CharField(help_text="Name of the pipeline step to move the retirement to.")
@@ -463,27 +486,23 @@ class RetirementMoveSerializer(serializers.Serializer):  # pylint: disable=abstr
     def partial(self, value):
         """Ignore the flag DRF and the schema generator set for a PATCH."""
 
-    def to_internal_value(self, data):
-        """Refuse each field the move does not read, along with any unusable value."""
-        errors = {}
-        try:
-            value = super().to_internal_value(data)
-        except serializers.ValidationError as error:
-            errors = dict(error.detail)
-        unknown = [name for name in data if name not in self.fields] if isinstance(data, dict) else []
-        try:
-            # A refused name is echoed back, so it must be encodable.
-            for name in unknown:
-                ProhibitSurrogateCharactersValidator()(name)
-        except serializers.ValidationError as error:
-            raise serializers.ValidationError(serializers.as_serializer_error(error)) from error
-        errors.update({name: ["No such field."] for name in unknown})
-        if errors:
-            raise serializers.ValidationError(errors)
-        return value
-
     def validate_new_state(self, value):
         """Refuse a name no configured step holds, compared exactly."""
         if value not in RetirementState.get_state_names_list():
             raise serializers.ValidationError("No pipeline step has this name.")
         return value
+
+
+class RetirementErasureSerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
+    """One of the two erasures of a retiring account's data. A field not listed here is refused."""
+
+    scope = serializers.ChoiceField(
+        choices=("lms_core", "lms_misc"),
+        help_text=(
+            "`lms_core` erases the account itself: its profile and images, the name on its certificates, "
+            "its pending email changes and recovery address, and what is stored under its email address; "
+            "then deactivates it under the hashed username and email. `lms_misc` erases what other "
+            "features hold, such as wiki revisions, credit requests and API access requests, and opts "
+            "the account out of course email."
+        ),
+    )

@@ -2179,6 +2179,10 @@ SPECTACULAR_SETTINGS = {
     # Stripped from each path to derive its tags and operationId, so changing
     # it renames every operationId. Paths themselves are emitted in full.
     'SCHEMA_PATH_PREFIX': r'/api/(enrollment|user)',
+    # A generic ScopeEnum name would move to whichever serializer next claims a scope choice field.
+    'ENUM_NAME_OVERRIDES': {
+        'RetirementErasureScopeEnum': ['lms_core', 'lms_misc'],
+    },
     # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
     # than drf-spectacular's default unpinned jsdelivr CDN URLs, keeping them
     # self-hosted and version-pinned as the drf-yasg bundles were.

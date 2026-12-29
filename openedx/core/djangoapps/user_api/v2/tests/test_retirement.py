@@ -9,25 +9,70 @@ import pytest
 import yaml
 from django.conf import settings
 from django.contrib.auth.models import Permission, User  # pylint: disable=imported-auth-user
+from django.contrib.sites.models import Site
+from django.core.cache import cache
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from edx_rest_framework_extensions.errors import error_type_uri
+from opaque_keys.edx.keys import CourseKey
 from rest_framework.fields import DateTimeField
 from rest_framework.test import APITestCase
 from rest_framework.views import APIView
+from social_django.models import UserSocialAuth
+from wiki.models import Article, ArticleRevision
+from wiki.models.pluginbase import RevisionPlugin, RevisionPluginRevision
 
-from common.djangoapps.student.models import UserProfile
-from common.djangoapps.student.tests.factories import UserFactory
+from common.djangoapps.entitlements.models import CourseEntitlementSupportDetail
+from common.djangoapps.entitlements.tests.factories import CourseEntitlementFactory
+from common.djangoapps.student.models import (
+    AccountRecovery,
+    CourseEnrollment,
+    CourseEnrollmentAllowed,
+    ManualEnrollmentAudit,
+    PendingEmailChange,
+    PendingNameChange,
+    PendingSecondaryEmailChange,
+    SocialLink,
+    UserProfile,
+    get_retired_email_by_email,
+)
+from common.djangoapps.student.tests.factories import (
+    CourseEnrollmentAllowedFactory,
+    PendingEmailChangeFactory,
+    UserFactory,
+)
+from lms.djangoapps.bulk_email.models import Optout
+from lms.djangoapps.certificates.models import GeneratedCertificate
+from lms.djangoapps.certificates.tests.factories import GeneratedCertificateFactory
+from lms.djangoapps.program_enrollments.models import ProgramEnrollment
+from lms.djangoapps.survey.models import SurveyAnswer, SurveyForm
+from lms.djangoapps.verify_student.models import SoftwareSecurePhotoVerification, VerificationAttempt
+from openedx.core.djangoapps.api_admin.models import ApiAccessRequest
+from openedx.core.djangoapps.content.course_overviews.tests.factories import CourseOverviewFactory
+from openedx.core.djangoapps.course_groups.models import CourseUserGroup, UnregisteredLearnerCohortAssignments
+from openedx.core.djangoapps.credit.models import (
+    CreditCourse,
+    CreditProvider,
+    CreditRequest,
+    CreditRequirement,
+    CreditRequirementStatus,
+)
 from openedx.core.djangoapps.lang_pref import LANGUAGE_KEY
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
+from openedx.core.djangoapps.user_api.accounts.signals import (
+    USER_RETIRE_LMS_CRITICAL,
+    USER_RETIRE_LMS_MISC,
+    USER_RETIRE_MAILINGS,
+)
 from openedx.core.djangoapps.user_api.accounts.tests.retirement_helpers import (  # pylint: disable=unused-import
     create_retirement_status,
     setup_retirement_states,  # noqa: F401
 )
 from openedx.core.djangoapps.user_api.models import (
     RetirementState,
+    UserOrgTag,
     UserPreference,
     UserRetirementRequest,
     UserRetirementStatus,
@@ -40,6 +85,7 @@ PASSWORD = "password"
 SCHEMES = ("session", "jwt")
 ALLOWED_CALLERS = ("worker", "superuser", "permitted_staff")
 REFUSED_CALLERS = ("subject", "learner", "staff", "permitted_learner")
+SCOPES = ("lms_core", "lms_misc")
 
 
 class _RetirementTestCase(APITestCase):
@@ -931,3 +977,417 @@ class RetirementChangeParityTests(APITestCase):
                 if done:
                     cancelled[version].append(state.state_name)
         assert cancelled == {"v1": ["PENDING"], "v2": ["PENDING"]}
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementErasureTests(_RetirementTestCase):
+    """Behaviour of POST /api/user/v2/retirements/{username}/erasures/."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # One row for each scope to erase.
+        PendingEmailChangeFactory(user=cls.subject)
+        PendingNameChange.objects.create(user=cls.subject, new_name="New Name", rationale="Because")
+
+    def url(self, username="subject.a"):
+        """Return the address of the erasures of the retirement under this name."""
+        return f"/api/user/v2/retirements/{username}/erasures/"
+
+    def erase(self, scope="lms_core", username="subject.a", caller="worker", scheme="jwt", body=None):
+        """Ask for an erasure of the account retiring under ``username`` as ``caller``."""
+        body = {"scope": scope} if body is None else body
+        return self.change_as(caller, scheme, "post", self.url(username), body)
+
+    def held(self):
+        """Return what either erasure would change of the account and its record."""
+        return self.stored() + [
+            list(model.objects.order_by("id").values()) for model in (PendingEmailChange, PendingNameChange)
+        ]
+
+    def assert_erased(self, scope):
+        """Assert that the erasure of this scope ran, and the other did not."""
+        account = User.objects.get(id=self.subject.id)
+        core = scope == "lms_core"
+        assert (account.username == self.record.retired_username) is core
+        assert (account.email == self.record.retired_email) is core
+        assert account.is_active is not core
+        assert PendingEmailChange.objects.filter(user=account).exists() is not core
+        assert PendingNameChange.objects.filter(user=account).exists() is core
+
+    @ddt.data(*product(SCOPES, SCHEMES, ALLOWED_CALLERS))
+    @ddt.unpack
+    def test_callers_allowed_to_retire_accounts_erase_a_retiring_accounts_data(self, scope, scheme, caller):
+        response = self.erase(scope, caller=caller, scheme=scheme)
+        assert response.status_code == 204
+        assert response.content == b""
+        self.assert_erased(scope)
+
+    @ddt.data(*product(SCOPES, SCHEMES, REFUSED_CALLERS))
+    @ddt.unpack
+    def test_other_callers_erase_nothing(self, scope, scheme, caller):
+        before = self.held()
+        self.assert_problem(self.erase(scope, caller=caller, scheme=scheme), 403, "authz")
+        assert self.held() == before
+
+    @ddt.data(*SCOPES)
+    def test_requires_a_signed_in_caller(self, scope):
+        before = self.held()
+        self.assert_problem(self.client.post(self.url(), {"scope": scope}, format="json"), 401, "authn")
+        assert self.held() == before
+
+    @ddt.data(*product(SCOPES, ((False, 204), (True, 403))))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, scope, case):
+        is_restricted, expected = case
+        token = create_jwt_for_user(self.superuser, additional_claims={"is_restricted": is_restricted})
+        before = self.held()
+        response = self.client.post(
+            self.url(), {"scope": scope}, format="json", HTTP_AUTHORIZATION=f"JWT {token}",
+        )
+        assert response.status_code == expected
+        assert (self.held() == before) is is_restricted
+
+    @ddt.data(*SCOPES)
+    def test_an_erasure_leaves_the_retirement_where_it_stands(self, scope):
+        record = UserRetirementStatus.objects.filter(id=self.record.id).values()
+        before = list(record)
+        assert self.erase(scope).status_code == 204
+        assert list(record) == before
+
+    def test_a_record_without_a_hashed_address_has_one_made_from_the_account(self):
+        UserRetirementStatus.objects.filter(id=self.record.id).update(retired_email="")
+        User.objects.filter(id=self.subject.id).update(email="moved@example.com")
+        assert self.erase().status_code == 204
+        assert User.objects.get(id=self.subject.id).email == get_retired_email_by_email("moved@example.com")
+
+    @ddt.data(*SCOPES)
+    def test_an_erasure_can_be_sent_again(self, scope):
+        assert self.erase(scope).status_code == 204
+        erased = self.held()
+        assert self.erase(scope).status_code == 204
+        assert self.held() == erased
+
+    @ddt.data(
+        ({}, {"scope"}),
+        ({"scope": ""}, {"scope"}),
+        ({"scope": None}, {"scope"}),
+        ({"scope": "lms"}, {"scope"}),
+        ({"scope": ["lms_core", "lms_misc"]}, {"scope"}),
+        ({"scope": "lms_core", "username": "subject.a"}, {"username"}),
+        ({"scope": "lms_core", "force": True}, {"force"}),
+        ({"scop": "lms_core"}, {"scope", "scop"}),
+        (["lms_core"], {"non_field_errors"}),
+    )
+    @ddt.unpack
+    def test_an_unusable_body_is_refused_and_nothing_is_erased(self, body, fields):
+        before = self.held()
+        response = self.erase(body=body)
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == fields
+        assert self.held() == before
+
+    def test_a_body_that_is_not_json_is_refused(self):
+        self.login(self.superuser)
+        before = self.held()
+        response = self.client.post(self.url(), "scope=lms_core", content_type="application/x-www-form-urlencoded")
+        assert response.status_code == 415
+        assert self.held() == before
+
+    @ddt.data("get", "put", "patch", "delete")
+    def test_only_a_post_is_answered(self, method):
+        self.login(self.superuser)
+        before = self.held()
+        assert getattr(self.client, method)(self.url()).status_code == 405
+        assert self.held() == before
+
+    @ddt.data("ghost", "learner", "Subject.A")
+    def test_a_name_with_no_record_is_not_found(self, name):
+        before = self.held()
+        self.assert_problem(self.erase(username=name), 404, "not-found")
+        assert self.held() == before
+
+    def test_the_hashed_name_reads_a_record_but_does_not_erase(self):
+        self.hash_account_name(self.record)
+        before = self.held()
+        self.assert_problem(self.erase(username=self.record.retired_username), 404, "not-found")
+        assert self.held() == before
+        assert self.erase().status_code == 204
+
+    @ddt.data(*SCOPES)
+    def test_a_name_two_records_share_erases_neither(self, scope):
+        create_retirement_status(self.give_the_freed_name_to_a_new_account())
+        before = self.held()
+        self.assert_problem(self.erase(scope), 400, "user/ambiguous-account-name")
+        assert self.held() == before
+
+    @ddt.data(*SCOPES)
+    def test_a_retirement_at_a_step_that_admits_no_erasure_is_refused(self, scope):
+        UserRetirementStatus.objects.filter(id=self.record.id).update(current_state=self.states["PENDING"])
+        before = self.held()
+        response = self.erase(scope)
+        self.assert_problem(response, 409, "user/retirement-state-conflict")
+        assert response.json()["detail"] == "The retirement stands at a step that admits no erasure."
+        assert self.held() == before
+
+    def test_the_published_body_requires_one_of_the_two_scopes(self):
+        document = yaml.safe_load(self.client.get("/lms-api/schema/").content)
+        operation = document["paths"]["/api/user/v2/retirements/{username}/erasures/"]["post"]
+        [schema] = [media["schema"] for media in operation["requestBody"]["content"].values()]
+        component = document["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
+        assert component["required"] == ["scope"]
+        [choices] = component["properties"]["scope"]["allOf"]
+        components = document["components"]["schemas"]
+        assert choices["$ref"] == "#/components/schemas/RetirementErasureScopeEnum"
+        assert components["RetirementErasureScopeEnum"]["enum"] == list(SCOPES)
+        assert "ScopeEnum" not in components
+
+
+@skip_unless_lms
+@pytest.mark.usefixtures("setup_retirement_states")
+# The test settings cache nothing, which would hide whether the cached country is dropped.
+@override_settings(CACHES={**settings.CACHES, "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
+class RetirementErasureParityTests(APITestCase):
+    """v1 and v2 erase the same data, and refuse the same retirements."""
+
+    ADDRESSES = {"lms_core": "accounts_retire", "lms_misc": "accounts_retire_misc"}
+
+    #: What each erasure changes of everything ``holdings`` reports.
+    CHANGES = {
+        "lms_core": {
+            "account", "profile", "social_links", "country_cache", "entitlement_notes", "email_change",
+            "org_tags", "secondary_email_change", "recovery_email", "enrollment_allowed", "cohort_assignment",
+            "certificate_name", "photo_verification",
+        },
+        "lms_misc": {
+            "wiki_plugin_address", "wiki_article_address", "name_change", "enrollment_audit",
+            "credit_request", "credit_requirement", "api_access_request", "social_auth_history",
+            "verification_attempts", "survey_answers", "program_enrollment", "course_email_optouts",
+        },
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(UserFactory(is_superuser=True))
+        self.course_key = CourseKey.from_string("course-v1:edX+DemoX+Demo_Course")
+        CourseOverviewFactory(id=self.course_key)
+        self.signals = []
+        for signal in (USER_RETIRE_LMS_CRITICAL, USER_RETIRE_LMS_MISC, USER_RETIRE_MAILINGS):
+            signal.connect(self.hear)
+            self.addCleanup(signal.disconnect, self.hear)
+        image_names = mock.patch(
+            "openedx.core.djangoapps.user_api.accounts.views.get_profile_image_names",
+        )
+        removal = mock.patch("openedx.core.djangoapps.user_api.accounts.views.remove_profile_images")
+        self.get_image_names, self.remove_images = image_names.start(), removal.start()
+        self.addCleanup(mock.patch.stopall)
+
+    def hear(self, sender, signal, **kwargs):
+        """Keep each retirement signal as it was sent."""
+        self.signals.append((signal, sender, kwargs))
+
+    def retiring_account(self):
+        """Return a record at RETIRING_LMS whose account holds something for each step to erase."""
+        user = UserFactory(first_name="First", last_name="Last")
+        record = create_retirement_status(user, state=RetirementState.objects.get(state_name="RETIRING_LMS"))
+        email = record.original_email
+        # As a retirement request leaves the account: stored under a replaced address.
+        User.objects.filter(id=user.id).update(email=record.retired_email)
+
+        UserProfile.objects.filter(user=user).update(
+            name="Name", meta="{}", location="Here", year_of_birth=1990, gender="f", mailing_address="Road",
+            city="City", bio="Bio", phone_number="123", profile_image_uploaded_at=BOUND,
+        )
+        SocialLink.objects.create(user_profile=user.profile, platform="facebook", social_link="www.facebook.com")
+        CourseEntitlementSupportDetail.objects.create(
+            entitlement=CourseEntitlementFactory(user=user), support_user=UserFactory(), comments="Comment",
+        )
+        PendingEmailChangeFactory(user=user, activation_key=f"key{user.id}")
+        UserOrgTag.objects.create(user=user, org="org", key="key", value="value")
+        PendingSecondaryEmailChange.objects.create(
+            user=user, new_secondary_email=f"pending.{email}", activation_key=f"key{user.id}",
+        )
+        AccountRecovery.objects.create(user=user, secondary_email=f"recovery.{email}", is_active=True)
+        CourseEnrollmentAllowedFactory(email=email)
+        cohort = CourseUserGroup.objects.create(
+            name=f"cohort{user.id}", course_id=self.course_key, group_type=CourseUserGroup.COHORT,
+        )
+        UnregisteredLearnerCohortAssignments.objects.create(
+            course_user_group=cohort, course_id=self.course_key, email=email,
+        )
+        GeneratedCertificateFactory(course_id=self.course_key, user=user, name="Name")
+        SoftwareSecurePhotoVerification.objects.create(user=user, name="Name", face_image_url="https://face")
+
+        article = Article.objects.create()
+        plugin = RevisionPlugin.objects.create(article_id=article.id)
+        RevisionPluginRevision.objects.create(revision_number=1, ip_address="1.1.1.1", plugin=plugin, user=user)
+        ArticleRevision.objects.create(ip_address="1.1.1.1", user=user, article=article)
+        PendingNameChange.objects.create(user=user, new_name="New Name", rationale="Because")
+        ManualEnrollmentAudit.objects.create(
+            enrollment=CourseEnrollment.objects.create(user=user, course_id=self.course_key),
+            reason="Reason", enrolled_email=email,
+        )
+        provider, _ = CreditProvider.objects.get_or_create(provider_id="provider")
+        course, _ = CreditCourse.objects.get_or_create(course_key=self.course_key)
+        CreditRequest.objects.create(
+            uuid=f"request{user.id}", username=user.username, course=course, provider=provider,
+            parameters={"name": "Name"},
+        )
+        requirement, _ = CreditRequirement.objects.get_or_create(course=course, namespace="grade", name="grade")
+        CreditRequirementStatus.objects.create(
+            username=user.username, requirement=requirement, reason={"name": "Name"},
+        )
+        ApiAccessRequest.objects.create(
+            user=user, site=Site.objects.get_current(), website="https://site", company_address="Road",
+            company_name="Company", reason="Reason",
+        )
+        UserSocialAuth.objects.create(user=user, provider="provider", uid=email)
+        VerificationAttempt.objects.create(user=user, name="Name", status="created")
+        form, _ = SurveyForm.objects.get_or_create(name="form", defaults={"form": "<input name='field'/>"})
+        SurveyAnswer.objects.create(user=user, form=form, field_name="field", field_value="Answer")
+        ProgramEnrollment.objects.create(
+            user=user, external_user_key=f"key{user.id}", program_uuid="0" * 32, curriculum_uuid="0" * 32,
+            status="enrolled",
+        )
+        # Set last, because saving the account clears it. The stored country is left blank,
+        # so that erasing the profile does not clear it too.
+        cache.set(UserProfile.country_cache_key_name(user.id), "TL")
+        return record
+
+    def holdings(self, record):
+        """Return what is held about the record's account, in terms that two accounts can share."""
+        user = User.objects.get(id=record.user_id)
+        profile = UserProfile.objects.get(user=user)
+        names = {record.original_username: "original", record.retired_username: "retired"}
+        emails = {record.original_email: "original", record.retired_email: "retired"}
+        credit_request = CreditRequest.objects.get(username__in=names)
+        requirement = CreditRequirementStatus.objects.get(username__in=names)
+        return {
+            "account": (names[user.username], emails[user.email], user.first_name, user.last_name, user.is_active),
+            "profile": [
+                getattr(profile, field) for field in (
+                    "name", "meta", "location", "year_of_birth", "gender", "mailing_address", "city",
+                    "bio", "phone_number", "profile_image_uploaded_at",
+                )
+            ],
+            "social_links": profile.social_links.count(),
+            "country_cache": cache.get(UserProfile.country_cache_key_name(user.id)),
+            "entitlement_notes": CourseEntitlementSupportDetail.objects.get(entitlement__user=user).comments,
+            "email_change": PendingEmailChange.objects.filter(user=user).count(),
+            "org_tags": UserOrgTag.objects.filter(user=user).count(),
+            "secondary_email_change": PendingSecondaryEmailChange.objects.filter(user=user).count(),
+            "recovery_email": AccountRecovery.objects.filter(user=user).count(),
+            "enrollment_allowed": CourseEnrollmentAllowed.objects.filter(email=record.original_email).count(),
+            "cohort_assignment": UnregisteredLearnerCohortAssignments.objects.filter(
+                email=record.original_email,
+            ).count(),
+            "certificate_name": GeneratedCertificate.objects.get(user=user).name,
+            "photo_verification": SoftwareSecurePhotoVerification.objects.get(user=user).name,
+            "wiki_plugin_address": RevisionPluginRevision.objects.get(user=user).ip_address,
+            "wiki_article_address": ArticleRevision.objects.get(user=user).ip_address,
+            "name_change": PendingNameChange.objects.filter(user=user).count(),
+            "enrollment_audit": [
+                (emails.get(audit.enrolled_email, audit.enrolled_email), audit.reason)
+                for audit in ManualEnrollmentAudit.objects.filter(enrollment__user=user)
+            ],
+            "credit_request": (names[credit_request.username], credit_request.parameters),
+            "credit_requirement": (names[requirement.username], requirement.reason),
+            "api_access_request": list(ApiAccessRequest.objects.filter(user=user).values_list(
+                "website", "company_address", "company_name", "reason",
+            )),
+            "social_auth_history": UserSocialAuth.history.model.objects.filter(user_id=user.id).count(),
+            "verification_attempts": VerificationAttempt.objects.filter(user=user).count(),
+            "survey_answers": SurveyAnswer.objects.get(user=user).field_value,
+            "program_enrollment": ProgramEnrollment.objects.get(user=user).external_user_key == f"key{user.id}",
+            "course_email_optouts": Optout.objects.filter(user=user).count(),
+        }
+
+    def signals_about(self, record):
+        """Return the signals sent for this record, in terms that two accounts can share."""
+        terms = {
+            record.original_email: "original email",
+            record.retired_email: "retired email",
+            record.retired_username: "retired username",
+        }
+        return [
+            (signal, sender, {
+                key: "the account" if key == "user" and value.id == record.user_id else terms[value]
+                for key, value in kwargs.items()
+            })
+            for signal, sender, kwargs in self.signals
+        ]
+
+    def erase(self, version, scope, record):
+        """Ask ``version`` to run the erasure of this scope on the record's account."""
+        if version == "v1":
+            return self.client.post(
+                reverse(self.ADDRESSES[scope]), {"username": record.original_username}, format="json",
+            )
+        url = reverse("user_v2:retirement-erasure", args=[record.original_username])
+        return self.client.post(url, {"scope": scope}, format="json")
+
+    def test_both_versions_erase_the_same_data_and_send_the_same_signals(self):
+        for scope in SCOPES:
+            outcomes = {}
+            for version in ("v1", "v2"):
+                record = self.retiring_account()
+                before = self.holdings(record)
+                self.signals.clear()
+                self.get_image_names.reset_mock()
+                self.remove_images.reset_mock()
+                assert self.erase(version, scope, record).status_code == 204
+                after = self.holdings(record)
+                changed = {key for key, value in after.items() if value != before[key]}
+                assert changed == self.CHANGES[scope], (version, scope)
+                images = [
+                    ["original" if name == record.original_username else name for name in call.args]
+                    for call in self.get_image_names.call_args_list
+                ]
+                assert self.remove_images.call_count == len(images)
+                outcomes[version] = (after, self.signals_about(record), images)
+            assert outcomes["v1"] == outcomes["v2"], scope
+            assert outcomes["v2"][1], scope
+
+    def test_both_versions_erase_at_the_same_nine_steps_and_refuse_the_other_thirteen(self):
+        admitted = {(version, scope): set() for version, scope in product(("v1", "v2"), SCOPES)}
+        states = list(RetirementState.objects.all())
+        for state, (version, scope) in product(states, admitted):
+            record = create_retirement_status(UserFactory(), state=state)
+            witness = PendingEmailChange if scope == "lms_core" else PendingNameChange
+            if scope == "lms_core":
+                PendingEmailChangeFactory(user=record.user, activation_key=f"key{record.user_id}")
+            else:
+                PendingNameChange.objects.create(user=record.user, new_name="New Name", rationale="Because")
+            status = self.erase(version, scope, record).status_code
+            refusal = {"v1": 400, "v2": 409}[version]
+            assert status in (204, refusal), (version, scope, state.state_name)
+            assert witness.objects.filter(user=record.user).exists() is (status == refusal), state.state_name
+            if status == 204:
+                admitted[version, scope].add(state.state_name)
+        working = {
+            "LOCKING_ACCOUNT", "RETIRING_CREDENTIALS", "RETIRING_ECOM", "RETIRING_FORUMS",
+            "RETIRING_EMAIL_LISTS", "RETIRING_ENROLLMENTS", "RETIRING_NOTES", "RETIRING_LMS",
+            "ADDING_TO_PARTNER_QUEUE",
+        }
+        assert len(states) - len(working) == 13
+        assert all(steps == working for steps in admitted.values()), admitted
+
+    def test_an_erasure_that_fails_part_way_is_kept_by_v1_and_undone_by_v2(self):
+        # Each scope fails at its last signal, after everything else has been erased.
+        for scope, signal in (("lms_core", USER_RETIRE_LMS_CRITICAL), ("lms_misc", USER_RETIRE_MAILINGS)):
+            responses, changed = {}, {}
+            for version in ("v1", "v2"):
+                record = self.retiring_account()
+                before = self.holdings(record)
+                with mock.patch.object(signal, "send", side_effect=RuntimeError("secret detail")):
+                    responses[version] = self.erase(version, scope, record)
+                after = self.holdings(record)
+                changed[version] = {key for key, value in after.items() if value != before[key]}
+            assert (responses["v1"].status_code, responses["v2"].status_code) == (500, 500), scope
+            assert "secret detail" in responses["v1"].content.decode()
+            assert "secret detail" not in responses["v2"].content.decode()
+            assert responses["v2"].json()["type"] == error_type_uri("internal"), scope
+            assert changed["v1"], scope
+            assert changed["v2"] <= {"country_cache"}, scope

@@ -23,11 +23,26 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied, 
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from wiki.models import ArticleRevision
+from wiki.models.pluginbase import RevisionPluginRevision
 
-from common.djangoapps.student.models import get_potentially_retired_user_by_username, is_email_retired
+from common.djangoapps.student.models import (
+    AccountRecovery,
+    CourseEnrollmentAllowed,
+    ManualEnrollmentAudit,
+    PendingEmailChange,
+    PendingNameChange,
+    PendingSecondaryEmailChange,
+    get_potentially_retired_user_by_username,
+    get_retired_email_by_email,
+    is_email_retired,
+)
 from common.djangoapps.student.models_api import confirm_name_change, do_name_change_request, get_pending_name_change
 from common.djangoapps.track import segment
 from lms.djangoapps.verify_student.services import IDVerificationService
+from openedx.core.djangoapps.api_admin.models import ApiAccessRequest
+from openedx.core.djangoapps.course_groups.models import UnregisteredLearnerCohortAssignments
+from openedx.core.djangoapps.credit.models import CreditRequest, CreditRequirementStatus
 from openedx.core.djangoapps.profile_images.exceptions import ImageValidationError
 from openedx.core.djangoapps.profile_images.images import (
     IMAGE_TYPES,
@@ -39,7 +54,16 @@ from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
 from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_names, set_has_profile_image
 from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
-from openedx.core.djangoapps.user_api.accounts.utils import handle_retirement_cancellation
+from openedx.core.djangoapps.user_api.accounts.signals import (
+    USER_RETIRE_LMS_CRITICAL,
+    USER_RETIRE_LMS_MISC,
+    USER_RETIRE_MAILINGS,
+)
+from openedx.core.djangoapps.user_api.accounts.utils import (
+    handle_retirement_cancellation,
+    redact_and_delete_historical_social_auth,
+)
+from openedx.core.djangoapps.user_api.accounts.views import AccountRetirementView, LMSAccountRetirementView
 from openedx.core.djangoapps.user_api.errors import (
     AccountUpdateError,
     AccountValidationError,
@@ -48,7 +72,7 @@ from openedx.core.djangoapps.user_api.errors import (
     UserNotAuthorized,
     UserNotFound,
 )
-from openedx.core.djangoapps.user_api.models import RetirementStateError, UserRetirementStatus
+from openedx.core.djangoapps.user_api.models import RetirementStateError, UserOrgTag, UserRetirementStatus
 from openedx.core.djangoapps.user_api.preferences.api import (
     get_country_time_zones,
     get_user_preferences,
@@ -76,6 +100,7 @@ from .serializers import (
     EmailSearchSerializer,
     NameChangeSerializer,
     ProfileImageUploadSerializer,
+    RetirementErasureSerializer,
     RetirementMoveSerializer,
     RetirementSerializer,
     TimeZoneQuerySerializer,
@@ -676,6 +701,66 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+# The two erasures run the steps of v1's retire and retire_misc handlers in their order. Signals
+# keep the v1 view as sender, so a receiver connected to that sender still hears them.
+
+
+def _erase_core_data(record):
+    """Erase the account's own data and leave it deactivated under its hashed name and email."""
+    user = record.user
+    retired_email = record.retired_email or get_retired_email_by_email(user.email)
+
+    AccountRetirementView.clear_pii_from_userprofile(user)
+    AccountRetirementView.delete_users_profile_images(user)
+    AccountRetirementView.delete_users_country_cache(user)
+    AccountRetirementView.clear_pii_from_certificate_records(user)
+    AccountRetirementView.retire_entitlement_support_detail(user)
+
+    PendingEmailChange.delete_by_user_value(user, field="user")
+    UserOrgTag.delete_by_user_value(user, field="user")
+    PendingSecondaryEmailChange.redact_and_delete_pending_secondary_email(user.id)
+    AccountRecovery.retire_recovery_email(user.id)
+
+    CourseEnrollmentAllowed.delete_by_user_value(record.original_email, field="email")
+    UnregisteredLearnerCohortAssignments.delete_by_user_value(record.original_email, field="email")
+
+    USER_RETIRE_LMS_CRITICAL.send(
+        sender=AccountRetirementView,
+        user=user,
+        retired_username=record.retired_username,
+        retired_email=retired_email,
+    )
+
+    user.first_name = ""
+    user.last_name = ""
+    user.is_active = False
+    user.username = record.retired_username
+    user.email = retired_email
+    user.save()
+
+
+def _erase_misc_data(record):
+    """Erase what the features around the account hold about it."""
+    user = record.user
+    RevisionPluginRevision.retire_user(user)
+    ArticleRevision.retire_user(user)
+    PendingNameChange.delete_by_user_value(user, field="user")
+    ManualEnrollmentAudit.retire_manual_enrollments(user, record.retired_email)
+
+    CreditRequest.retire_user(record)
+    ApiAccessRequest.retire_user(user)
+    CreditRequirementStatus.retire_user(record)
+    redact_and_delete_historical_social_auth(user.id)
+
+    USER_RETIRE_LMS_MISC.send(sender=LMSAccountRetirementView, user=user)
+    USER_RETIRE_MAILINGS.send(
+        sender=LMSAccountRetirementView,
+        email=record.original_email,
+        new_email=record.retired_email,
+        user=user,
+    )
+
+
 @extend_schema(tags=["user", "openedx-platform-sdk"])
 @extend_schema_view(
     list=extend_schema(
@@ -749,6 +834,29 @@ class AccountPreferencesView(StandardizedErrorMixin, APIView):
             409: _error("The retirement has moved past PENDING."),
         },
     ),
+    erasures=extend_schema(
+        summary="Erase a retiring account's data",
+        description=(
+            "Runs the erasure `scope` names, which cannot be undone. The retirement stays at its "
+            "step, which the caller records with a move. An erasure that fails keeps none of its "
+            "database changes, though files already removed stay removed; send it again. The "
+            "username is the registered one, spelled exactly. Admitted only to callers allowed to "
+            "retire accounts."
+        ),
+        request=RetirementErasureSerializer,
+        responses={
+            204: OpenApiResponse(description="The data is erased."),
+            400: _error(
+                "The body lacks `scope`, holds an unknown field or scope, or more than one record "
+                "was requested under this name."
+            ),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            404: _error("No retirement was requested under this name."),
+            409: _error("The retirement stands at PENDING, ERRORED, ABORTED, COMPLETE or a `_COMPLETE` step."),
+            415: _error("The body is not JSON."),
+        },
+    ),
 )
 class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
     """
@@ -808,6 +916,25 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
             raise RetirementStateConflict("Only a retirement still at PENDING can be cancelled.")
         with transaction.atomic():
             handle_retirement_cancellation(record)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"], url_name="erasure")
+    def erasures(self, request, username):
+        """Run one erasure of the retiring account's data."""
+        erasure = RetirementErasureSerializer(data=request.data)
+        erasure.is_valid(raise_exception=True)
+        self._addressed_record(username)
+        try:
+            record = UserRetirementStatus.get_retirement_for_retirement_action(username)
+        except RetirementStateError as error:
+            log.info("Nothing was erased: %s", error)
+            raise RetirementStateConflict(
+                "The retirement stands at a step that admits no erasure.",
+            ) from error
+        erase = _erase_core_data if erasure.validated_data["scope"] == "lms_core" else _erase_misc_data
+        # The error envelope answers a failure, so the request's own transaction would commit.
+        with transaction.atomic():
+            erase(record)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _refuse_unknown_parameters(self, request):

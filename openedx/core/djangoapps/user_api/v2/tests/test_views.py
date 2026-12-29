@@ -522,6 +522,7 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_retirements_retrieve",
             "v2_retirements_partial_update",
             "v2_retirements_destroy",
+            "v2_retirements_erasures_create",
             "v2_accounts_verification_status_retrieve",
             "v2_accounts_verifications_list",
             "v2_accounts_profile_image_create",
