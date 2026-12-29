@@ -12,10 +12,15 @@ from edx_django_utils.monitoring import function_trace
 from edx_when.api import get_dates_for_course
 from opaque_keys.edx.django.models import CourseKeyField
 from opaque_keys.edx.keys import CourseKey
+from openedx_authz.api import users as authz_api
 from rest_framework.exceptions import PermissionDenied
 
 from common.djangoapps.student.models import CourseAccessRole, CourseEnrollment
-from common.djangoapps.student.roles import GlobalStaff
+from common.djangoapps.student.roles import (
+    GlobalStaff,
+    enable_authz_course_authoring,
+    get_legacy_role_from_authz_role,
+)
 from lms.djangoapps.courseware.access import has_access
 from lms.djangoapps.courseware.courses import (
     get_course_overview_with_access,
@@ -310,12 +315,34 @@ def get_course_run_url(request, course_id):
     return request.build_absolute_uri(course_home_url(course_key))
 
 
+def _get_authz_course_team(course_key):
+    """
+    Yields a (user, legacy role name) pair for each AuthZ role assigned in a course.
+
+    Only assignments made on the course itself count, not organization or platform-wide ones,
+    which matches how `CourseAccessRole.access_roles_in_course` treats legacy roles. AuthZ roles
+    without a legacy equivalent, such as `course_editor` or custom roles, are left out.
+    """
+    legacy_roles = defaultdict(list)
+    for assignment in authz_api.get_all_user_role_assignments_in_scope(str(course_key)):
+        for role in assignment.roles:
+            legacy_role = get_legacy_role_from_authz_role(role.external_key)
+            if legacy_role:
+                legacy_roles[assignment.subject.external_key].append(legacy_role)
+
+    for user in User.objects.filter(username__in=legacy_roles).select_related('profile'):
+        for legacy_role in legacy_roles[user.username]:
+            yield user, legacy_role
+
+
 def get_course_members(course_key):
     """
     Returns a dict containing all users with access to a course through CourseEnrollment
-    and CourseAccessRole models.
+    and CourseAccessRole models, and through AuthZ role assignments on the course when
+    `authz.enable_course_authoring` is on for it.
 
     User information includes id, email, username, name, enrollment mode and role list.
+    AuthZ roles are listed with their legacy role name.
 
     This API is limited and will only work for courses with less than a configurable number
     of active enrollments (managed through `settings.COURSE_MEMBER_API_ENROLLMENT_LIMIT`,
@@ -400,6 +427,15 @@ def get_course_members(course_key):
         user_roles[access_role.user_id].append(access_role.role)
         if access_role.user_id not in user_info:
             user_info[access_role.user_id] = make_user_info_dict(access_role.user)
+
+    # The migration to AuthZ deletes the `CourseAccessRole` rows it moves. The remaining rows still
+    # count, because some are never migrated, so skip the roles a user already has from one of them.
+    if enable_authz_course_authoring(course_key):
+        for user, role in _get_authz_course_team(course_key):
+            if role not in user_roles[user.id]:
+                user_roles[user.id].append(role)
+            if user.id not in user_info:
+                user_info[user.id] = make_user_info_dict(user)
 
     # Merge user role information with `user_info`
     for user_id in user_info:
