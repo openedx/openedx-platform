@@ -388,6 +388,7 @@ class ProctoringSettingsViewTest(ModuleStoreTestCase):
 
 @override_settings(**PROCTORING_SETTINGS)
 @override_settings(ENABLE_SPECIAL_EXAMS=True)
+@ddt.ddt
 class ExamAllowanceViewTest(ModuleStoreTestCase):
     """Tests for POST /api/instructor/v2/courses/{course_key}/special_exams/{exam_id}/allowance"""
 
@@ -547,6 +548,190 @@ class ExamAllowanceViewTest(ModuleStoreTestCase):
         assert response.status_code == status.HTTP_200_OK
         assert len(response.json()['results']) == 2
         assert all(r['success'] is True for r in response.json()['results'])
+
+    def _user_allowances(self, user):
+        return [
+            a for a in get_allowances_for_course(self.course_id)
+            if a['user']['username'] == user.username and a['key'] == 'additional_time_granted'
+        ]
+
+    def test_delete_allowance_by_numeric_user_id(self):
+        """The MFE sends numeric user ids as JSON integers."""
+        add_allowance_for_user(self.exam_id, self.student.username, 'additional_time_granted', '30')
+        assert len(self._user_allowances(self.student)) == 1
+        response = self.client.delete(
+            self._url(),
+            data={
+                'exam_id': self.exam_id,
+                'user_ids': [self.student.id],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert data['allowance_type'] == 'additional_time_granted'
+        assert data['results'] == [{'identifier': self.student.id, 'success': True}]
+        assert not self._user_allowances(self.student)
+
+    def test_delete_allowance_by_numeric_string_user_id(self):
+        add_allowance_for_user(self.exam_id, self.student.username, 'additional_time_granted', '30')
+        response = self.client.delete(
+            self._url(),
+            data={
+                'user_ids': [str(self.student.id)],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()['results'] == [{'identifier': str(self.student.id), 'success': True}]
+        assert not self._user_allowances(self.student)
+
+    def test_delete_allowance_mixed_username_and_numeric_id(self):
+        student2 = UserFactory(username='student2')
+        add_allowance_for_user(self.exam_id, self.student.username, 'additional_time_granted', '30')
+        add_allowance_for_user(self.exam_id, student2.username, 'additional_time_granted', '30')
+        response = self.client.delete(
+            self._url(),
+            data={
+                'user_ids': [self.student.username, student2.id],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_200_OK
+        results = response.json()['results']
+        assert len(results) == 2
+        assert all(r['success'] is True for r in results)
+        assert not self._user_allowances(self.student)
+        assert not self._user_allowances(student2)
+
+    @ddt.data(999999, '999999')
+    def test_delete_allowance_unknown_numeric_id(self, unknown_id):
+        add_allowance_for_user(self.exam_id, self.student.username, 'additional_time_granted', '30')
+        response = self.client.delete(
+            self._url(),
+            data={
+                'user_ids': [unknown_id],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        data = response.json()
+        assert data['allowance_type'] == 'additional_time_granted'
+        assert data['results'] == [{'identifier': unknown_id, 'success': False, 'error': 'User not found'}]
+        assert len(self._user_allowances(self.student)) == 1
+
+    def test_delete_allowance_unknown_username(self):
+        response = self.client.delete(
+            self._url(),
+            data={
+                'user_ids': ['no_such_user'],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        data = response.json()
+        assert data['allowance_type'] == 'additional_time_granted'
+        assert data['results'] == [{'identifier': 'no_such_user', 'success': False, 'error': 'User not found'}]
+
+    @ddt.data(True, None, [1], {'id': 1})
+    def test_delete_allowance_unsupported_identifier_type(self, identifier):
+        response = self.client.delete(
+            self._url(),
+            data={
+                'user_ids': [identifier],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()['results'] == [
+            {'identifier': identifier, 'success': False, 'error': 'User not found'}
+        ]
+
+    def test_delete_allowance_partial_success(self):
+        add_allowance_for_user(self.exam_id, self.student.username, 'additional_time_granted', '30')
+        response = self.client.delete(
+            self._url(),
+            data={
+                'user_ids': [self.student.id, 999999],
+                'allowance_type': 'additional_time_granted',
+            },
+            format='json',
+        )
+        assert response.status_code == status.HTTP_200_OK
+        results = response.json()['results']
+        assert results == [
+            {'identifier': self.student.id, 'success': True},
+            {'identifier': 999999, 'success': False, 'error': 'User not found'},
+        ]
+        assert not self._user_allowances(self.student)
+
+    def _delete_allowance(self, user_ids):
+        return self.client.delete(
+            self._url(),
+            data={'user_ids': user_ids, 'allowance_type': 'additional_time_granted'},
+            format='json',
+        )
+
+    def test_delete_allowance_not_found_for_valid_user(self):
+        response = self._delete_allowance([self.student.username])
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()['results'] == [
+            {'identifier': self.student.username, 'success': False, 'error': 'Allowance not found'}
+        ]
+
+    def test_delete_allowance_twice(self):
+        add_allowance_for_user(self.exam_id, self.student.username, 'additional_time_granted', '30')
+        response = self._delete_allowance([self.student.id])
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()['results'] == [{'identifier': self.student.id, 'success': True}]
+
+        response = self._delete_allowance([self.student.id])
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()['results'] == [
+            {'identifier': self.student.id, 'success': False, 'error': 'Allowance not found'}
+        ]
+
+    # '9' * 5000 is longer than Python's int() digit limit, so int() raises ValueError.
+    @ddt.data(10**30, str(10**30), '9' * 5000)
+    def test_delete_allowance_huge_numeric_id(self, huge_id):
+        response = self._delete_allowance([huge_id])
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()['results'] == [{'identifier': huge_id, 'success': False, 'error': 'User not found'}]
+
+    def test_delete_allowance_digit_string_prefers_username(self):
+        """A digit string matches a username first; a JSON integer is always a user id."""
+        id_owner = UserFactory(username='id_owner')
+        name_owner = UserFactory(username=str(id_owner.id))
+        add_allowance_for_user(self.exam_id, id_owner.username, 'additional_time_granted', '30')
+        add_allowance_for_user(self.exam_id, name_owner.username, 'additional_time_granted', '30')
+
+        response = self._delete_allowance([str(id_owner.id)])
+        assert response.status_code == status.HTTP_200_OK
+        assert not self._user_allowances(name_owner)
+        assert len(self._user_allowances(id_owner)) == 1
+
+        response = self._delete_allowance([id_owner.id])
+        assert response.status_code == status.HTTP_200_OK
+        assert not self._user_allowances(id_owner)
+
+    def test_delete_allowance_ambiguous_username_or_email(self):
+        """An identifier that is one user's username and another user's email is not a 500."""
+        email_owner = UserFactory(email='shared@example.com')
+        UserFactory(username='shared@example.com')
+        add_allowance_for_user(self.exam_id, email_owner.username, 'additional_time_granted', '30')
+
+        response = self._delete_allowance(['shared@example.com'])
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.json()['results'] == [
+            {'identifier': 'shared@example.com', 'success': False, 'error': 'User not found'}
+        ]
+        assert len(self._user_allowances(email_owner)) == 1
 
     def test_delete_allowance_missing_fields(self):
         response = self.client.delete(

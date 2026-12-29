@@ -250,7 +250,11 @@ paths:
         - Special Exams
       summary: Remove exam allowance
       description: |
-        Remove an allowance for a student on a proctored exam.
+        Remove an allowance for one or more students on a proctored exam.
+        Each identifier is reported individually in `results`. If at least one
+        allowance was removed the response is 200; if every identifier failed
+        (e.g. user not found, or the user has no allowance of that type) nothing
+        was removed and the response is 404 with the same body shape.
       operationId: removeExamAllowance
       consumes:
         - application/json
@@ -266,14 +270,9 @@ paths:
             $ref: '#/definitions/ExamAllowanceDeleteRequest'
       responses:
         200:
-          description: Allowance removed
+          description: At least one allowance was removed; per-identifier outcomes are listed in `results`
           schema:
-            type: object
-            properties:
-              success:
-                type: boolean
-              message:
-                type: string
+            $ref: '#/definitions/ExamAllowanceDeleteResponse'
         400:
           $ref: '#/responses/BadRequest'
         401:
@@ -281,7 +280,24 @@ paths:
         403:
           $ref: '#/responses/Forbidden'
         404:
-          $ref: '#/responses/NotFound'
+          description: |
+            Exam not found (body contains `error`), or no allowance was removed because
+            every identifier failed (body contains `allowance_type` and `results`, with the
+            same shape as the 200 response).
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                description: Present when the exam does not exist or is not in this course
+              allowance_type:
+                type: string
+                description: Present when no allowance was removed
+              results:
+                type: array
+                description: Present when no allowance was removed; every entry has success=false
+                items:
+                  $ref: '#/definitions/ExamAllowanceDeleteResult'
 
   /api/instructor/v2/courses/{course_id}/special_exams/allowances:
     get:
@@ -571,11 +587,36 @@ definitions:
       user_ids:
         type: array
         items:
-          type: string
-        description: List of usernames, emails, or numeric user IDs
+          description: A username, email, or numeric user ID (string or integer)
+        description: |
+          List of usernames, emails, or numeric user IDs. Numeric user IDs may be sent
+          as JSON integers (e.g. 10219) or as digit-only strings (e.g. "10219"); a
+          digit-only string is matched as a username or email first, then as a user ID.
       allowance_type:
         type: string
         description: Type of allowance to remove
+
+  ExamAllowanceDeleteResult:
+    type: object
+    properties:
+      identifier:
+        description: The identifier as sent in the request (string or integer)
+      success:
+        type: boolean
+      error:
+        type: string
+        description: Reason for failure (e.g. 'User not found', 'Allowance not found'); present only when success is false
+
+  ExamAllowanceDeleteResponse:
+    type: object
+    properties:
+      allowance_type:
+        type: string
+        description: Type of allowance that was requested for removal
+      results:
+        type: array
+        items:
+          $ref: '#/definitions/ExamAllowanceDeleteResult'
 
   BulkAllowanceRequest:
     type: object
