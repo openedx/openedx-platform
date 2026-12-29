@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from itertools import product
+from types import SimpleNamespace
 from unittest import mock
 
 import ddt
@@ -70,16 +71,19 @@ from openedx.core.djangoapps.user_api.accounts.tests.retirement_helpers import (
     create_retirement_status,
     setup_retirement_states,  # noqa: F401
 )
+from openedx.core.djangoapps.user_api.accounts.views import AccountRetirementPartnerReportView
 from openedx.core.djangoapps.user_api.models import (
     RetirementState,
     UserOrgTag,
     UserPreference,
+    UserRetirementPartnerReportingStatus,
     UserRetirementRequest,
     UserRetirementStatus,
 )
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 
-from ..views import RetirementViewSet
+from .. import views
+from ..views import RetirementPartnerReportViewSet, RetirementViewSet
 
 PASSWORD = "password"
 SCHEMES = ("session", "jwt")
@@ -242,7 +246,8 @@ class RetirementReadTests(_RetirementTestCase):
         # newly admit an inactive superuser's browser session to the pipeline that erases
         # data. That allowance is for account owners still confirming their email, which
         # has no counterpart on a surface only operators reach.
-        assert RetirementViewSet.authentication_classes is APIView.authentication_classes
+        for view in (RetirementViewSet, RetirementPartnerReportViewSet):
+            assert view.authentication_classes is APIView.authentication_classes
 
     def test_an_inactive_superusers_session_is_refused_as_on_v1(self):
         self.login(self.superuser)
@@ -1391,3 +1396,457 @@ class RetirementErasureParityTests(APITestCase):
             assert responses["v2"].json()["type"] == error_type_uri("internal"), scope
             assert changed["v1"], scope
             assert changed["v2"] <= {"country_cache"}, scope
+
+
+def enroll(user, *orgs):
+    """Enroll the account in one course of each organization."""
+    # In bulk, so no signal goes looking for the course itself.
+    CourseEnrollment.objects.bulk_create(
+        CourseEnrollment(user=user, course_id=CourseKey.from_string(f"course-v1:{org}+C1+R1")) for org in orgs
+    )
+
+
+def queue(user, **fields):
+    """Return a partner report waiting for the account, as the pipeline leaves it."""
+    return UserRetirementPartnerReportingStatus.objects.create(
+        user=user,
+        original_username=user.username,
+        original_email=user.email,
+        original_name=f"Name of {user.username}",
+        **fields,
+    )
+
+
+def queued():
+    """Return every partner report as it is stored."""
+    return list(UserRetirementPartnerReportingStatus.objects.order_by("id").values())
+
+
+def taken():
+    """Return the usernames whose partner report is marked as being processed."""
+    return set(UserRetirementPartnerReportingStatus.objects.filter(is_being_processed=True).values_list(
+        "original_username", flat=True,
+    ))
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementPartnerReportClaimTests(_RetirementTestCase):
+    """Behaviour of POST /api/user/v2/retirement_partner_reports/."""
+
+    URL = "/api/user/v2/retirement_partner_reports/"
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        enroll(cls.subject, "zebra", "outdated_entry", "acme")
+        cls.entry = queue(cls.subject)
+        cls.second, cls.claimed = UserFactory(username="second"), UserFactory(username="claimed")
+        queue(cls.second)
+        queue(cls.claimed, is_being_processed=True)
+
+    def claim(self, body=None, query="", caller="worker", scheme="jwt"):
+        """Ask for the waiting partner reports as ``caller``."""
+        return self.change_as(caller, scheme, "post", f"{self.URL}{query}", body)
+
+    def expected(self, username, orgs):
+        """Return the report this account is expected to be answered with, from its stored entry."""
+        entry = UserRetirementPartnerReportingStatus.objects.get(original_username=username)
+        return {
+            "user_id": entry.user_id,
+            "original_username": entry.original_username,
+            "original_email": entry.original_email,
+            "original_name": entry.original_name,
+            "orgs": orgs,
+            "created": DateTimeField().to_representation(entry.created),
+        }
+
+    @ddt.data(*product(SCHEMES, ALLOWED_CALLERS))
+    @ddt.unpack
+    def test_callers_allowed_to_retire_accounts_take_the_waiting_reports(self, scheme, caller):
+        response = self.claim(caller=caller, scheme=scheme)
+        assert response.status_code == 200
+        assert response.json() == [self.expected("subject.a", ["acme", "zebra"]), self.expected("second", [])]
+        assert taken() == {"subject.a", "second", "claimed"}
+
+    @ddt.data(*product(SCHEMES, REFUSED_CALLERS))
+    @ddt.unpack
+    def test_other_callers_take_nothing(self, scheme, caller):
+        before = queued()
+        self.assert_problem(self.claim(caller=caller, scheme=scheme), 403, "authz")
+        assert queued() == before
+
+    def test_requires_a_signed_in_caller(self):
+        before = queued()
+        self.assert_problem(self.client.post(self.URL), 401, "authn")
+        assert queued() == before
+
+    @ddt.data((False, 200), (True, 403))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, is_restricted, expected):
+        token = create_jwt_for_user(self.superuser, additional_claims={"is_restricted": is_restricted})
+        before = queued()
+        response = self.client.post(self.URL, HTTP_AUTHORIZATION=f"JWT {token}")
+        assert response.status_code == expected
+        assert (queued() == before) is is_restricted
+
+    @ddt.data(None, {})
+    def test_no_body_and_an_empty_body_are_both_taken(self, body):
+        assert len(self.claim(body).json()) == 2
+
+    def test_a_report_is_handed_out_once(self):
+        assert len(self.claim().json()) == 2
+        response = self.claim()
+        assert (response.status_code, response.json()) == (200, [])
+
+    def test_a_claim_changes_only_the_mark_of_what_it_returns(self):
+        records, entries = self.stored(), queued()
+        assert self.claim(query="?limit=1").status_code == 200
+        entries[0]["is_being_processed"] = True
+        assert queued() == entries
+        assert self.stored() == records
+
+    def test_a_limit_takes_the_oldest_reports_and_leaves_the_rest_waiting(self):
+        assert [report["original_username"] for report in self.claim(query="?limit=1").json()] == ["subject.a"]
+        assert taken() == {"subject.a", "claimed"}
+        assert [report["original_username"] for report in self.claim(query="?limit=1").json()] == ["second"]
+
+    @ddt.data(("?limit=100", 100), ("", 101))
+    @ddt.unpack
+    def test_a_claim_takes_up_to_the_limit_and_everything_without_one(self, query, count):
+        for number in range(99):
+            queue(UserFactory(username=f"more{number}"))
+        response = self.claim(query=query)
+        assert len(response.json()) == count
+        assert taken() == {report["original_username"] for report in response.json()} | {"claimed"}
+
+    @ddt.data("0", "101", "-1", "1.5", "all", "")
+    def test_an_unusable_limit_takes_nothing(self, limit):
+        before = queued()
+        response = self.claim(query=f"?limit={limit}")
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == {"limit"}
+        assert queued() == before
+
+    @ddt.data("limits", "page", "page_size")
+    def test_an_unknown_query_parameter_takes_nothing(self, name):
+        before = queued()
+        response = self.claim(query=f"?{name}=1")
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == {name}
+        assert queued() == before
+
+    @ddt.data(({"limit": 1}, "limit"), ([], "non_field_errors"))
+    @ddt.unpack
+    def test_a_body_takes_nothing(self, body, field):
+        before = queued()
+        response = self.claim(body)
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == {field}
+        assert queued() == before
+
+    @ddt.data(*product(
+        SCHEMES,
+        (("limit=1", "application/x-www-form-urlencoded"), (None, "multipart")),
+    ))
+    @ddt.unpack
+    def test_a_form_body_takes_nothing(self, scheme, form):
+        body, content_type = form
+        before = queued()
+        headers = {}
+        if scheme == "session":
+            self.login(self.worker)
+        else:
+            headers["HTTP_AUTHORIZATION"] = f"JWT {create_jwt_for_user(self.worker)}"
+        if body is None:
+            response = self.client.post(self.URL, {"limit": 1}, format=content_type, **headers)
+        else:
+            response = self.client.post(self.URL, body, content_type=content_type, **headers)
+        assert response.status_code == 415
+        assert queued() == before
+
+    def test_the_drivers_empty_json_request_is_taken(self):
+        token = create_jwt_for_user(self.worker)
+        response = self.client.post(
+            self.URL, "", content_type="application/json", HTTP_AUTHORIZATION=f"JWT {token}",
+        )
+        assert len(response.json()) == 2
+
+    def test_a_report_queued_while_the_answer_is_built_stays_waiting(self):
+        build = views._partner_report  # pylint: disable=protected-access
+
+        def queue_another(entry):
+            if not User.objects.filter(username="late").exists():
+                queue(UserFactory(username="late"))
+            return build(entry)
+
+        with mock.patch.object(views, "_partner_report", side_effect=queue_another):
+            response = self.claim()
+        assert [report["original_username"] for report in response.json()] == ["subject.a", "second"]
+        assert taken() == {"subject.a", "second", "claimed"}
+
+    def test_a_claim_that_fails_part_way_marks_nothing(self):
+        before = queued()
+        build = views._partner_report  # pylint: disable=protected-access
+
+        def fail_on_the_second(entry):
+            if entry.original_username == "second":
+                raise RuntimeError("secret detail")
+            return build(entry)
+
+        with mock.patch.object(views, "_partner_report", side_effect=fail_on_the_second):
+            response = self.claim()
+        self.assert_problem(response, 500, "internal")
+        assert "secret detail" not in response.content.decode()
+        assert queued() == before
+
+    def test_the_enrollments_are_read_once_however_many_reports_wait(self):
+        self.login(self.worker)
+        with CaptureQueriesContext(connection) as captured:
+            assert len(self.client.post(self.URL).json()) == 2
+        assert sum('FROM "student_courseenrollment"' in query["sql"].replace("`", '"') for query in captured) == 1
+
+    def test_the_published_claim_takes_a_limit_and_no_body(self):
+        document = yaml.safe_load(self.client.get("/lms-api/schema/").content)
+        operation = document["paths"][self.URL]["post"]
+        assert "requestBody" not in operation
+        [limit] = operation["parameters"]
+        assert (limit["name"], limit["in"], limit.get("required", False)) == ("limit", "query", False)
+        assert (limit["schema"]["minimum"], limit["schema"]["maximum"]) == (1, 100)
+        answer = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert answer == {"type": "array", "items": {"$ref": "#/components/schemas/RetirementPartnerReport"}}
+        component = document["components"]["schemas"]["RetirementPartnerReport"]
+        assert sorted(component["properties"]) == [
+            "created", "orgs", "original_email", "original_name", "original_username", "user_id",
+        ]
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementPartnerReportQueueTests(_RetirementTestCase):
+    """Behaviour of PUT /api/user/v2/retirement_partner_reports/{username}/."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        enroll(cls.subject, "acme")
+
+    def url(self, username="subject.a"):
+        """Return the address of the partner report of the account under this name."""
+        return f"/api/user/v2/retirement_partner_reports/{username}/"
+
+    def put(self, username="subject.a", body=None, caller="worker", scheme="jwt"):
+        """Ask for the account retiring under ``username`` to be queued, as ``caller``."""
+        return self.change_as(caller, scheme, "put", self.url(username), body)
+
+    def reports(self):
+        """Return what each stored partner report says."""
+        return list(UserRetirementPartnerReportingStatus.objects.values_list(
+            "user_id", "original_username", "original_email", "original_name", "is_being_processed",
+        ))
+
+    def queued_subject(self):
+        """Return what the report of the subject says once it is queued."""
+        record = self.record
+        return (self.subject.id, record.original_username, record.original_email, record.original_name, False)
+
+    @ddt.data(*product(SCHEMES, ALLOWED_CALLERS))
+    @ddt.unpack
+    def test_callers_allowed_to_retire_accounts_queue_a_retiring_account(self, scheme, caller):
+        response = self.put(caller=caller, scheme=scheme)
+        assert response.status_code == 204
+        assert response.content == b""
+        assert self.reports() == [self.queued_subject()]
+
+    @ddt.data(*product(SCHEMES, REFUSED_CALLERS))
+    @ddt.unpack
+    def test_other_callers_queue_nothing(self, scheme, caller):
+        self.assert_problem(self.put(caller=caller, scheme=scheme), 403, "authz")
+        assert not self.reports()
+
+    def test_requires_a_signed_in_caller(self):
+        self.assert_problem(self.client.put(self.url()), 401, "authn")
+        assert not self.reports()
+
+    @ddt.data((False, 204), (True, 403))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, is_restricted, expected):
+        token = create_jwt_for_user(self.superuser, additional_claims={"is_restricted": is_restricted})
+        response = self.client.put(self.url(), HTTP_AUTHORIZATION=f"JWT {token}")
+        assert response.status_code == expected
+        assert bool(self.reports()) is not is_restricted
+
+    def test_queueing_leaves_the_account_and_its_retirement_as_they_are(self):
+        before = self.stored()
+        assert self.put().status_code == 204
+        assert self.stored() == before
+
+    @ddt.data((), ("outdated_entry",))
+    def test_an_account_no_organization_has_to_hear_of_is_not_queued(self, orgs):
+        CourseEnrollment.objects.filter(user=self.subject).delete()
+        enroll(self.subject, *orgs)
+        assert self.put().status_code == 204
+        assert not self.reports()
+
+    @ddt.data(False, True)
+    def test_queueing_an_account_again_changes_nothing(self, is_being_processed):
+        assert self.put().status_code == 204
+        UserRetirementPartnerReportingStatus.objects.update(is_being_processed=is_being_processed)
+        before = queued()
+        assert self.put().status_code == 204
+        assert queued() == before
+
+    def test_a_retirement_at_a_step_that_admits_no_work_is_refused(self):
+        UserRetirementStatus.objects.filter(id=self.record.id).update(current_state=self.states["PENDING"])
+        response = self.put()
+        self.assert_problem(response, 409, "user/retirement-state-conflict")
+        assert response.json()["detail"] == "The retirement stands at a step that admits no partner report."
+        assert not self.reports()
+
+    @ddt.data("ghost", "learner", "Subject.A")
+    def test_a_name_with_no_record_is_not_found(self, name):
+        self.assert_problem(self.put(name), 404, "not-found")
+        assert not self.reports()
+
+    def test_the_hashed_name_does_not_queue(self):
+        self.hash_account_name(self.record)
+        self.assert_problem(self.put(self.record.retired_username), 404, "not-found")
+        assert not self.reports()
+        assert self.put().status_code == 204
+
+    def test_a_name_two_records_share_queues_neither(self):
+        newcomer = self.give_the_freed_name_to_a_new_account()
+        enroll(newcomer, "acme")
+        create_retirement_status(newcomer)
+        self.assert_problem(self.put(), 400, "user/ambiguous-account-name")
+        assert not self.reports()
+
+    def test_a_body_field_is_refused(self):
+        response = self.put(body={"username": "subject.a"})
+        self.assert_problem(response, 400, "validation")
+        assert set(response.json()["errors"]) == {"username"}
+        assert not self.reports()
+
+    def test_the_published_operation_takes_no_body(self):
+        document = yaml.safe_load(self.client.get("/lms-api/schema/").content)
+        operation = document["paths"]["/api/user/v2/retirement_partner_reports/{username}/"]["put"]
+        assert "requestBody" not in operation
+        assert [(param["name"], param["in"]) for param in operation["parameters"]] == [("username", "path")]
+        assert sorted(operation["responses"]) == ["204", "400", "401", "403", "404", "409", "415"]
+
+
+@skip_unless_lms
+@pytest.mark.usefixtures("setup_retirement_states")
+class RetirementPartnerReportParityTests(APITestCase):
+    """v1 and v2 queue and hand out the same partner reports."""
+
+    URL = "/api/user/v2/retirement_partner_reports/"
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_authenticate(UserFactory(is_superuser=True))
+        # The statuses of v1's failures are compared too.
+        self.client.raise_request_exception = False
+
+    def queue_on(self, version, username):
+        """Ask ``version`` to queue the account retiring under this name."""
+        if version == "v1":
+            return self.client.put(
+                reverse("accounts_retirement_partner_report"), {"username": username}, format="json",
+            )
+        return self.client.put(reverse("user_v2:retirement-partner-report-detail", args=[username]))
+
+    def claim_on(self, version):
+        """Ask ``version`` for the waiting reports."""
+        if version == "v1":
+            return self.client.post(reverse("accounts_retirement_partner_report"))
+        return self.client.post(reverse("user_v2:retirement-partner-report-list"))
+
+    def test_the_address_is_the_published_one(self):
+        assert reverse("user_v2:retirement-partner-report-list") == self.URL
+
+    def test_both_versions_queue_at_the_same_nine_steps_and_refuse_the_other_thirteen(self):
+        states = list(RetirementState.objects.all())
+        admitted = {"v1": set(), "v2": set()}
+        for state, version in product(states, admitted):
+            record = create_retirement_status(UserFactory(), state=state)
+            enroll(record.user, "acme")
+            status = self.queue_on(version, record.original_username).status_code
+            queued_now = UserRetirementPartnerReportingStatus.objects.filter(user=record.user).exists()
+            # v1 does not catch the refusal of the step, so it answers 500.
+            assert status in (204, {"v1": 500, "v2": 409}[version]), (version, state.state_name)
+            assert queued_now is (status == 204), (version, state.state_name)
+            if status == 204:
+                admitted[version].add(state.state_name)
+        assert len(states) - len(admitted["v1"]) == 13
+        assert admitted["v1"] == admitted["v2"]
+
+    def test_both_versions_queue_the_same_accounts_under_the_same_names(self):
+        state = RetirementState.objects.get(state_name="ADDING_TO_PARTNER_QUEUE")
+        outcomes = {}
+        for orgs in ((), ("outdated_entry",), ("acme",), ("outdated_entry", "acme", "zebra")):
+            for version in ("v1", "v2"):
+                record = create_retirement_status(UserFactory(), state=state)
+                enroll(record.user, *orgs)
+                assert self.queue_on(version, record.original_username).status_code == 204
+                stored = list(UserRetirementPartnerReportingStatus.objects.filter(user=record.user).values_list(
+                    "original_username", "original_email", "original_name", "is_being_processed",
+                ))
+                expected = (record.original_username, record.original_email, record.original_name, False)
+                assert stored == ([expected] if "acme" in orgs else []), (version, orgs)
+                outcomes[version] = len(stored)
+            assert outcomes["v1"] == outcomes["v2"], orgs
+
+    def test_both_versions_report_no_record_under_an_unknown_name(self):
+        assert [self.queue_on(version, "ghost").status_code for version in ("v1", "v2")] == [404, 404]
+
+    def test_the_copied_organization_lookup_matches_v1(self):
+        courses = ("acme", "acme", "outdated_entry", "", None, "zebra")
+        enrollments = [SimpleNamespace(course_id=SimpleNamespace(org=org)) for org in courses]
+        user = SimpleNamespace(courseenrollment_set=SimpleNamespace(all=lambda: enrollments))
+        v1 = AccountRetirementPartnerReportView._get_orgs_for_user(user)  # pylint: disable=protected-access
+        assert views._orgs_of(user) == v1 == {"acme", "zebra"}  # pylint: disable=protected-access
+
+    def test_both_versions_hand_out_and_mark_the_same_reports(self):
+        for number, orgs in enumerate((("zebra", "acme", "outdated_entry"), (), ("acme",), ("acme",))):
+            user = UserFactory(username=f"learner{number}")
+            enroll(user, *orgs)
+            queue(user, is_being_processed=number == 3)
+        before = taken()
+        outcomes = {}
+        for version in ("v1", "v2"):
+            UserRetirementPartnerReportingStatus.objects.exclude(original_username__in=before).update(
+                is_being_processed=False,
+            )
+            response = self.claim_on(version)
+            assert response.status_code == 200
+            reports = response.json()
+            for report in reports:
+                # v1 lists the organizations in no particular order.
+                report["orgs"] = sorted(report["orgs"])
+            outcomes[version] = (reports, taken())
+        assert [report["original_username"] for report in outcomes["v2"][0]] == ["learner0", "learner1", "learner2"]
+        assert outcomes["v1"] == outcomes["v2"]
+
+    def test_a_report_queued_during_a_claim_is_marked_by_v1_and_left_waiting_by_v2(self):
+        # v1 marks whatever waits when it is done, so the newcomer is never reported.
+        builders = {
+            "v1": (AccountRetirementPartnerReportView, "_get_orgs_for_user"),
+            "v2": (views, "_orgs_of"),
+        }
+        marked = {}
+        for version, (owner, name) in builders.items():
+            UserRetirementPartnerReportingStatus.objects.all().delete()
+            queue(UserFactory(username=f"{version}-first"))
+
+            def queue_another(user, version=version):
+                queue(UserFactory(username=f"{version}-late"))
+                return set()
+
+            with mock.patch.object(owner, name, side_effect=queue_another):
+                reports = self.claim_on(version).json()
+            assert [report["original_username"] for report in reports] == [f"{version}-first"]
+            marked[version] = taken()
+        assert marked == {"v1": {"v1-first", "v1-late"}, "v2": {"v2-first"}}

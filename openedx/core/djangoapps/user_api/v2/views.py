@@ -19,8 +19,16 @@ from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import (
+    APIException,
+    NotFound,
+    PermissionDenied,
+    Throttled,
+    UnsupportedMediaType,
+    ValidationError,
+)
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework.request import is_form_media_type
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from wiki.models import ArticleRevision
@@ -72,7 +80,12 @@ from openedx.core.djangoapps.user_api.errors import (
     UserNotAuthorized,
     UserNotFound,
 )
-from openedx.core.djangoapps.user_api.models import RetirementStateError, UserOrgTag, UserRetirementStatus
+from openedx.core.djangoapps.user_api.models import (
+    RetirementStateError,
+    UserOrgTag,
+    UserRetirementPartnerReportingStatus,
+    UserRetirementStatus,
+)
 from openedx.core.djangoapps.user_api.preferences.api import (
     get_country_time_zones,
     get_user_preferences,
@@ -99,9 +112,12 @@ from .serializers import (
     EmailSearchResultSerializer,
     EmailSearchSerializer,
     NameChangeSerializer,
+    NoBodySerializer,
     ProfileImageUploadSerializer,
     RetirementErasureSerializer,
     RetirementMoveSerializer,
+    RetirementPartnerReportClaimSerializer,
+    RetirementPartnerReportSerializer,
     RetirementSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
@@ -761,6 +777,39 @@ def _erase_misc_data(record):
     )
 
 
+def _refuse_unknown_parameters(request, accepted):
+    """Refuse a query parameter the operation does not read, which would otherwise widen the request."""
+    refusal = f"No such query parameter. Send any of: {', '.join(accepted)}."
+    unknown = {name: [refusal] for name in request.query_params if name not in accepted}
+    if unknown:
+        raise ValidationError(unknown)
+
+
+def _addressed_record(records, username, *, by_retired_name=False):
+    """
+    Return the one retirement record this name addresses, refusing a name several share.
+
+    The name is the one retirement was requested under. ``by_retired_name``
+    also takes the name the account is stored under now, as v1's read does.
+    """
+    # Compared again here because the database collation may ignore case.
+    requested = [
+        record for record in records.filter(original_username=username)
+        if record.original_username == username
+    ]
+    if len(requested) > 1:
+        log.warning("Refused a name shared by retirement records %s.", [record.id for record in requested])
+        raise AmbiguousAccountName("More than one retirement record was requested under this name.")
+    if requested:
+        return requested[0]
+    if by_retired_name:
+        try:
+            return records.get(user=get_potentially_retired_user_by_username(username))
+        except (User.DoesNotExist, UserRetirementStatus.DoesNotExist):
+            pass
+    raise NotFound("No retirement was requested under this name.")
+
+
 @extend_schema(tags=["user", "openedx-platform-sdk"])
 @extend_schema_view(
     list=extend_schema(
@@ -885,20 +934,26 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
 
     def list(self, request):
         """Return a page of the retirement records the query selects."""
-        self._refuse_unknown_parameters(request)
+        accepted = (
+            *self.filterset_class.base_filters,
+            StrictOrderingFilter.ordering_param,
+            self.paginator.page_query_param,
+            self.paginator.page_size_query_param,
+        )
+        _refuse_unknown_parameters(request, accepted)
         page = self.paginate_queryset(self.filter_queryset(self.get_queryset()))
         return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
     def retrieve(self, request, username):
         """Return the retirement record this name addresses."""
-        record = self._addressed_record(username, by_retired_name=True)
+        record = _addressed_record(self.get_queryset(), username, by_retired_name=True)
         return Response(self.get_serializer(record).data)
 
     def partial_update(self, request, username):
         """Move the retirement to the step the body names and log what happened."""
         move = RetirementMoveSerializer(data=request.data)
         move.is_valid(raise_exception=True)
-        record = self._addressed_record(username)
+        record = _addressed_record(self.get_queryset(), username)
         try:
             record.update_state({"username": record.original_username, **move.validated_data})
         except RetirementStateError as error:
@@ -910,7 +965,7 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
 
     def destroy(self, request, username):  # pylint: disable=unused-argument
         """Cancel a retirement the pipeline has not started on."""
-        record = self._addressed_record(username)
+        record = _addressed_record(self.get_queryset(), username)
         if record.current_state.state_name != "PENDING":
             log.info("Retirement %s stands at %s, so it was not cancelled.", record.id, record.current_state)
             raise RetirementStateConflict("Only a retirement still at PENDING can be cancelled.")
@@ -923,7 +978,7 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
         """Run one erasure of the retiring account's data."""
         erasure = RetirementErasureSerializer(data=request.data)
         erasure.is_valid(raise_exception=True)
-        self._addressed_record(username)
+        _addressed_record(self.get_queryset(), username)
         try:
             record = UserRetirementStatus.get_retirement_for_retirement_action(username)
         except RetirementStateError as error:
@@ -937,40 +992,126 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
             erase(record)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    def _refuse_unknown_parameters(self, request):
-        """Refuse a query parameter the list does not read, which would otherwise widen the answer."""
-        accepted = (
-            *self.filterset_class.base_filters,
-            StrictOrderingFilter.ordering_param,
-            self.paginator.page_query_param,
-            self.paginator.page_size_query_param,
-        )
-        refusal = f"No such query parameter. Send any of: {', '.join(accepted)}."
-        unknown = {name: [refusal] for name in request.query_params if name not in accepted}
-        if unknown:
-            raise ValidationError(unknown)
 
-    def _addressed_record(self, username, *, by_retired_name=False):
-        """
-        Return the one retirement record this name addresses, refusing a name several share.
+def _orgs_of(user):
+    """Return the organizations of the courses the account is or was enrolled in."""
+    orgs = {enrollment.course_id.org for enrollment in user.courseenrollment_set.all()}
+    # A course can carry a blank organization or the placeholder ``outdated_entry``.
+    return {org for org in orgs if org and org != "outdated_entry"}
 
-        The name is the one retirement was requested under. ``by_retired_name``
-        also takes the name the account is stored under now, as v1's read does.
-        """
-        records = self.get_queryset()
-        # Compared again here because the database collation may ignore case.
-        requested = [
-            record for record in records.filter(original_username=username)
-            if record.original_username == username
-        ]
-        if len(requested) > 1:
-            log.warning("Refused a name shared by retirement records %s.", [record.id for record in requested])
-            raise AmbiguousAccountName("More than one retirement record was requested under this name.")
-        if requested:
-            return requested[0]
-        if by_retired_name:
-            try:
-                return records.get(user=get_potentially_retired_user_by_username(username))
-            except (User.DoesNotExist, UserRetirementStatus.DoesNotExist):
-                pass
-        raise NotFound("No retirement was requested under this name.")
+
+def _partner_report(entry):
+    """Return what the organizations of this queued account are told about it."""
+    return {
+        "user_id": entry.user_id,
+        "original_username": entry.original_username,
+        "original_email": entry.original_email,
+        "original_name": entry.original_name,
+        "orgs": sorted(_orgs_of(entry.user)),
+        "created": entry.created,
+    }
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Take partner reports for processing",
+        description=(
+            "Returns the queued partner reports nobody has taken yet, in the order they were "
+            "queued, and marks exactly those as taken, so a later request does not return them. "
+            "No operation of this API releases one. Admitted only to callers allowed to retire "
+            "accounts."
+        ),
+        parameters=[RetirementPartnerReportClaimSerializer],
+        request=None,
+        responses={
+            200: RetirementPartnerReportSerializer(many=True),
+            400: _error("`limit` is out of range, or the request holds an unknown parameter or a body field."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+    update=extend_schema(
+        summary="Queue an account for partner reporting",
+        description=(
+            "Queues the retiring account for reporting to the organizations whose courses it was "
+            "enrolled in. An account with no such organization needs no report and is not queued, "
+            "and queueing an account again changes nothing. The username is the registered one, "
+            "spelled exactly. Admitted only to callers allowed to retire accounts."
+        ),
+        request=None,
+        responses={
+            204: OpenApiResponse(description="Every report the account needs is queued."),
+            400: _error("The body holds a field, or more than one record was requested under this name."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not retire accounts, or the token belongs to a restricted application."),
+            404: _error("No retirement was requested under this name."),
+            409: _error("The retirement stands at PENDING, ERRORED, ABORTED, COMPLETE or a `_COMPLETE` step."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+)
+class RetirementPartnerReportViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    The retired accounts still to be reported to the organizations they took courses from.
+
+    An entry holds the username, email and name the account had before
+    retirement. Authentication is the platform default, as for the retirement
+    records.
+    """
+
+    permission_classes = (permissions.IsAuthenticated, HasRetirementCapability)
+    parser_classes = (JSONParser,)
+    queryset = (
+        UserRetirementPartnerReportingStatus.objects.filter(is_being_processed=False)
+        .select_related("user")
+        .prefetch_related("user__courseenrollment_set")
+        .order_by("id")
+    )
+    serializer_class = RetirementPartnerReportSerializer
+    # A claim answers everything it marks, so its answer is never cut into pages.
+    pagination_class = None
+    lookup_field = "username"
+    # The router's default lookup pattern excludes dots, which usernames allow.
+    lookup_value_regex = settings.USERNAME_REGEX_PARTIAL
+
+    def create(self, request):
+        """Return the waiting reports and mark exactly those as taken."""
+        _refuse_unknown_parameters(request, tuple(RetirementPartnerReportClaimSerializer().fields))
+        # A plain dict, so that an empty `limit` is refused rather than read as absent.
+        query = RetirementPartnerReportClaimSerializer(data=request.query_params.dict())
+        query.is_valid(raise_exception=True)
+        # A session's CSRF check reads a multipart body first, which then parses as empty here.
+        if is_form_media_type(request.content_type):
+            raise UnsupportedMediaType(request.content_type)
+        NoBodySerializer(data=request.data).is_valid(raise_exception=True)
+        entries = list(self.get_queryset()[:query.validated_data.get("limit")])
+        # Built before the marking, so a failure here leaves every report waiting.
+        reports = self.get_serializer([_partner_report(entry) for entry in entries], many=True).data
+        UserRetirementPartnerReportingStatus.objects.filter(
+            id__in=[entry.id for entry in entries],
+        ).update(is_being_processed=True)
+        return Response(reports)
+
+    def update(self, request, username):
+        """Queue the retiring account under this name, if any organization needs a report."""
+        NoBodySerializer(data=request.data).is_valid(raise_exception=True)
+        _addressed_record(UserRetirementStatus.objects.all(), username)
+        try:
+            record = UserRetirementStatus.get_retirement_for_retirement_action(username)
+        except RetirementStateError as error:
+            log.info("Nothing was queued: %s", error)
+            raise RetirementStateConflict(
+                "The retirement stands at a step that admits no partner report.",
+            ) from error
+        if _orgs_of(record.user):
+            UserRetirementPartnerReportingStatus.objects.get_or_create(
+                user=record.user,
+                defaults={
+                    "original_username": record.original_username,
+                    "original_email": record.original_email,
+                    "original_name": record.original_name,
+                },
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)

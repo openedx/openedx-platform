@@ -15,6 +15,7 @@ from .views import (
     IDVerificationStatusView,
     NameChangeViewSet,
     ProfileImageView,
+    RetirementPartnerReportViewSet,
     RetirementViewSet,
 )
 
@@ -27,6 +28,8 @@ router.register("email_searches", EmailSearchViewSet, basename="email-search")
 router.register("name_changes", NameChangeViewSet, basename="name-change")
 # A retirement record is its own resource, addressed by the name the account was registered under.
 router.register("retirements", RetirementViewSet, basename="retirement")
+# A queue of its own: an entry outlives the retirement record it was made from.
+router.register("retirement_partner_reports", RetirementPartnerReportViewSet, basename="retirement-partner-report")
 
 urlpatterns = [
     path("time_zones/", CountryTimeZoneListView.as_view(), name="time_zone_list"),
