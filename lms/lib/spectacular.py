@@ -65,6 +65,10 @@ SUPERSEDED_USER_PATHS = (
     "/user_api/v1/user_prefs/{id}/",
     "/user_api/v1/preferences/{pref_key}/users/",
     "/user_api/v1/forum_roles/{name}/users/",
+    # Both → /api/user/v2/accounts/{username}/preferences/. Studio publishes them
+    # as current: its header changes the language there and it serves no replacement.
+    "/api/user/v1/preferences/{username}",
+    "/api/user/v1/preferences/{username}/{preference_key}",
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the

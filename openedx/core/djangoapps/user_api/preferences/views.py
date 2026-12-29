@@ -30,6 +30,9 @@ from .api import (
 
 class PreferencesView(APIView):
     """
+        Superseded by /api/user/v2/accounts/{username}/preferences/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128#issuecomment-6560253430
+
         **Use Cases**
 
             Get or update the user's preference information. Updates are only
@@ -148,6 +151,9 @@ class PreferencesView(APIView):
 
 class PreferencesDetailView(APIView):
     """
+        Superseded by /api/user/v2/accounts/{username}/preferences/. Its removal is tracked on
+        https://github.com/openedx/openedx-platform/issues/39128#issuecomment-6560253430
+
         **Use Cases**
 
             Get, create, update, or delete a specific user preference.

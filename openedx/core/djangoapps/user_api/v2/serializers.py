@@ -5,6 +5,7 @@ from django_countries.serializer_fields import CountryField
 from drf_spectacular.extensions import OpenApiSerializerExtension
 from drf_spectacular.plumbing import build_object_type, get_doc
 from rest_framework import serializers
+from rest_framework.fields import ProhibitSurrogateCharactersValidator
 
 from lms.djangoapps.verify_student.models import ManualVerification, SoftwareSecurePhotoVerification
 from openedx.core.djangoapps.user_authn.views.registration_form import contains_html, contains_url
@@ -343,14 +344,33 @@ class AccountPreferencesSerializer(serializers.Serializer):  # pylint: disable=a
         return dict(instance)
 
 
+class AccountPreferencesUpdateSerializer(AccountPreferencesSerializer):  # pylint: disable=abstract-method
+    """Preferences to change, as an object of preference name to new text, or null to remove it."""
+
+    def to_internal_value(self, data):
+        """Return the changes by name, refusing a value that is neither text nor null under its name."""
+        # Values are not trimmed: the preference service checks a time zone as it was sent.
+        value = serializers.CharField(allow_null=True, trim_whitespace=False)
+        try:
+            # Names first: a refused value is reported under its name, which must be encodable.
+            for name in data if isinstance(data, dict) else ():
+                ProhibitSurrogateCharactersValidator()(name)
+            return serializers.DictField(child=value, allow_empty=False).run_validation(data)
+        except serializers.ValidationError as error:
+            raise serializers.ValidationError(serializers.as_serializer_error(error)) from error
+
+
 class AccountPreferencesSerializerExtension(OpenApiSerializerExtension):
     """Publish the preferences as an object with free-form names, since any feature may store its own."""
 
     target_class = AccountPreferencesSerializer
+    match_subclasses = True
 
     def map_serializer(self, auto_schema, direction):
-        """Return an object schema whose every member is text."""
+        """Return an object schema whose every member is text, or null in an update."""
+        is_update = isinstance(self.target, AccountPreferencesUpdateSerializer)
         return build_object_type(
             description=get_doc(self.target.__class__),
-            additionalProperties={"type": "string"},
+            additionalProperties={"type": "string", **({"nullable": True} if is_update else {})},
+            **({"minProperties": 1} if is_update else {}),
         )
