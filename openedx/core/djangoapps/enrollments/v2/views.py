@@ -107,7 +107,6 @@ def _query_param(name: str, description: str, *, required: bool = False, type_=s
 
 
 _COURSE_ID_PATH_PARAM = _path_param("course_id", "Course ID (e.g. course-v1:org+course+run).")
-_USERNAME_PATH_PARAM = _path_param("username", "Username of the user.")
 _USER_QUERY_PARAM = _query_param("user", "Username of the user whose enrollments to list.")
 _INCLUDE_EXPIRED_QUERY_PARAM = _query_param(
     "include_expired", "If '1', include expired enrollment modes in the response.",
@@ -486,7 +485,8 @@ class EnrollmentRetrieveView(StandardizedErrorMixin, _EnrollmentMinimalViewMixin
             "enrollment when invoked with the {username},{course_id} URL form (server-to-server or "
             "staff only)."
         ),
-        parameters=[_USERNAME_PATH_PARAM, _COURSE_ID_PATH_PARAM],
+        # Let drf-spectacular infer username only on routes that include it.
+        parameters=[_COURSE_ID_PATH_PARAM],
         responses={
             200: OpenApiResponse(
                 response=CourseEnrollmentSerializer,
