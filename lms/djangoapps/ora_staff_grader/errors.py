@@ -8,6 +8,7 @@ from lms.djangoapps.ora_staff_grader.constants import (
     ERR_INTERNAL,
     ERR_LOCK_CONTESTED,
     ERR_MISSING_PARAM,
+    ERR_PERMISSION_DENIED,
     ERR_UNKNOWN,
 )
 
@@ -25,6 +26,15 @@ class XBlockInternalError(ExceptionWithContext):
 
     def __str__(self):
         return str(self.context)
+
+
+class XBlockPermissionDeniedError(XBlockInternalError):
+    """
+    An XBlock handler refused the request because the user lacks staff grading access.
+
+    Subclasses XBlockInternalError so that a caller which does not handle it yet still
+    answers with the internal error response it gave before.
+    """
 
 
 class LockContestedError(ExceptionWithContext):
@@ -97,6 +107,16 @@ class GradeContestedResponse(StaffGraderErrorResponse):
 
     status = 409
     err_code = ERR_GRADE_CONTESTED
+
+
+class PermissionDeniedResponse(StaffGraderErrorResponse):
+    """
+    Error response for when an ORA handler refuses the user, e.g. they are not course staff.
+    Returns an HTTP 403 with error code.
+    """
+
+    status = 403
+    err_code = ERR_PERMISSION_DENIED
 
 
 class InternalErrorResponse(StaffGraderErrorResponse):

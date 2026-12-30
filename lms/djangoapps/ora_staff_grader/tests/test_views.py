@@ -18,11 +18,16 @@ from lms.djangoapps.ora_staff_grader.constants import (
     ERR_INTERNAL,
     ERR_LOCK_CONTESTED,
     ERR_MISSING_PARAM,
+    ERR_PERMISSION_DENIED,
     ERR_UNKNOWN,
     PARAM_ORA_LOCATION,
     PARAM_SUBMISSION_ID,
 )
-from lms.djangoapps.ora_staff_grader.errors import LockContestedError, XBlockInternalError
+from lms.djangoapps.ora_staff_grader.errors import (
+    LockContestedError,
+    XBlockInternalError,
+    XBlockPermissionDeniedError,
+)
 from openedx.core.djangoapps.content.course_overviews.tests.factories import CourseOverviewFactory
 from xmodule.modulestore.tests.django_utils import TEST_DATA_SPLIT_MODULESTORE, SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
@@ -847,3 +852,52 @@ class TestUpdateGradeView(BaseViewTest):
 
         # Verify that submit grade was not called
         mock_submit_grade.assert_not_called()
+
+
+@ddt.ddt
+class TestPermissionDenied(BaseViewTest):
+    """
+    When ORA refuses the user (e.g. not course staff), every ESG view answers 403, not 500
+    """
+
+    view_name = "ora-staff-grader:initialize"
+
+    def setUp(self):
+        super().setUp()
+        self.log_in()
+
+    @ddt.data(
+        # (view name, HTTP method, ora_api function the view calls first, handler name)
+        ("ora-staff-grader:initialize", "get", "get_submissions", "list_staff_workflows"),
+        ("ora-staff-grader:fetch-submission", "get", "get_submission_info", "get_submission_info"),
+        ("ora-staff-grader:fetch-files", "get", "get_submission_info", "get_submission_info"),
+        ("ora-staff-grader:fetch-submission-status", "get", "get_assessment_info", "get_assessment_info"),
+        ("ora-staff-grader:update-grade", "post", "check_submission_lock", "check_submission_lock"),
+        ("ora-staff-grader:lock", "post", "claim_submission_lock", "claim_submission_lock"),
+        ("ora-staff-grader:lock", "delete", "delete_submission_lock", "delete_submission_lock"),
+        ("ora-staff-grader:batch-unlock", "post", "batch_delete_submission_locks", "batch_delete_submission_lock"),
+        ("ora-staff-grader:assessment-feedback-get-from", "get", "get_assessments", "list_assessments_from"),
+    )
+    @ddt.unpack
+    def test_permission_denied(self, view_name, method, api_function, handler_name):
+        params = {PARAM_ORA_LOCATION: self.ora_usage_key, PARAM_SUBMISSION_ID: str(uuid4())}
+        query = QueryDict("", mutable=True)
+        query.update(params)
+        url = f"{reverse(view_name)}?{query.urlencode()}"
+        body = {"submissionUUIDs": [str(uuid4())]} if view_name.endswith("batch-unlock") else {}
+
+        with patch(f"lms.djangoapps.ora_staff_grader.views.{api_function}") as mock_api, \
+                patch("lms.djangoapps.ora_staff_grader.views.check_submission_lock") as mock_check_lock:
+            mock_api.side_effect = XBlockPermissionDeniedError(context={"handler": handler_name})
+            if api_function == "check_submission_lock":
+                mock_check_lock.side_effect = mock_api.side_effect
+            if method == "get":
+                response = self.client.get(url)
+            else:
+                response = getattr(self.client, method)(url, body, format="json")
+
+        assert response.status_code == 403
+        assert json.loads(response.content) == {"error": ERR_PERMISSION_DENIED, "handler": handler_name}
+        if api_function in ("claim_submission_lock", "delete_submission_lock"):
+            # A denial must not be treated as a contested lock, which looks up the lock again
+            mock_check_lock.assert_not_called()
