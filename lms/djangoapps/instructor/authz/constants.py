@@ -22,6 +22,7 @@ from openedx_authz.authz import (
     COURSES_VIEW_GRADING_SETTINGS,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
+    COURSES_VIEW_OPEN_RESPONSES_TAB,
 )
 
 # Every permission of the Instructor Dashboard. Holding any of them grants access
@@ -42,6 +43,7 @@ INSTRUCTOR_DASHBOARD_PERMISSIONS = (
     COURSES_MANAGE_LEARNER_EXTENSIONS.identifier,
     COURSES_VIEW_COHORTS.identifier,
     COURSES_MANAGE_COHORTS.identifier,
+    COURSES_VIEW_OPEN_RESPONSES_TAB.identifier,
 )
 
 # Permissions that give access to each tab of the dashboard. A tab is shown when
@@ -69,4 +71,5 @@ TAB_PERMISSIONS = {
         COURSES_MANAGE_LEARNER_EXTENSIONS.identifier,
     ),
     "cohorts": (COURSES_VIEW_COHORTS.identifier, COURSES_MANAGE_COHORTS.identifier),
+    "open_responses": (COURSES_VIEW_OPEN_RESPONSES_TAB.identifier,),
 }

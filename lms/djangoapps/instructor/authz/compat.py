@@ -1,14 +1,15 @@
 """
 Compatibility of the legacy course roles with the AuthZ enforcement of the Instructor Dashboard.
 
-openedx-authz maps some legacy course roles to AuthZ roles that hold no Instructor
-Dashboard permission, only a compatibility permission (``courses.legacy_*_permissions``)
-that stands for the legacy role. Before AuthZ those roles had the access their legacy
-rules gave them, so enforcing only the dashboard permissions would take it away.
+openedx-authz maps some legacy course roles to AuthZ roles that hold only some of the
+Instructor Dashboard permissions, or none, plus a compatibility permission
+(``courses.legacy_*_permissions``) that stands for the legacy role. Before AuthZ those
+roles had the access their legacy rules gave them, so enforcing only the dashboard
+permissions would take it away.
 
 A user that holds one of these compatibility permissions is evaluated with the legacy
 check, as if ``authz.enable_course_authoring`` was disabled, when AuthZ denies the
-dashboard permissions. The legacy rule decides, so the user keeps exactly the access
+permissions checked. The legacy rule decides, so the user keeps exactly the access
 the legacy role had.
 """
 
@@ -22,7 +23,7 @@ from openedx_authz.authz import (
 )
 
 # Compatibility permission of each legacy role that keeps its legacy access with AuthZ.
-# Add the one of a legacy role here when openedx-authz maps it without dashboard permissions.
+# Add the one of a legacy role here when openedx-authz does not map all of its dashboard access.
 LEGACY_ROLE_COMPAT_PERMISSIONS = (
     COURSES_LEGACY_LIMITED_STAFF_ROLE_PERMISSIONS.identifier,
     COURSES_LEGACY_DATA_RESEARCHER_PERMISSIONS.identifier,
