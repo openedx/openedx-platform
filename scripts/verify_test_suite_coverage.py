@@ -21,7 +21,7 @@ ROOTS = ('lms', 'cms', 'openedx', 'common/djangoapps', 'xmodule')
 TEST_GLOBS = ('test_*.py', 'tests.py', 'tests_*.py', '*_tests.py')
 # Mirrors norecursedirs in pyproject.toml, plus trees that hold fixtures rather
 # than collectable tests.
-SKIP = ('node_modules', '/envs/', '/migrations/', 'test_root', '/.git/', '/features/')
+SKIP = ('node_modules', '/envs/', '/migrations/', 'test_root', '/.git/')
 
 
 def covered_paths():

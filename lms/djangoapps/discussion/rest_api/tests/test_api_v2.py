@@ -32,7 +32,7 @@ from common.djangoapps.student.tests.factories import (
     StaffFactory,
     UserFactory,
 )
-from common.djangoapps.util.testing import UrlResetMixin
+from common.djangoapps.util.testing import UrlResetPerClassMixin
 from common.test.utils import MockSignalHandlerMixin, disable_signal
 from lms.djangoapps.discussion.rest_api import api
 from lms.djangoapps.discussion.rest_api.api import (
@@ -170,7 +170,7 @@ def _set_course_discussion_blackout(course, user_id):
 @disable_signal(api, "thread_voted")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class CreateThreadTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockSignalHandlerMixin,
     ForumMockUtilsMixin,
@@ -583,7 +583,7 @@ class CreateThreadTest(
     new=mock.Mock(),
 )
 class CreateCommentTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockSignalHandlerMixin,
     ForumMockUtilsMixin,
@@ -1015,7 +1015,7 @@ class CreateCommentTest(
 @disable_signal(api, "thread_voted")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class UpdateThreadTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockSignalHandlerMixin,
     ForumMockUtilsMixin,
@@ -1667,7 +1667,7 @@ class UpdateThreadTest(
 @disable_signal(api, "comment_voted")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class UpdateCommentTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockSignalHandlerMixin,
     ForumMockUtilsMixin,
@@ -2264,7 +2264,7 @@ class UpdateCommentTest(
 @disable_signal(api, "thread_deleted")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class DeleteThreadTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockSignalHandlerMixin,
     ForumMockUtilsMixin,
@@ -2436,7 +2436,7 @@ class DeleteThreadTest(
 @disable_signal(api, "comment_deleted")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class DeleteCommentTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockSignalHandlerMixin,
     ForumMockUtilsMixin,
@@ -2619,7 +2619,7 @@ class DeleteCommentTest(
 @ddt.ddt
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class RetrieveThreadTest(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     ForumMockUtilsMixin,
 ):
@@ -2768,7 +2768,7 @@ class RetrieveThreadTest(
 @ddt.ddt
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class GetThreadListTest(
-        ForumMockUtilsMixin, UrlResetMixin, SharedModuleStoreTestCase
+        ForumMockUtilsMixin, UrlResetPerClassMixin, SharedModuleStoreTestCase
 ):
     """Test for get_thread_list"""
 
@@ -4184,7 +4184,7 @@ class CourseTopicsV2Test(ModuleStoreTestCase):
 
 @override_settings(DISABLE_START_DATES=False)
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
-class GetCourseTopicsTest(ForumMockUtilsMixin, UrlResetMixin, ModuleStoreTestCase):
+class GetCourseTopicsTest(ForumMockUtilsMixin, UrlResetPerClassMixin, ModuleStoreTestCase):
     """Test for get_course_topics"""
     def setUp(self):
         super().setUp()
@@ -4617,7 +4617,7 @@ class GetCourseTopicsTest(ForumMockUtilsMixin, UrlResetMixin, ModuleStoreTestCas
 @override_settings(DISCUSSION_MODERATION_EDIT_REASON_CODES={"test-edit-reason": "Test Edit Reason"})
 @override_settings(DISCUSSION_MODERATION_CLOSE_REASON_CODES={"test-close-reason": "Test Close Reason"})
 @ddt.ddt
-class GetCourseTest(UrlResetMixin, SharedModuleStoreTestCase):
+class GetCourseTest(UrlResetPerClassMixin, SharedModuleStoreTestCase):
     """Test for get_course"""
     @classmethod
     def setUpClass(cls):
@@ -4697,7 +4697,7 @@ class GetCourseTest(UrlResetMixin, SharedModuleStoreTestCase):
 
 @ddt.ddt
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
-class GetCourseTestBlackouts(UrlResetMixin, ModuleStoreTestCase):
+class GetCourseTestBlackouts(UrlResetPerClassMixin, ModuleStoreTestCase):
     """
     Tests of get_course for courses that have blackout dates.
     """

@@ -29,7 +29,7 @@ from common.djangoapps.student.tests.factories import CourseAccessRoleFactory, C
 from common.djangoapps.track.middleware import TrackMiddleware
 from common.djangoapps.track.views import segmentio
 from common.djangoapps.track.views.tests.base import SEGMENTIO_TEST_USER_ID, SegmentIOTrackingTestCaseBase
-from common.djangoapps.util.testing import UrlResetMixin
+from common.djangoapps.util.testing import UrlResetPerClassMixin
 from common.test.utils import MockSignalHandlerMixin, assert_dict_contains_subset, disable_signal
 from lms.djangoapps.discussion.django_comment_client.base import views
 from lms.djangoapps.discussion.django_comment_client.tests.group_id import (
@@ -377,7 +377,7 @@ class ViewsTestCaseMixin:
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class ViewsTestCase(
     MockForumApiMixin,
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     ViewsTestCaseMixin,
     MockSignalHandlerMixin,
@@ -413,7 +413,7 @@ class ViewsTestCase(
     def setUp(self):
         # The class-level @override_settings(ENABLE_DISCUSSION_SERVICE=True) above
         # affects the contents of urls.py, so we need to call super.setUp() which
-        # reloads urls.py (because of the UrlResetMixin).
+        # reloads urls.py (because of the UrlResetPerClassMixin).
         super().setUp()
         # Patch the comment client user save method so it does not try
         # to create a new cc user when creating a django user
@@ -1002,7 +1002,7 @@ class ViewsTestCase(
 @disable_signal(views, "comment_endorsed")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class ViewPermissionsTestCase(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockForumApiMixin,
 ):
@@ -1163,7 +1163,7 @@ class ViewPermissionsTestCase(
 @ddt.ddt
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class CrossCourseViewPermissionsTestCase(
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     SharedModuleStoreTestCase,
     MockForumApiMixin,
 ):
@@ -1360,7 +1360,7 @@ class CommentActionTestCase(CohortedTestCase, MockForumApiMixin):
 @disable_signal(views, "thread_flagged")
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class TeamsPermissionsTestCase(
-    UrlResetMixin, SharedModuleStoreTestCase, MockForumApiMixin
+    UrlResetPerClassMixin, SharedModuleStoreTestCase, MockForumApiMixin
 ):
     # Most of the test points use the same ddt data.
     # args: user, commentable_id, status_code
@@ -2592,7 +2592,7 @@ def _create_and_transform_event(**kwargs):
 
 @ddt.ddt
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
-class ForumThreadViewedEventTransformerTestCase(UrlResetMixin, ModuleStoreTestCase):
+class ForumThreadViewedEventTransformerTestCase(UrlResetPerClassMixin, ModuleStoreTestCase):
     """
     Test that the ForumThreadViewedEventTransformer transforms events correctly
     and without raising exceptions.

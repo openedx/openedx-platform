@@ -14,7 +14,7 @@ from rest_framework import status
 
 from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole, GlobalStaff
 from common.djangoapps.student.tests.factories import CourseEnrollmentFactory, UserFactory
-from common.djangoapps.util.testing import UrlResetMixin
+from common.djangoapps.util.testing import UrlResetPerClassMixin
 from lms.djangoapps.discussion.rest_api.tests.utils import (
     ForumMockUtilsMixin,
     make_minimal_cs_comment,
@@ -28,7 +28,7 @@ from xmodule.modulestore.tests.factories import CourseFactory
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class CommentViewSetListByUserTest(
     ForumMockUtilsMixin,
-    UrlResetMixin,
+    UrlResetPerClassMixin,
     ModuleStoreTestCase,
 ):
     """

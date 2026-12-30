@@ -6,7 +6,7 @@ Utilities for tests within the django_comment_client module.
 from django.test import override_settings
 
 from common.djangoapps.student.tests.factories import CourseEnrollmentFactory, UserFactory
-from common.djangoapps.util.testing import UrlResetMixin
+from common.djangoapps.util.testing import UrlResetPerClassMixin
 from openedx.core.djangoapps.course_groups.tests.helpers import CohortFactory
 from openedx.core.djangoapps.django_comment_common.models import CourseDiscussionSettings, Role
 from openedx.core.djangoapps.django_comment_common.utils import seed_permissions_roles
@@ -18,7 +18,7 @@ from xmodule.modulestore.tests.factories import CourseFactory
 
 
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
-class CohortedTestCase(UrlResetMixin, SharedModuleStoreTestCase):
+class CohortedTestCase(UrlResetPerClassMixin, SharedModuleStoreTestCase):
     """
     Sets up a course with a student, a moderator and their cohorts.
     """

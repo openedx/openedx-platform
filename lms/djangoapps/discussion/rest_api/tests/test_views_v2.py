@@ -33,7 +33,7 @@ from common.djangoapps.student.tests.factories import (
     SuperuserFactory,
     UserFactory,
 )
-from common.djangoapps.util.testing import PatchMediaTypeMixin, UrlResetMixin
+from common.djangoapps.util.testing import PatchMediaTypeMixin, UrlResetMixin, UrlResetPerClassMixin
 from common.test.utils import disable_signal
 from lms.djangoapps.discussion.django_comment_client.tests.utils import config_course_discussions, topic_name_to_id
 from lms.djangoapps.discussion.rest_api import api
@@ -62,7 +62,7 @@ from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase, SharedMo
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, check_mongo_calls
 
 
-class DiscussionAPIViewTestMixin(ForumMockUtilsMixin, UrlResetMixin):
+class DiscussionAPIViewTestMixin(ForumMockUtilsMixin, UrlResetPerClassMixin):
     """
     Mixin for common code in tests of Discussion API views. This includes
     creation of common structures (e.g. a course, user, and enrollment), logging
@@ -871,6 +871,7 @@ class ThreadViewSetListTest(
 
 
 @ddt.ddt
+@override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class BulkDeleteUserPostsTest(DiscussionAPIViewTestMixin, ModuleStoreTestCase):
     """
     Tests for the BulkDeleteUserPostsViewSet
@@ -1793,7 +1794,7 @@ class LearnerThreadViewAPITest(DiscussionAPIViewTestMixin, ModuleStoreTestCase):
 @ddt.ddt
 @override_waffle_flag(ENABLE_DISCUSSIONS_MFE, True)
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
-class CourseActivityStatsTest(UrlResetMixin, ForumMockUtilsMixin, APITestCase,
+class CourseActivityStatsTest(UrlResetPerClassMixin, ForumMockUtilsMixin, APITestCase,
                               SharedModuleStoreTestCase):
     """
     Tests for the course stats endpoint
@@ -2005,7 +2006,7 @@ class RetireViewTest(DiscussionAPIViewTestMixin, ModuleStoreTestCase):
 
 
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
-class UploadFileViewTest(ForumMockUtilsMixin, UrlResetMixin, ModuleStoreTestCase):
+class UploadFileViewTest(ForumMockUtilsMixin, UrlResetPerClassMixin, ModuleStoreTestCase):
     """
     Tests for UploadFileView.
     """

@@ -557,16 +557,22 @@ class SharedModuleStoreTestCase(
             <these models can use variables (courses) setup in setUpClass() above>
         """
         cls.start_modulestore_isolation()
-        try:
-            # Now yield to allow the test class to run its setUpClass() setup code.
-            yield
-            # Now call the base class, which calls back into the test class's setUpTestData().
-            super().setUpClass()
-        except Exception:
-            # unittest skips tearDownClass when setUpClass raises, so without this
-            # the isolation above would leak into every later class in the process.
-            cls.end_modulestore_isolation()
-            raise
+        # Here the isolation starts before SimpleTestCase.setUpClass() enters the
+        # @override_settings of the class, so it has to end after that override
+        # does. Django ends the override in a class cleanup, which runs after
+        # tearDownClass. Ending the isolation in tearDownClass would unwind the two
+        # out of order: the override would then restore the settings it saw on
+        # entry, which are the isolated ones, for the rest of the process.
+        #
+        # Class cleanups run in reverse order, and also when setUpClass raises.
+        cls._isolation_ends_in_class_cleanup = True
+        cls.addClassCleanup(delattr, cls, '_isolation_ends_in_class_cleanup')
+        cls.addClassCleanup(cls.end_modulestore_isolation)
+
+        # Now yield to allow the test class to run its setUpClass() setup code.
+        yield
+        # Now call the base class, which calls back into the test class's setUpTestData().
+        super().setUpClass()
 
     @classmethod
     def setUpClass(cls):
@@ -584,7 +590,8 @@ class SharedModuleStoreTestCase(
 
     @classmethod
     def tearDownClass(cls):
-        cls.end_modulestore_isolation()
+        if '_isolation_ends_in_class_cleanup' not in cls.__dict__:
+            cls.end_modulestore_isolation()
         super().tearDownClass()
 
         # Overly broad hammer that breaks abstraction barrier to clear data from

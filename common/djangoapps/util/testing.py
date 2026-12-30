@@ -71,6 +71,32 @@ class UrlResetMixin:
         self.addCleanup(self.reset_urls)
 
 
+class UrlResetPerClassMixin(UrlResetMixin):
+    """
+    UrlResetMixin for classes where every test needs the same urls.py.
+
+    Use this when the settings that affect urls.py are overridden by a decorator
+    on the class. They then have the same values before and after every test, so
+    UrlResetMixin would rebuild an identical URLconf twice per test. A rebuild
+    takes longer than most tests do: Django has to walk every pattern in the
+    project again on the next reverse().
+
+    Keep using UrlResetMixin if a test, or setUp, overrides such a setting.
+    """
+
+    def setUp(self):
+        # Skip UrlResetMixin.setUp, which resets for every test.
+        super(UrlResetMixin, self).setUp()  # pylint: disable=bad-super-call
+
+        # Done here and not in setUpClass because setUpClassAndTestData() calls
+        # past the setUpClass of any mixin listed before SharedModuleStoreTestCase.
+        cls = type(self)
+        if '_urls_are_reset' not in cls.__dict__:
+            cls._urls_are_reset = True
+            cls.addClassCleanup(delattr, cls, '_urls_are_reset')
+            self.reset_urls()
+
+
 class EventTestMixin:
     """
     Generic mixin for verifying that events were emitted during a test.
