@@ -464,6 +464,18 @@ class _ClosedBodySerializer(serializers.Serializer):  # pylint: disable=abstract
         return value
 
 
+class RetirementRequestSerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
+    """A request to delete one's own account. A field not listed here is refused."""
+
+    password = serializers.CharField(
+        allow_blank=True,
+        trim_whitespace=False,
+        write_only=True,
+        style={"input_type": "password"},
+        help_text="The current password of the account the request is made from.",
+    )
+
+
 class RetirementMoveSerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
     """A move of one retirement to another step of the pipeline. A field not listed here is refused."""
 

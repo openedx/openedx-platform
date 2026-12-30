@@ -6,12 +6,16 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 from django.conf import settings
+from django.contrib.auth import authenticate, logout
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
-from django.db import transaction
+from django.contrib.sites.models import Site
+from django.db import connection, transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from django_ratelimit.core import is_ratelimited
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_view
+from edx_ace import ace
+from edx_ace.recipient import Recipient
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.errors import ErrorResponseSerializer, register_error_type
@@ -37,6 +41,7 @@ from wiki.models.pluginbase import RevisionPluginRevision
 from common.djangoapps.student.models import (
     AccountRecovery,
     CourseEnrollmentAllowed,
+    LoginFailures,
     ManualEnrollmentAudit,
     PendingEmailChange,
     PendingNameChange,
@@ -48,9 +53,11 @@ from common.djangoapps.student.models import (
 from common.djangoapps.student.models_api import confirm_name_change, do_name_change_request, get_pending_name_change
 from common.djangoapps.track import segment
 from lms.djangoapps.verify_student.services import IDVerificationService
+from openedx.core.djangoapps.ace_common.template_context import get_base_template_context
 from openedx.core.djangoapps.api_admin.models import ApiAccessRequest
 from openedx.core.djangoapps.course_groups.models import UnregisteredLearnerCohortAssignments
 from openedx.core.djangoapps.credit.models import CreditRequest, CreditRequirementStatus
+from openedx.core.djangoapps.lang_pref import LANGUAGE_KEY
 from openedx.core.djangoapps.profile_images.exceptions import ImageValidationError
 from openedx.core.djangoapps.profile_images.images import (
     IMAGE_TYPES,
@@ -68,6 +75,7 @@ from openedx.core.djangoapps.user_api.accounts.signals import (
     USER_RETIRE_MAILINGS,
 )
 from openedx.core.djangoapps.user_api.accounts.utils import (
+    create_retirement_request_and_deactivate_account,
     handle_retirement_cancellation,
     redact_and_delete_historical_social_auth,
 )
@@ -80,10 +88,13 @@ from openedx.core.djangoapps.user_api.errors import (
     UserNotAuthorized,
     UserNotFound,
 )
+from openedx.core.djangoapps.user_api.message_types import DeletionNotificationMessage
 from openedx.core.djangoapps.user_api.models import (
     RetirementStateError,
     UserOrgTag,
+    UserPreference,
     UserRetirementPartnerReportingStatus,
+    UserRetirementRequest,
     UserRetirementStatus,
 )
 from openedx.core.djangoapps.user_api.preferences.api import (
@@ -99,6 +110,7 @@ from .filters import RetirementFilterSet, StrictOrderingFilter
 from .permissions import (
     OWN_ACCOUNT_NAME,
     HasRetirementCapability,
+    HasRetirementRecordCapability,
     IsAccountOwnerOrStaffReader,
     IsStaffOrAbsent,
 )
@@ -120,6 +132,7 @@ from .serializers import (
     RetirementMoveSerializer,
     RetirementPartnerReportClaimSerializer,
     RetirementPartnerReportSerializer,
+    RetirementRequestSerializer,
     RetirementSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
@@ -151,6 +164,26 @@ class RetirementStateConflict(APIException):
 
 
 register_error_type(RetirementStateConflict, "user/retirement-state-conflict", "Retirement State Conflict")
+
+
+class PasswordNotConfirmed(PermissionDenied):
+    """The password sent is not the password of the caller's account."""
+
+    default_detail = "The password is incorrect."
+    default_code = "password_not_confirmed"
+
+
+register_error_type(PasswordNotConfirmed, "user/password-not-confirmed", "Password Not Confirmed")
+
+
+class AccountTemporarilyLocked(PermissionDenied):
+    """The account has had too many password attempts refused to be allowed another yet."""
+
+    default_detail = "This account is temporarily locked after too many failed attempts. Try again later."
+    default_code = "account_temporarily_locked"
+
+
+register_error_type(AccountTemporarilyLocked, "user/account-temporarily-locked", "Account Temporarily Locked")
 
 
 #: Properties whose change is rate limited, and the setting holding each limit.
@@ -814,8 +847,57 @@ def _addressed_record(records, username, *, by_retired_name=False):
     raise NotFound("No retirement was requested under this name.")
 
 
+def _confirm_password(request, password):
+    """Refuse a password that is not the caller's, counting the attempt as signing in does."""
+    user = request.user
+    counted = LoginFailures.is_feature_enabled()
+    if counted and LoginFailures.is_user_locked_out(user):
+        raise AccountTemporarilyLocked
+    if authenticate(request=request, username=user.username, password=password) is None:
+        log.info("User %s sent a wrong password to request retirement.", user.id)
+        if counted:
+            LoginFailures.increment_lockout_counter(user)
+        raise PasswordNotConfirmed
+    if counted:
+        LoginFailures.clear_lockout_counter(user)
+
+
+def _request_retirement(user):
+    """Queue the account for retirement and tell its owner, at the address it held until now."""
+    address = user.email
+    create_retirement_request_and_deactivate_account(user)
+    context = get_base_template_context(Site.objects.get_current())
+    context.update({"full_name": user.profile.name})
+    ace.send(DeletionNotificationMessage().personalize(
+        recipient=Recipient(lms_user_id=0, email_address=address),
+        language=UserPreference.get_value(user, LANGUAGE_KEY, default=settings.LANGUAGE_CODE),
+        user_context=context,
+    ))
+
+
 @extend_schema(tags=["user", "openedx-platform-sdk"])
 @extend_schema_view(
+    create=extend_schema(
+        summary="Request the deletion of your account",
+        description=(
+            "Queues the caller's own account for retirement, emails a notice to its address and "
+            "ends the session. The account can no longer be signed in to with its password. The "
+            "body, JSON or a form, holds the account's current password. Refused while the site "
+            "does not offer account deletion."
+        ),
+        request=RetirementRequestSerializer,
+        responses={
+            204: OpenApiResponse(description="The retirement is requested and the session ended."),
+            400: _error("The body lacks `password` or holds an unknown field, or a query parameter was sent."),
+            401: _error("The caller is not signed in."),
+            403: _error(
+                "The password is wrong, the account is temporarily locked, the site does not offer "
+                "account deletion, or the token belongs to a restricted application."
+            ),
+            409: _error("The account already has a retirement record."),
+            415: _error("The body is neither JSON nor a form."),
+        },
+    ),
     list=extend_schema(
         summary="List retirement records",
         description=(
@@ -918,12 +1000,14 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
     A read also answers to the hashed name a retired account is stored under. A
     change takes the registered name alone, so it reaches no other account.
 
-    Authentication is the platform default, as on v1. An inactive account's
-    session is therefore not admitted: the allowance for it serves people still
-    confirming their own account, and these records are pipeline operators' work.
+    ``create`` is the one request an account's owner makes: it names no account
+    and queues the caller's own. The rest is pipeline operators' work.
+
+    Authentication is the platform default, so an inactive account's session is
+    not admitted, as on v1.
     """
 
-    permission_classes = (permissions.IsAuthenticated, HasRetirementCapability)
+    permission_classes = (permissions.IsAuthenticated, HasRetirementRecordCapability)
     parser_classes = (JSONParser,)
     queryset = UserRetirementStatus.objects.select_related("user", "user__profile", "current_state", "last_state")
     serializer_class = RetirementSerializer
@@ -935,6 +1019,49 @@ class RetirementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
     lookup_field = "username"
     # The router's default lookup pattern excludes dots, which usernames allow.
     lookup_value_regex = settings.USERNAME_REGEX_PARTIAL
+
+    def get_parsers(self):
+        """Read a form as well as JSON on a request to delete one's account, as web clients send one."""
+        # DRF builds the parsers before it names the action of a request.
+        action_name = getattr(self, "action", None) or self.action_map.get(self.request.method.lower())
+        if action_name == "create":
+            return [JSONParser(), FormParser(), MultiPartParser()]
+        return super().get_parsers()
+
+    def handle_exception(self, exc):
+        """Answer a refusal, keeping what the password check of ``create`` wrote."""
+        response = super().handle_exception(exc)
+        # The error envelope marks the request's transaction for rollback, which would forget a refused
+        # attempt and so never lock the account.
+        kept = isinstance(exc, PasswordNotConfirmed) or (
+            self.action == "create" and isinstance(exc, RetirementStateConflict)
+        )
+        if kept and connection.in_atomic_block:
+            transaction.set_rollback(False)
+        return response
+
+    def create(self, request):
+        """Queue the caller's own account for retirement and end the session."""
+        _refuse_unknown_parameters(request, ())
+        confirmation = RetirementRequestSerializer(data=request.data)
+        confirmation.is_valid(raise_exception=True)
+        user = request.user
+        _confirm_password(request, confirmation.validated_data["password"])
+        try:
+            # The session ends last, so a failure leaves the caller signed in to an account that was not queued.
+            with transaction.atomic():
+                _request_retirement(user)
+                logout(request)
+        except Exception as error:
+            if isinstance(error, RetirementStateError) and (
+                UserRetirementRequest.has_user_requested_retirement(user)
+                or UserRetirementStatus.objects.filter(user=user).exists()
+            ):
+                raise RetirementStateConflict("The account already has a retirement record.") from error
+            # The error envelope answers this, so nothing else records the traceback.
+            log.exception("No retirement was requested for user %s.", user.id)
+            raise
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def list(self, request):
         """Return a page of the retirement records the query selects."""

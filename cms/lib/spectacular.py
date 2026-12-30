@@ -65,6 +65,7 @@ SUPERSEDED_PATHS = (
     "/api/user/v1/accounts/retirement_partner_report/",  # → /api/user/v2/retirement_partner_reports/
     "/api/user/v1/accounts/retirement_partner_report_cleanup/",  # → /api/user/v2/retirement_partner_report_cleanups/
     "/api/user/v1/accounts/retirement_cleanup/",  # → /api/user/v2/retirement_cleanups/
+    "/api/user/v1/accounts/deactivate_logout/",  # → /api/user/v2/retirements/
     "/api/user/v1/account/registration/",  # → /api/user/v2/registrations/
     "/api/user/v2/account/registration/",  # → /api/user/v2/registrations/
     "/api/user/v1/validation/registration",  # → /api/user/v2/registration_validations/
