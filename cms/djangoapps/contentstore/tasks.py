@@ -1905,6 +1905,8 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
     """
     Updates custom pages (static tabs) with the new URL.
 
+    Raises ValueError when the block is not in the course, so the link is reported as not updated.
+
     Args:
         block_id: The ID of the block containing the link (usage key string)
         old_url: The original URL to replace
@@ -1915,6 +1917,8 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
     store = modulestore()
     try:
         usage_key = UsageKey.from_string(block_id)
+        if usage_key.context_key != course_key:
+            raise ValueError(f"{block_id} is not in course {course_key}")
         static_tab = store.get_item(usage_key)
         if hasattr(static_tab, "data") and old_url in static_tab.data:
             static_tab.data = static_tab.data.replace(old_url, new_url)
@@ -1946,8 +1950,9 @@ def _update_course_content_link(block_id, old_url, new_url, course_key, user):
 
     The block is published afterwards only when that publishes nothing else (see `can_publish_alone`).
     Otherwise its published version is updated on its own, so learners get the new link while the author's
-    unpublished edits, deletes and moves stay unpublished. Raises ValueError when neither version holds the
-    old URL and the draft doesn't hold the new one, so the link is reported as not updated.
+    unpublished edits, deletes and moves stay unpublished. Raises ValueError when the block is not in the
+    course, or when neither version holds the old URL and the draft doesn't hold the new one, so the link is
+    reported as not updated.
 
     Args:
         block_id: The ID of the block containing the link (usage key string)
@@ -1959,6 +1964,8 @@ def _update_course_content_link(block_id, old_url, new_url, course_key, user):
     store = modulestore()
     try:
         usage_key = UsageKey.from_string(block_id)
+        if usage_key.context_key != course_key:
+            raise ValueError(f"{block_id} is not in course {course_key}")
         block = store.get_item(usage_key)
         updated = _replace_link_in_block(block, old_url, new_url)
         # Check before updating: updating the draft makes it differ from the published version.

@@ -1610,6 +1610,181 @@ class DateExtensionsAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCas
         is_user_allowed.assert_not_called()
 
 
+@ddt.ddt
+class ListInstructorTasksAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    ``ListInstructorTasks`` (the pending tasks list of the MFE) requires ``courses.view_course_info``
+    with the AuthZ flag on, and ``instructor.show_tasks`` with it off.
+
+    The legacy GET path (``InstructorTasks``) is not migrated and keeps requiring ``instructor.show_tasks``.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = CourseFactory.create()
+        cls.course_key = cls.course.id
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.learner = UserFactory()
+        CourseEnrollmentFactory.create(user=self.learner, course_id=self.course_key)
+
+    def _request(self, user):
+        """Call ``ListInstructorTasks`` as ``user``."""
+        self.client.force_authenticate(user=user)
+        url = reverse("list_instructor_tasks", kwargs={"course_id": str(self.course_key)})
+        return self.client.post(url, {}, format="json")
+
+    def _request_legacy_get(self, user):
+        """Call the legacy GET path (``InstructorTasks``), which shares the listing with ``ListInstructorTasks``."""
+        self.client.force_authenticate(user=user)
+        return self.client.get(
+            reverse("instructor_api_v1:list_instructor_tasks", kwargs={"course_id": str(self.course_key)})
+        )
+
+    def _create_legacy_only_user(self, user_factory):
+        """
+        Create a user with a legacy role and no AuthZ role.
+
+        With the flag on, adding a legacy role assigns its AuthZ equivalent instead,
+        so the user is created with the flag off.
+        """
+        self.set_authz_enabled(False)
+        user = user_factory(course_key=self.course_key)
+        self.set_authz_enabled(True)
+        return user
+
+    @ddt.data(COURSE_ADMIN.external_key, COURSE_STAFF.external_key)
+    def test_authz_role_with_view_course_info_has_access(self, role):
+        """With the flag on, Course Admin and Course Staff can list the tasks."""
+        user = self.create_user_with_authz_role(role, self.course_key)
+
+        response = self._request(user)
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"tasks": []}
+
+    @ddt.data(True, False)
+    def test_user_without_permission_gets_standard_403(self, authz_enabled):
+        """With the flag on or off, a learner is denied with the ``permission_denied`` error code."""
+        self.set_authz_enabled(authz_enabled)
+
+        response = self._request(self.learner)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert response.data["error_code"] == "permission_denied"
+
+    def test_authz_view_course_info_alone_grants_access(self):
+        """
+        With the flag on, ``courses.view_course_info`` is enough: the legacy
+        ``instructor.show_tasks`` check of the shared listing is not applied on top of AuthZ.
+        """
+        user = UserFactory()
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_only(COURSES_VIEW_COURSE_INFO.identifier),
+        ):
+            response = self._request(user)
+
+        assert response.status_code == status.HTTP_200_OK
+
+    def test_authz_other_permissions_are_denied(self):
+        """With the flag on, every permission but ``courses.view_course_info`` is not enough."""
+        user = UserFactory()
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_all_except(
+                COURSES_VIEW_COURSE_INFO.identifier, *LEGACY_ROLE_COMPAT_PERMISSIONS
+            ),
+        ):
+            response = self._request(user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(COURSE_AUDITOR.external_key, COURSE_EDITOR.external_key)
+    def test_authz_roles_without_view_course_info_are_denied(self, role):
+        """With the flag on, the AuthZ roles that do not hold ``courses.view_course_info`` are denied."""
+        user = self.create_user_with_authz_role(role, self.course_key)
+
+        response = self._request(user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_authz_denied_overrides_legacy_instructor(self):
+        """With the flag on, AuthZ denying a legacy instructor means no access."""
+        instructor = InstructorFactory(course_key=self.course_key)
+
+        with patch(f"{API}.authz_api.is_user_allowed", return_value=False):
+            response = self._request(instructor)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(StaffFactory, InstructorFactory)
+    def test_authz_legacy_role_without_authz_role_is_denied(self, user_factory):
+        """With the flag on, legacy staff and instructors without an AuthZ role are denied."""
+        user = self._create_legacy_only_user(user_factory)
+
+        response = self._request(user)
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(
+        (COURSE_LIMITED_STAFF.external_key, status.HTTP_200_OK),
+        (COURSE_DATA_RESEARCHER.external_key, status.HTTP_200_OK),
+        (COURSE_BETA_TESTER.external_key, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_authz_legacy_roles_keep_their_legacy_access(self, authz_role, expected_status):
+        """
+        With the flag on, the AuthZ roles that stand for a legacy role are evaluated with
+        ``instructor.show_tasks``, so they keep exactly the access the legacy role had.
+        """
+        user = self.create_user_with_authz_role(authz_role, self.course_key)
+
+        response = self._request(user)
+
+        assert response.status_code == expected_status
+
+    @ddt.data(
+        (CourseInstructorRole, status.HTTP_200_OK),
+        (CourseStaffRole, status.HTTP_200_OK),
+        (CourseLimitedStaffRole, status.HTTP_200_OK),
+        (CourseDataResearcherRole, status.HTTP_200_OK),
+        (CourseBetaTesterRole, status.HTTP_403_FORBIDDEN),
+    )
+    @ddt.unpack
+    def test_legacy_roles_keep_their_access(self, role_class, expected_status):
+        """With the flag off, each legacy role keeps its ``instructor.show_tasks`` access, without querying AuthZ."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        role_class(self.course_key).add_users(user)
+
+        with patch(f"{API}.authz_api.is_user_allowed") as is_user_allowed:
+            response = self._request(user)
+
+        assert response.status_code == expected_status
+        is_user_allowed.assert_not_called()
+
+    def test_legacy_get_path_keeps_requiring_show_tasks(self):
+        """
+        With the flag on, the legacy GET path is not migrated: ``courses.view_course_info``
+        alone is not enough, and legacy staff without an AuthZ role keeps its access.
+        """
+        user = UserFactory()
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_only(COURSES_VIEW_COURSE_INFO.identifier),
+        ):
+            assert self._request_legacy_get(user).status_code == status.HTTP_403_FORBIDDEN
+
+        staff = self._create_legacy_only_user(StaffFactory)
+        assert self._request_legacy_get(staff).status_code == status.HTTP_200_OK
+
+
 # Grading tab requests: the AuthZ permission each one requires and the status it returns on success.
 GRADING_ACTIONS = {
     "view_learner": (COURSES_VIEW_LEARNER_COURSE_STATUS.identifier, status.HTTP_200_OK),

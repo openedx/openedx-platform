@@ -41,6 +41,7 @@ from opaque_keys.edx.keys import CourseKey, UsageKey
 from openedx_authz.authz import (
     COURSES_MANAGE_COHORTS,
     COURSES_MANAGE_LEARNER_EXTENSIONS,
+    COURSES_VIEW_COURSE_INFO,
     COURSES_VIEW_ENROLLMENTS,
 )
 from rest_framework import serializers, status  # pylint: disable=wrong-import-order
@@ -2696,7 +2697,7 @@ class InstructorTasks(DeveloperErrorViewMixin, APIView):
 
 
 @method_decorator(cache_control(no_cache=True, no_store=True, must_revalidate=True), name='dispatch')
-class ListInstructorTasks(APIView):
+class ListInstructorTasks(DeveloperErrorViewMixin, APIView):
     """
     List instructor tasks.
 
@@ -2706,7 +2707,10 @@ class ListInstructorTasks(APIView):
         - `problem_location_str` and `unique_student_identifier` lists task
             history for problem AND student (intersection)
     """
-    permission_classes = (IsAuthenticated, permissions.InstructorPermission)
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_COURSE_INFO.identifier,)
+    # Narrower than the default legacy check of ``courses.view_course_info``
+    # (``instructor.view_dashboard``), so legacy access is not widened.
     permission_name = permissions.SHOW_TASKS
     serializer_class = ListInstructorTaskInputSerializer
 
@@ -2714,11 +2718,16 @@ class ListInstructorTasks(APIView):
     def post(self, request, course_id):
         """
         List instructor tasks.
+
+        Permission: ``courses.view_course_info``, or ``instructor.show_tasks`` with
+        AuthZ disabled for the course.
         """
         serializer = self.serializer_class(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        return _list_instructor_tasks(
+        # The permission class already decided access, so the legacy check of
+        # ``_list_instructor_tasks`` must not be applied on top of AuthZ.
+        return _get_instructor_tasks_response(
             request=request, course_id=course_id, serialize_data=serializer.validated_data
         )
 
@@ -2727,9 +2736,19 @@ class ListInstructorTasks(APIView):
 @require_course_permission(permissions.SHOW_TASKS)
 def _list_instructor_tasks(request, course_id, serialize_data=None):
     """
-    List instructor tasks.
+    List instructor tasks, requiring the legacy ``instructor.show_tasks`` permission.
+
+    Used by the views that are not migrated to AuthZ.
+    """
+    return _get_instructor_tasks_response(request=request, course_id=course_id, serialize_data=serialize_data)
+
+
+def _get_instructor_tasks_response(request, course_id, serialize_data=None):
+    """
+    List instructor tasks, without any permission check.
 
     Internal function with common code for both DRF and and tradition views.
+    Callers are responsible for checking access.
     """
     # This method is also used by other APIs with the GET method.
     # The query_params attribute is utilized for GET requests,

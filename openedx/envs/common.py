@@ -1946,6 +1946,26 @@ MODULESTORE = {
 # require student context.
 MODULESTORE_FIELD_OVERRIDE_PROVIDERS = ()
 
+# .. toggle_name: SPLIT_MONGO_FLAT_STRUCTURE_CACHE
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: When True, the split modulestore stores course structures in the
+#   'course_structure_cache' in a flat format (xmodule/modulestore/split_mongo/flat_structure.py)
+#   instead of as a pickle. A cache hit then reads one buffer and builds only the blocks a request
+#   uses, rather than rebuilding every block as Python objects that the garbage collector has to
+#   scan. Flat values are stored under their own cache keys, so LMS and Studio can turn this on
+#   separately and in either order.
+#   Rollout plan: False by default in the Willow release, True by default in the Xylon release,
+#   and removed in the Yucca release.
+# .. toggle_use_cases: temporary
+# .. toggle_creation_date: 2026-12-02
+# .. toggle_target_removal_date: 2027-12-05
+# .. toggle_warning: Turning this on starts with nothing cached in the flat format, so each structure
+#   is read from MongoDB once more, the next time it's used. The pickle-format values stay in the
+#   cache until they expire (the 'course_structure_cache' TIMEOUT, a week by default), so the cache
+#   needs room for both until then.
+SPLIT_MONGO_FLAT_STRUCTURE_CACHE = False
+
 ############################# Micro-frontends ##############################
 
 # .. setting_name: FRONTEND_SITE_URL

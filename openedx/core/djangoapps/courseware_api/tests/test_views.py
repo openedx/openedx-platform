@@ -41,6 +41,7 @@ from openedx.core.djangolib.testing.utils import skip_unless_lms
 from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBAR_HTML
 from xmodule.data import CertificatesDisplayBehaviors
 from xmodule.modulestore.django import modulestore
+from xmodule.modulestore.split_mongo.mongo_connection import MongoPersistenceBackend
 from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, ToyCourseFactory
 from xmodule.partitions.partitions import ENROLLMENT_TRACK_PARTITION_ID
@@ -302,6 +303,37 @@ class CourseApiTestViews(BaseCoursewareTests, MasqueradeMixin):
         response = self.client.get(self.url)
 
         assert response.status_code == 200
+
+    @ddt.data((True, 0.75), (False, 0.0))
+    @ddt.unpack
+    def test_entrance_exam_score(self, has_entrance_exam, expected_score):
+        """ Test that the entrance exam score is only computed for a course with an entrance exam """
+        CourseEnrollment.enroll(self.user, self.course.id, 'audit')
+        views = 'openedx.core.djangoapps.courseware_api.views'
+        with (
+            mock.patch(f'{views}.course_has_entrance_exam', return_value=has_entrance_exam),
+            mock.patch(f'{views}.get_entrance_exam_score', return_value=0.75) as get_score,
+        ):
+            response = self.client.get(self.url)
+
+        assert response.status_code == 200
+        assert response.data['entrance_exam_data']['entrance_exam_enabled'] is has_entrance_exam
+        assert response.data['entrance_exam_data']['entrance_exam_current_score'] == expected_score
+        assert get_score.called is has_entrance_exam
+
+    def test_loads_course_structure_once(self):
+        """ Test that the fields of the response share one copy of the course structure """
+        CourseEnrollment.enroll(self.user, self.course.id, 'audit')
+        with mock.patch.object(
+            MongoPersistenceBackend,
+            'get_structure',
+            autospec=True,
+            side_effect=MongoPersistenceBackend.get_structure,
+        ) as get_structure:
+            response = self.client.get(self.url)
+
+        assert response.status_code == 200
+        assert get_structure.call_count == 1
 
     def test_streak_data_in_response(self):
         """ Test that metadata endpoint returns data for the streak celebration """

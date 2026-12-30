@@ -62,6 +62,21 @@ class TestGetBlocks(SharedModuleStoreTestCase):
         vertical_block = self.store.get_item(self.course.id.make_usage_key('vertical', 'vertical_x1a'))
         assert str(vertical_block.location) in blocks['blocks']
 
+    def test_include_urls(self):
+        """
+        include_urls=False leaves out the URL fields, and doesn't change anything else.
+        """
+        url_fields = {'lms_web_url', 'legacy_web_url', 'student_view_url'}
+        with_urls = get_blocks(self.request, self.course.location, self.user)
+        without_urls = get_blocks(self.request, self.course.location, self.user, include_urls=False)
+
+        assert without_urls['root'] == with_urls['root']
+        assert without_urls['blocks'].keys() == with_urls['blocks'].keys()
+        for block_id, block in with_urls['blocks'].items():
+            assert url_fields <= block.keys()
+            expected = {key: value for key, value in block.items() if key not in url_fields}
+            assert without_urls['blocks'][block_id] == expected
+
     def test_access_before_api_transformer_order(self):
         """
         Tests the order of transformers: access checks are made before the api

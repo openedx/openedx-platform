@@ -1,10 +1,16 @@
 # pylint: disable=cyclic-import, missing-module-docstring
 
+import tempfile
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import ddt
+import pytest
+from django.apps import apps
 from django.http import HttpResponse
-from django.test import TestCase
+from django.template import Context, Engine, TemplateDoesNotExist
+from django.template.autoreload import get_template_directories
+from django.test import SimpleTestCase, TestCase
 from django.test.client import RequestFactory
 from django.test.utils import override_settings
 from edx_django_utils.cache import RequestCache
@@ -171,3 +177,68 @@ class MakoServiceTestCase(TestCase):
         """
         html = service.render_template('templates/edxmako.html', {'element_id': 'mako_id'})
         assert html == expected_html
+
+
+class MakoLoaderCacheTests(SimpleTestCase):
+    """
+    Test the template cache in the Django template loaders that support Mako.
+    """
+
+    def setUp(self):
+        super().setUp()
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.template_dir = Path(temp_dir.name)
+        engine = Engine(
+            dirs=[self.template_dir],
+            loaders=['common.djangoapps.edxmako.makoloader.MakoFilesystemLoader'],
+        )
+        self.loader = engine.template_loaders[0]
+
+    def _write(self, content):
+        """
+        Write a template called test.html.
+        """
+        (self.template_dir / 'test.html').write_text(content)
+
+    def _render(self):
+        """
+        Load and render test.html.
+        """
+        return self.loader.get_template('test.html').render(Context({'name': 'World'}))
+
+    def test_template_is_loaded_once(self):
+        self._write('Hello, {{ name }}')
+        with patch.object(self.loader, 'load_template', wraps=self.loader.load_template) as load_template:
+            assert self._render() == 'Hello, World'
+            assert self._render() == 'Hello, World'
+        load_template.assert_called_once_with('test.html')
+
+    def test_missing_template_is_looked_up_once(self):
+        with patch.object(self.loader, 'load_template', wraps=self.loader.load_template) as load_template:
+            for _ in range(2):
+                with pytest.raises(TemplateDoesNotExist, match='test.html'):
+                    self.loader.get_template('test.html')
+        load_template.assert_called_once_with('test.html')
+
+    def test_mako_template_is_cached(self):
+        self._write('## mako\nHello, ${name}')
+        assert self._render() == 'Hello, World'
+        assert self.loader.get_template('test.html') is self.loader.get_template('test.html')
+
+    def test_reset_empties_the_cache(self):
+        with pytest.raises(TemplateDoesNotExist):
+            self._render()
+        self._write('Hello, {{ name }}')
+        self.loader.reset()
+        assert self._render() == 'Hello, World'
+        self._write('Goodbye, {{ name }}')
+        self.loader.reset()
+        assert self._render() == 'Goodbye, World'
+
+    def test_autoreloader_watches_app_templates(self):
+        """
+        Django's autoreloader resets the loaders only for changes in the directories they say they search.
+        """
+        app_templates = Path(apps.get_app_config('waffle').path) / 'templates'
+        assert app_templates in get_template_directories()
