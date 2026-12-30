@@ -576,10 +576,10 @@ name = "celery"
 version = "5.7.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
-    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy'",
+    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
     "python_full_version == '3.14.*' and platform_python_implementation == 'PyPy'",
+    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy'",
     "python_full_version == '3.13.*' and platform_python_implementation == 'PyPy'",
 ]
 dependencies = [
@@ -4431,8 +4431,8 @@ wheels = [
 
 [[package]]
 name = "openedx-authz"
-version = "6.0.0"
-source = { registry = "https://pypi.org/simple" }
+version = "7.0.0"
+source = { git = "https://github.com/openedx/openedx-authz.git?rev=18554f8fb0c53834a70f6b652c39535731fea9c4#18554f8fb0c53834a70f6b652c39535731fea9c4" }
 dependencies = [
     { name = "attrs" },
     { name = "casbin-django-orm-adapter" },
@@ -4451,10 +4451,6 @@ dependencies = [
     { name = "openedx-events" },
     { name = "openedx-filters" },
     { name = "pycasbin" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/4c/e8/0fa4d0dfd5a4889b45fdfdaea1b5df6ebbb2d3b62262f6e3eaf99c4908c2/openedx_authz-6.0.0.tar.gz", hash = "sha256:2126ef84b3c4f5f16a75d40c2abafe31752c773e6a2b6d845116bb012cc65ae0", size = 1000872, upload-time = "2026-12-16T11:02:22.172Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f8/66/966468f153cf34702af7c3bdbe7791119b0fe79fdc12e78a9678512b113f/openedx_authz-6.0.0-py3-none-any.whl", hash = "sha256:52f97072a68e435cf585661bb7479f891dad4ee3522e89e35fe3ba6c488ebdca", size = 263199, upload-time = "2026-12-16T11:02:20.514Z" },
 ]
 
 [[package]]
@@ -5047,7 +5043,7 @@ requires-dist = [
     { name = "oauthlib" },
     { name = "olxcleaner" },
     { name = "openedx-atlas" },
-    { name = "openedx-authz" },
+    { name = "openedx-authz", git = "https://github.com/openedx/openedx-authz.git?rev=18554f8fb0c53834a70f6b652c39535731fea9c4" },
     { name = "openedx-calc" },
     { name = "openedx-core" },
     { name = "openedx-django-require" },
@@ -6513,10 +6509,10 @@ name = "python-dateutil"
 version = "2.9.0.post0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
-    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy'",
+    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy'",
     "python_full_version == '3.14.*' and platform_python_implementation == 'PyPy'",
+    "python_full_version == '3.13.*' and platform_python_implementation != 'PyPy'",
     "python_full_version == '3.13.*' and platform_python_implementation == 'PyPy'",
 ]
 dependencies = [

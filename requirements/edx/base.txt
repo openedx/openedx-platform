@@ -837,7 +837,7 @@ openedx-atlas==1.0.0
     #   openedx-authz
     #   openedx-forum
     #   openedx-platform
-openedx-authz==6.0.0
+openedx-authz @ git+https://github.com/openedx/openedx-authz.git@18554f8fb0c53834a70f6b652c39535731fea9c4
     # via openedx-platform
 openedx-calc==5.1.1
     # via
