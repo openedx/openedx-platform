@@ -1,4 +1,4 @@
-"""Published bodies of the registration and sign-in endpoints of version 2 of the User API."""
+"""Published bodies of the registration, sign-in and password reset endpoints of version 2 of the User API."""
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework.settings import api_settings
@@ -415,4 +415,9 @@ LOGIN_RESPONSES = {
     ),
     406: NOT_ACCEPTABLE,
     415: UNREADABLE_BODY,
+}
+
+PASSWORD_RESET_FORM_RESPONSES = {
+    200: OpenApiResponse(FORM_DESCRIPTION, description="The form a password reset is asked for with."),
+    406: NOT_ACCEPTABLE,
 }
