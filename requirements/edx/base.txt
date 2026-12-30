@@ -21,7 +21,7 @@ aniso8601==10.0.1
     # via
     #   edx-tincan-py35
     #   tincan
-annotated-types==0.8.0
+annotated-types==0.9.0
     # via pydantic
 anyio==4.16.0
     # via httpx
@@ -68,14 +68,14 @@ bleach==6.4.0
     #   ora2
     #   xblock-drag-and-drop-v2
     #   xblock-poll
-boto3==1.45.6
+boto3==1.45.9
     # via
     #   django-ses
     #   fs-s3fs
     #   openedx-platform
     #   ora2
     #   snowflake-connector-python
-botocore==1.45.6
+botocore==1.45.9
     # via
     #   boto3
     #   openedx-platform
@@ -128,7 +128,7 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via
     #   cryptography
     #   pynacl
-chardet==7.7.0
+chardet==7.8.0
     # via
     #   encutils
     #   pysrt
@@ -207,6 +207,7 @@ django==5.2.20
     #   django-multi-email-field
     #   django-mysql
     #   django-oauth-toolkit
+    #   django-object-actions
     #   django-push-notifications
     #   django-sekizai
     #   django-ses
@@ -345,7 +346,7 @@ django-oauth-toolkit==1.7.1
     #   edx-enterprise
     #   enterprise-integrated-channels
     #   openedx-platform
-django-object-actions==5.1.2
+django-object-actions==6.0.1
     # via
     #   edx-enterprise
     #   enterprise-integrated-channels
@@ -546,14 +547,14 @@ edx-search==5.1.0
     #   openedx-forum
     #   openedx-platform
 edx-sga==0.31.0
-edx-submissions==4.1.2
+edx-submissions==4.1.3
     # via
     #   openedx-platform
     #   ora2
     #   xblocks-core
 edx-tincan-py35==2.0.0
     # via enterprise-integrated-channels
-edx-toggles==6.1.2
+edx-toggles==6.1.3
     # via
     #   edx-auth-backends
     #   edx-completion
@@ -589,7 +590,7 @@ event-tracking==4.1.5
     #   edx-proctoring
     #   edx-search
     #   openedx-platform
-fastavro==1.14.0
+fastavro==1.15.0
     # via openedx-events
 filelock==4.7.0
     # via snowflake-connector-python
@@ -760,7 +761,7 @@ lxml==6.2.1
     #   xblock
     #   xblocks-core
     #   xmlsec
-lxml-html-clean==0.4.8
+lxml-html-clean==0.4.9
     # via lxml
 mailsnake==1.6.4
 mako==1.4.3
@@ -769,7 +770,7 @@ mako==1.4.3
     #   lti-consumer-xblock
     #   openedx-platform
     #   xblock
-markdown==3.11.4
+markdown==3.11.5
     # via
     #   openedx-django-wiki
     #   openedx-platform
@@ -837,13 +838,13 @@ openedx-atlas==1.0.0
     #   openedx-authz
     #   openedx-forum
     #   openedx-platform
-openedx-authz==6.0.0
+openedx-authz==6.1.0
     # via openedx-platform
 openedx-calc==5.1.1
     # via
     #   openedx-platform
     #   xblocks-core
-openedx-core==1.44.1
+openedx-core==1.44.2
     # via openedx-platform
 openedx-django-pyfs==4.1.0
     # via xblock
@@ -874,7 +875,7 @@ openedx-forum==0.5.0
     # via openedx-platform
 opentelemetry-api==1.46.2
     # via google-api-core
-optimizely-sdk==5.8.0
+optimizely-sdk==5.9.0
 ora2==7.1.4
 packaging==26.4
     # via
@@ -967,7 +968,7 @@ pyjwt==2.15.1
     #   pylti1p3
     #   snowflake-connector-python
     #   social-auth-core
-pylatexenc==2.11
+pylatexenc==2.12
     # via olxcleaner
 pylti1p3==2.0.0
     # via openedx-platform
@@ -1027,7 +1028,7 @@ python-dateutil==4.0.0 ; python_full_version < '3.13' or (python_full_version >=
     #   xblock
 python-ipware==5.0.1
     # via django-ipware
-python-slugify==9.2.1
+python-slugify==10.0.1
     # via code-annotations
 python-swiftclient==4.11.0
     # via ora2
@@ -1081,7 +1082,7 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.12.19
+regex==2026.12.31
     # via openedx-platform
 requests==2.34.2
     # via
@@ -1114,7 +1115,7 @@ requests-oauthlib==2.0.0
     # via
     #   openedx-platform
     #   social-auth-core
-rpds-py==2026.9.1
+rpds-py==2026.12.2
     # via
     #   jsonschema
     #   referencing
@@ -1191,7 +1192,7 @@ social-auth-core==4.9.1
     #   edx-auth-backends
     #   openedx-platform
     #   social-auth-app-django
-sorl-thumbnail==13.5.0
+sorl-thumbnail==13.5.1
     # via
     #   openedx-django-wiki
     #   openedx-platform
@@ -1285,6 +1286,7 @@ urllib3==2.8.1
     # via
     #   botocore
     #   elasticsearch
+    #   optimizely-sdk
     #   requests
 vine==5.1.0
     # via
@@ -1317,7 +1319,7 @@ wrapt==2.5.2
     # via
     #   openedx-platform
     #   xblocks-core
-xblock==6.4.1
+xblock==6.5.0
     # via
     #   acid-xblock
     #   crowdsourcehinter-xblock

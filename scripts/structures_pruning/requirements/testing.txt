@@ -22,7 +22,7 @@ packaging==26.4
     # via pytest
 pluggy==1.7.0
     # via pytest
-pygments==2.21.0
+pygments==2.21.1
     # via pytest
 pymongo==4.20.3
     # via
