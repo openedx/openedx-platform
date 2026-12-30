@@ -87,4 +87,9 @@ class PerThreadCacheTestCase(TestCase):
         location = AssetLocator(CourseLocator('c4x', 'mitX', '800'), 'thumbnail', 'monsters.jpg')
         set_cached_content(Content(location, 'content'))
         assert caches['default'].get('general-key') == 'value'
+        # Operators and attribute patching bypass __getattr__, but must fall back too.
+        assert 'general-key' in general_cache
+        assert general_cache == caches['default']
+        with mock.patch.object(general_cache, 'get', return_value='patched'):
+            assert general_cache.get('general-key') == 'patched'
         assert get_cached_content(location) is not None

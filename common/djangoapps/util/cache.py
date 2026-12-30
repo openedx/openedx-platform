@@ -27,9 +27,11 @@ class FallbackCacheProxy(ConnectionProxy):
     def __init__(self, alias):
         super().__init__(caches, alias)
 
-    def __getattr__(self, item):
-        alias = self._alias if self._alias in settings.CACHES else 'default'
-        return getattr(self._connections[alias], item)
+    @property
+    def _alias(self):
+        # Every ConnectionProxy method looks up self._alias, so the fallback covers them all.
+        alias = self.__dict__['_alias']
+        return alias if alias in settings.CACHES else 'default'
 
 
 # Use the 'general' cache if configured, else the default one (as on dev machines).
