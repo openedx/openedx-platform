@@ -11,6 +11,7 @@ import yaml
 from django.conf import settings
 from django.contrib.auth.models import Permission, User  # pylint: disable=imported-auth-user
 from django.contrib.sites.models import Site
+from django.core import mail
 from django.core.cache import cache
 from django.db import connection
 from django.db.models.query import QuerySet
@@ -19,9 +20,10 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from edx_rest_framework_extensions.errors import error_type_uri
+from freezegun import freeze_time
 from opaque_keys.edx.keys import CourseKey
 from rest_framework.fields import DateTimeField
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 from rest_framework.views import APIView
 from social_django.models import UserSocialAuth
 from wiki.models import Article, ArticleRevision
@@ -33,10 +35,12 @@ from common.djangoapps.student.models import (
     AccountRecovery,
     CourseEnrollment,
     CourseEnrollmentAllowed,
+    LoginFailures,
     ManualEnrollmentAudit,
     PendingEmailChange,
     PendingNameChange,
     PendingSecondaryEmailChange,
+    Registration,
     SocialLink,
     UserProfile,
     get_retired_email_by_email,
@@ -64,6 +68,8 @@ from openedx.core.djangoapps.credit.models import (
 )
 from openedx.core.djangoapps.lang_pref import LANGUAGE_KEY
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
+from openedx.core.djangoapps.oauth_dispatch.tests.factories import AccessTokenFactory, ApplicationFactory
+from openedx.core.djangoapps.site_configuration.tests.test_util import with_site_configuration_context
 from openedx.core.djangoapps.user_api.accounts.signals import (
     USER_RETIRE_LMS_CRITICAL,
     USER_RETIRE_LMS_MISC,
@@ -85,7 +91,14 @@ from openedx.core.djangoapps.user_api.models import (
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 
 from .. import views
-from ..views import RetirementPartnerReportViewSet, RetirementViewSet
+from ..permissions import HasRetirementCapability
+from ..urls import router
+from ..views import (
+    RetirementCleanupViewSet,
+    RetirementPartnerReportCleanupViewSet,
+    RetirementPartnerReportViewSet,
+    RetirementViewSet,
+)
 
 PASSWORD = "password"
 SCHEMES = ("session", "jwt")
@@ -2302,3 +2315,629 @@ class RetirementPartnerReportCleanupParityTests(_CleanupParityTestCase):
         assert v1 == [("one", True), ("waiting", False)]
         assert v2 == [("waiting", False)]
         assert answered(response) == [("one", "deleted"), ("waiting", "skipped"), ("ghost", "already_absent")]
+
+
+REQUEST_URL = "/api/user/v2/retirements/"
+WRONG_PASSWORD = "not-the-password"
+
+
+def requested(user):
+    """Return what a retirement request reads or writes about one account, save what names it."""
+    account = User.objects.get(id=user.id)
+    record = UserRetirementStatus.objects.filter(user=user).first()
+    failures = LoginFailures.objects.filter(user=user).first()
+    return {
+        "record": record and (
+            record.current_state.state_name,
+            record.last_state.state_name,
+            record.original_username == user.username,
+            record.original_email == user.email,
+            record.original_name,
+            record.responses,
+        ),
+        "requests": UserRetirementRequest.objects.filter(user=user).count(),
+        "email_retired": account.email == get_retired_email_by_email(user.email),
+        "email_kept": account.email == user.email,
+        "usable_password": account.has_usable_password(),
+        "active": account.is_active,
+        "registrations": Registration.objects.filter(user=user).count(),
+        "recovery_addresses": AccountRecovery.objects.filter(user=user).count(),
+        "social_logins": UserSocialAuth.objects.filter(user=user).count(),
+        "access_tokens": user.oauth2_provider_accesstoken.count(),
+        "failures": failures and (failures.failure_count, failures.lockout_until),
+    }
+
+
+class _RequestTestCase(APITestCase):
+    """An account with everything a retirement request touches."""
+
+    def make_owner(self, username="owner"):
+        """Return an account holding a session-capable password and one of each row a request removes."""
+        user = UserFactory(username=username, email=f"{username}@example.com", password=PASSWORD)
+        UserProfile.objects.filter(user=user).update(name="Account Owner")
+        Registration().register(user)
+        AccountRecovery.objects.create(user=user, secondary_email=f"{username}.recovery@example.com", is_active=True)
+        UserSocialAuth.objects.create(user=user, provider="provider", uid=username)
+        AccessTokenFactory(user=user, application=ApplicationFactory(name=username, user=user))
+        return User.objects.get(id=user.id)
+
+    def signed_in(self, user, **options):
+        """Return a client holding a session of ``user``."""
+        client = APIClient(**options)
+        assert client.login(username=user.username, password=PASSWORD)
+        return client
+
+    def token(self, user, **claims):
+        """Return the header a caller holding a JWT of ``user`` sends."""
+        return {"HTTP_AUTHORIZATION": f"JWT {create_jwt_for_user(user, additional_claims=claims or None)}"}
+
+    def assert_problem(self, response, status, slug):
+        """Assert an error envelope of this status and type."""
+        body = response.json()
+        assert (response.status_code, body["status"], body["type"]) == (status, status, error_type_uri(slug))
+
+
+@skip_unless_lms
+@ddt.ddt
+@pytest.mark.usefixtures("setup_retirement_states")
+class RetirementRequestTests(_RequestTestCase):
+    """Behaviour of POST /api/user/v2/retirements/."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner = self.make_owner()
+
+    def ask(self, password=PASSWORD, client=None, url=REQUEST_URL, **headers):
+        """Ask for the owner's retirement, by default in the owner's session."""
+        client = client or self.signed_in(self.owner)
+        return client.post(url, {"password": password}, format="json", **headers)
+
+    def assert_nothing_requested(self):
+        """Assert the account is as it was, with no record and no message."""
+        assert not UserRetirementStatus.objects.exists()
+        assert not UserRetirementRequest.objects.exists()
+        assert User.objects.get(id=self.owner.id).email == self.owner.email
+        assert User.objects.get(id=self.owner.id).check_password(PASSWORD)
+        assert not mail.outbox
+
+    def failure_count(self):
+        """Return the refused attempts counted against the owner."""
+        return sum(LoginFailures.objects.filter(user=self.owner).values_list("failure_count", flat=True))
+
+    def test_the_route_is_the_collection_of_retirements(self):
+        assert reverse("user_v2:retirement-list") == REQUEST_URL
+
+    @ddt.data(*product(SCHEMES, ("json", "multipart", "urlencoded")))
+    @ddt.unpack
+    def test_queues_the_callers_own_account_and_tells_its_owner(self, scheme, sent_as):
+        bystander = self.make_owner("bystander")
+        before = requested(bystander)
+        if scheme == "session":
+            client, headers = self.signed_in(self.owner), {}
+        else:
+            client, headers = self.client, self.token(self.owner)
+        if sent_as == "urlencoded":
+            response = client.post(
+                REQUEST_URL, f"password={PASSWORD}", content_type="application/x-www-form-urlencoded", **headers,
+            )
+        else:
+            response = client.post(REQUEST_URL, {"password": PASSWORD}, format=sent_as, **headers)
+
+        assert (response.status_code, response.content) == (204, b"")
+        assert requested(self.owner) == {
+            "record": ("PENDING", "PENDING", True, True, "Account Owner", mock.ANY),
+            "requests": 1,
+            "email_retired": True,
+            "email_kept": False,
+            "usable_password": False,
+            "active": True,
+            "registrations": 0,
+            "recovery_addresses": 0,
+            "social_logins": 1,
+            "access_tokens": 0,
+            "failures": None,
+        }
+        assert [message.to for message in mail.outbox] == [[self.owner.email]]
+        assert requested(bystander) == before
+
+    def test_ends_the_session_it_was_asked_in(self):
+        client = self.signed_in(self.owner)
+        assert "_auth_user_id" in client.session
+        assert self.ask(client=client).status_code == 204
+        assert "_auth_user_id" not in client.session
+        self.assert_problem(self.ask(client=client), 401, "authn")
+
+    def test_a_password_is_compared_with_its_spaces(self):
+        self.owner.set_password(f" {PASSWORD} ")
+        self.owner.save()
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        self.assert_problem(self.ask(PASSWORD, client), 403, "user/password-not-confirmed")
+        assert self.ask(f" {PASSWORD} ", client).status_code == 204
+
+    def test_requires_a_signed_in_caller(self):
+        self.assert_problem(self.ask(client=APIClient()), 401, "authn")
+        self.assert_nothing_requested()
+
+    def test_an_access_token_does_not_authenticate(self):
+        token = self.owner.oauth2_provider_accesstoken.get().token
+        response = self.ask(client=APIClient(), HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assert_problem(response, 401, "authn")
+        self.assert_nothing_requested()
+
+    @ddt.data((False, 204), (True, 403))
+    @ddt.unpack
+    def test_a_restricted_applications_token_is_refused(self, is_restricted, expected):
+        response = self.ask(client=APIClient(), **self.token(self.owner, is_restricted=is_restricted))
+        assert response.status_code == expected
+        assert UserRetirementStatus.objects.exists() is not is_restricted
+
+    def test_a_session_needs_its_csrf_token(self):
+        response = self.ask(client=self.signed_in(self.owner, enforce_csrf_checks=True))
+        self.assert_problem(response, 403, "authz")
+        self.assert_nothing_requested()
+
+    def test_an_inactive_accounts_session_is_not_admitted(self):
+        client = self.signed_in(self.owner)
+        User.objects.filter(id=self.owner.id).update(is_active=False)
+        self.assert_problem(self.ask(client=client), 401, "authn")
+        self.assert_nothing_requested()
+
+    @override_settings(ENABLE_ACCOUNT_DELETION=False)
+    def test_is_refused_while_the_deployment_does_not_offer_deletion(self):
+        self.assert_problem(self.ask(), 403, "user/account-deletion-unavailable")
+        self.assert_problem(self.ask(client=APIClient()), 401, "authn")
+        self.assert_nothing_requested()
+
+    def test_is_refused_while_the_site_does_not_offer_deletion(self):
+        with with_site_configuration_context(configuration={"ENABLE_ACCOUNT_DELETION": False}):
+            self.assert_problem(self.ask(), 403, "user/account-deletion-unavailable")
+        self.assert_nothing_requested()
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    @ddt.data(*product(SCHEMES, (WRONG_PASSWORD, "")))
+    @ddt.unpack
+    def test_a_refused_password_stays_counted(self, scheme, password):
+        if scheme == "session":
+            client, headers = self.signed_in(self.owner), {}
+        else:
+            client, headers = self.client, self.token(self.owner)
+        for attempt in (1, 2):
+            response = self.ask(password, client, **headers)
+            self.assert_problem(response, 403, "user/password-not-confirmed")
+            assert self.failure_count() == attempt
+        self.assert_nothing_requested()
+
+    def test_attempts_are_not_counted_where_the_deployment_counts_none(self):
+        self.assert_problem(self.ask(WRONG_PASSWORD), 403, "user/password-not-confirmed")
+        assert not LoginFailures.objects.exists()
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_refused_attempts_lock_the_account(self):
+        client = self.signed_in(self.owner)
+        for _ in range(settings.MAX_FAILED_LOGIN_ATTEMPTS_ALLOWED):
+            self.assert_problem(self.ask(WRONG_PASSWORD, client), 403, "user/password-not-confirmed")
+        for password in (PASSWORD, WRONG_PASSWORD):
+            self.assert_problem(self.ask(password, client), 403, "user/account-temporarily-locked")
+        assert self.failure_count() == settings.MAX_FAILED_LOGIN_ATTEMPTS_ALLOWED
+        self.assert_nothing_requested()
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_a_confirmed_password_clears_the_count(self):
+        client = self.signed_in(self.owner)
+        self.ask(WRONG_PASSWORD, client)
+        assert self.failure_count() == 1
+        assert self.ask(client=client).status_code == 204
+        assert not LoginFailures.objects.exists()
+
+    @ddt.data(
+        ({}, "password"),
+        ({"password": None}, "password"),
+        ({"password": ["a"]}, "password"),
+        ({"password": PASSWORD, "username": "bystander"}, "username"),
+        ([PASSWORD], "non_field_errors"),
+    )
+    @ddt.unpack
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_refuses_a_body_it_cannot_read_whole(self, body, field):
+        response = self.signed_in(self.owner).post(REQUEST_URL, body, format="json")
+        self.assert_problem(response, 400, "validation")
+        assert list(response.json()["errors"]) == [field]
+        assert not LoginFailures.objects.exists()
+        self.assert_nothing_requested()
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_refuses_a_query_parameter_before_reading_the_password(self):
+        response = self.ask(WRONG_PASSWORD, url=f"{REQUEST_URL}?force=true")
+        self.assert_problem(response, 400, "validation")
+        assert list(response.json()["errors"]) == ["force"]
+        assert not LoginFailures.objects.exists()
+        self.assert_nothing_requested()
+
+    @ddt.data(*SCHEMES)
+    def test_refuses_a_body_that_is_neither_json_nor_a_form(self, scheme):
+        if scheme == "session":
+            client, headers = self.signed_in(self.owner), {}
+        else:
+            client, headers = self.client, self.token(self.owner)
+        response = client.post(REQUEST_URL, f"password={PASSWORD}", content_type="text/plain", **headers)
+        assert response.status_code == 415
+        self.assert_nothing_requested()
+
+    @ddt.data("status", "request")
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_an_account_already_holding_a_retirement_record_conflicts(self, held):
+        if held == "status":
+            create_retirement_status(self.owner)
+            UserRetirementRequest.objects.filter(user=self.owner).delete()
+        else:
+            UserRetirementRequest.create_retirement_request(self.owner)
+        before = requested(self.owner)
+        client = self.signed_in(self.owner)
+        self.ask(WRONG_PASSWORD, client)
+
+        response = self.ask(client=client)
+
+        self.assert_problem(response, 409, "user/retirement-state-conflict")
+        assert response.json()["detail"] == "The account already has a retirement record."
+        # The confirmed password cleared the count, and the conflict did not bring it back.
+        assert requested(self.owner) == before
+        assert "_auth_user_id" in client.session
+        assert not mail.outbox
+
+    def test_a_pipeline_with_no_steps_is_a_server_error(self):
+        client = self.signed_in(self.owner)
+        RetirementState.objects.all().delete()
+        with self.assertLogs(views.log, "ERROR"):
+            response = self.ask(client=client)
+        self.assert_problem(response, 500, "internal")
+        assert "_auth_user_id" in client.session
+        self.assert_nothing_requested()
+
+    @ddt.data(
+        "openedx.core.djangoapps.user_api.accounts.utils.retire_dot_oauth2_models",
+        "openedx.core.djangoapps.user_api.v2.views.ace.send",
+    )
+    def test_a_failure_part_way_queues_nothing_and_keeps_the_session(self, broken):
+        client = self.signed_in(self.owner)
+        before = requested(self.owner)
+        with mock.patch(broken, side_effect=RuntimeError("failed")), self.assertLogs(views.log, "ERROR"):
+            response = self.ask(client=client)
+        self.assert_problem(response, 500, "internal")
+        assert requested(self.owner) == before
+        assert "_auth_user_id" in client.session
+
+    def test_the_session_is_ended_only_once_the_request_is_recorded(self):
+        recorded = []
+        with mock.patch.object(
+            views, "logout", side_effect=lambda request: recorded.append(UserRetirementStatus.objects.count()),
+        ):
+            assert self.ask().status_code == 204
+        assert recorded == [1]
+
+    def test_the_owner_of_an_account_still_reads_no_retirement_records(self):
+        client = self.signed_in(self.owner)
+        for method in ("get", "options"):
+            self.assert_problem(getattr(client, method)(REQUEST_URL), 403, "authz")
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(RETIREMENT_SERVICE_WORKER_USERNAME="worker")
+class RetirementCapabilityTests(APITestCase):
+    """Which caller each action of every collection of retirements admits."""
+
+    ADMITTED = {
+        (RetirementViewSet, "create"): {"worker", "canceller", "learner"},
+        (RetirementViewSet, "list"): {"worker"},
+        (RetirementViewSet, "retrieve"): {"worker"},
+        (RetirementViewSet, "partial_update"): {"worker"},
+        (RetirementViewSet, "destroy"): {"canceller"},
+        (RetirementViewSet, "erasures"): {"worker"},
+        (RetirementPartnerReportViewSet, "create"): {"worker"},
+        (RetirementPartnerReportViewSet, "update"): {"worker"},
+        (RetirementCleanupViewSet, "create"): {"worker"},
+        (RetirementPartnerReportCleanupViewSet, "create"): {"worker"},
+    }
+    #: What OPTIONS runs as, on any of them.
+    METADATA = {
+        (viewset, "metadata"): {"worker"}
+        for viewset in (
+            RetirementViewSet,
+            RetirementPartnerReportViewSet,
+            RetirementCleanupViewSet,
+            RetirementPartnerReportCleanupViewSet,
+        )
+    }
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.callers = {
+            "worker": UserFactory(username="worker"),
+            "canceller": UserFactory(username="canceller", is_staff=True),
+            "learner": UserFactory(username="learner"),
+        }
+        cls.callers["canceller"].user_permissions.add(
+            Permission.objects.get(content_type__app_label="user_api", codename="change_userretirementstatus"),
+        )
+
+    @staticmethod
+    def capability(viewset):
+        """Return the one permission class of ``viewset`` that asks about retirements."""
+        [capability] = [
+            permission for permission in viewset.permission_classes
+            if issubclass(permission, HasRetirementCapability)
+        ]
+        return capability
+
+    @ddt.data(*ADMITTED.items(), *METADATA.items())
+    @ddt.unpack
+    def test_each_action_asks_for_its_own_capability(self, action_of_viewset, expected):
+        viewset, action_name = action_of_viewset
+        admitted = {
+            name for name, user in self.callers.items()
+            if self.capability(viewset)().has_permission(
+                SimpleNamespace(user=User.objects.get(id=user.id)), SimpleNamespace(action=action_name),
+            )
+        }
+        assert admitted == expected
+
+    def test_every_routed_action_is_listed(self):
+        routed = {
+            (viewset, action_name)
+            for _, viewset, _ in router.registry
+            if any(issubclass(permission, HasRetirementCapability) for permission in viewset.permission_classes)
+            for route in router.get_routes(viewset)
+            for action_name in router.get_method_map(viewset, route.mapping).values()
+        }
+        assert routed == set(self.ADMITTED)
+
+
+@skip_unless_lms
+@ddt.ddt
+@pytest.mark.usefixtures("setup_retirement_states")
+class RetirementRequestParityTests(_RequestTestCase):
+    """v1 and v2 carry out and refuse the same requests, apart from the differences pinned here."""
+
+    VERSIONS = ("v1", "v2")
+
+    def setUp(self):
+        super().setUp()
+        self.urls = {"v1": reverse("deactivate_logout"), "v2": reverse("user_v2:retirement-list")}
+        self.owners = {version: self.make_owner(f"{version}-owner") for version in self.VERSIONS}
+
+    def ask(self, version, password=PASSWORD, client=None, **headers):
+        """Send the form both versions read, by default in the session of that version's owner."""
+        client = client or self.signed_in(self.owners[version])
+        return client.post(self.urls[version], {"password": password}, **headers)
+
+    def test_both_versions_queue_the_account_alike(self):
+        outcomes = {}
+        for version, owner in self.owners.items():
+            mail.outbox.clear()
+            client = self.signed_in(owner)
+            response = self.ask(version, client=client)
+            [message] = mail.outbox
+            assert message.to == [owner.email]
+            outcomes[version] = (
+                response.status_code,
+                response.content,
+                requested(owner),
+                "_auth_user_id" in client.session,
+                message.subject,
+                message.body.replace(owner.username, "OWNER").replace(owner.email, "EMAIL"),
+            )
+        assert outcomes["v1"] == outcomes["v2"]
+        assert outcomes["v1"][0] == 204
+        assert outcomes["v1"][3] is False
+
+    def assert_both_refuse(self, ask, v1_status, v2_status, v2_slug):
+        """Refuse on both versions, leaving the two accounts alike and unqueued."""
+        outcomes = {}
+        for version, owner in self.owners.items():
+            response = ask(version, owner)
+            assert response.status_code == {"v1": v1_status, "v2": v2_status}[version], version
+            if version == "v2":
+                self.assert_problem(response, v2_status, v2_slug)
+            outcomes[version] = (requested(owner), len(mail.outbox))
+        assert outcomes["v1"] == outcomes["v2"]
+        return outcomes["v1"][0]
+
+    @ddt.data(WRONG_PASSWORD, "")
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_a_password_that_is_not_the_accounts(self, password):
+        left = self.assert_both_refuse(
+            lambda version, owner: self.ask(version, password), 403, 403, "user/password-not-confirmed",
+        )
+        assert left["failures"] == (1, None)
+        assert left["record"] is None
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_attempts_are_counted_and_the_account_locked_alike(self):
+        allowed = settings.MAX_FAILED_LOGIN_ATTEMPTS_ALLOWED
+        outcomes = {}
+        for version, owner in self.owners.items():
+            # A session opened outside the frozen time has expired inside it.
+            with freeze_time("2030-01-01 00:00:00"):
+                client = self.signed_in(owner)
+                steps = [
+                    (self.ask(version, password, client).status_code, requested(owner)["failures"])
+                    for password in [WRONG_PASSWORD] * allowed + [WRONG_PASSWORD, PASSWORD]
+                ]
+            lockout = timedelta(seconds=settings.MAX_FAILED_LOGIN_ATTEMPTS_LOCKOUT_PERIOD_SECS + 1)
+            with freeze_time(datetime(2030, 1, 1) + lockout):
+                steps.append((self.ask(version).status_code, requested(owner)["failures"]))
+            outcomes[version] = steps
+        assert outcomes["v1"] == outcomes["v2"]
+        assert [status for status, _ in outcomes["v2"]] == [403] * (allowed + 2) + [204]
+        assert outcomes["v2"][allowed - 1][1][1] is not None
+        assert outcomes["v2"][-1][1] is None
+
+    @freeze_time()
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True, MAX_FAILED_LOGIN_ATTEMPTS_ALLOWED=1)
+    def test_a_locked_account(self):
+        for owner in self.owners.values():
+            LoginFailures.increment_lockout_counter(owner)
+        self.assert_both_refuse(
+            lambda version, owner: self.ask(version), 403, 403, "user/account-temporarily-locked",
+        )
+
+    @override_settings(ENABLE_ACCOUNT_DELETION=False)
+    def test_a_deployment_that_does_not_offer_deletion(self):
+        self.assert_both_refuse(
+            lambda version, owner: self.ask(version), 403, 403, "user/account-deletion-unavailable",
+        )
+
+    def test_a_site_that_does_not_offer_deletion(self):
+        with with_site_configuration_context(configuration={"ENABLE_ACCOUNT_DELETION": False}):
+            self.assert_both_refuse(
+                lambda version, owner: self.ask(version), 403, 403, "user/account-deletion-unavailable",
+            )
+
+    def test_a_body_with_no_password(self):
+        self.assert_both_refuse(
+            lambda version, owner: self.signed_in(owner).post(self.urls[version], {}), 400, 400, "validation",
+        )
+
+    def test_an_anonymous_caller(self):
+        self.assert_both_refuse(lambda version, owner: self.ask(version, client=APIClient()), 401, 401, "authn")
+
+    def test_an_inactive_accounts_session(self):
+        def ask(version, owner):
+            client = self.signed_in(owner)
+            User.objects.filter(id=owner.id).update(is_active=False)
+            return self.ask(version, client=client)
+
+        self.assert_both_refuse(ask, 401, 401, "authn")
+
+    def test_a_session_without_its_csrf_token(self):
+        self.assert_both_refuse(
+            lambda version, owner: self.ask(version, client=self.signed_in(owner, enforce_csrf_checks=True)),
+            403, 403, "authz",
+        )
+
+    def test_a_restricted_applications_token(self):
+        self.assert_both_refuse(
+            lambda version, owner: self.ask(version, client=APIClient(), **self.token(owner, is_restricted=True)),
+            403, 403, "authz",
+        )
+
+    def test_a_second_request(self):
+        """The first leaves no password to confirm, so the second is refused before any record is looked for."""
+        for version, owner in self.owners.items():
+            assert self.ask(version, client=APIClient(), **self.token(owner)).status_code == 204
+        self.assert_both_refuse(
+            lambda version, owner: self.ask(version, client=APIClient(), **self.token(owner)),
+            403, 403, "user/password-not-confirmed",
+        )
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_an_account_already_holding_a_record_is_a_conflict_instead_of_a_server_error(self):
+        for owner in self.owners.values():
+            create_retirement_status(owner)
+            LoginFailures.increment_lockout_counter(owner)
+        left = self.assert_both_refuse(
+            lambda version, owner: self.ask(version), 500, 409, "user/retirement-state-conflict",
+        )
+        assert left["failures"] is None
+        assert left["usable_password"]
+
+    def test_a_message_that_cannot_be_sent(self):
+        with mock.patch("edx_ace.ace.send", side_effect=RuntimeError("failed")):
+            left = self.assert_both_refuse(lambda version, owner: self.ask(version), 500, 500, "internal")
+        assert left["record"] is None
+        assert left["usable_password"]
+
+    def answers(self, send):
+        """Return what each version answers its own owner."""
+        return {version: send(version, owner).status_code for version, owner in self.owners.items()}
+
+    def test_a_json_body_is_read_by_v2_alone(self):
+        assert self.answers(lambda version, owner: self.signed_in(owner).post(
+            self.urls[version], {"password": PASSWORD}, format="json",
+        )) == {"v1": 400, "v2": 204}
+
+    def test_an_unknown_field_is_refused_by_v2_alone(self):
+        assert self.answers(lambda version, owner: self.signed_in(owner).post(
+            self.urls[version], {"password": PASSWORD, "extra": "1"},
+        )) == {"v1": 204, "v2": 400}
+
+    def test_a_query_parameter_is_refused_by_v2_alone(self):
+        assert self.answers(lambda version, owner: self.signed_in(owner).post(
+            f"{self.urls[version]}?extra=1", {"password": PASSWORD},
+        )) == {"v1": 204, "v2": 400}
+
+    def test_an_unreadable_media_type_is_named_by_v2(self):
+        assert self.answers(lambda version, owner: self.signed_in(owner).post(
+            self.urls[version], PASSWORD, content_type="text/plain",
+        )) == {"v1": 400, "v2": 415}
+
+    def test_an_access_token_authenticates_at_v1_alone(self):
+        assert self.answers(lambda version, owner: self.ask(
+            version, client=APIClient(),
+            HTTP_AUTHORIZATION=f"Bearer {owner.oauth2_provider_accesstoken.get().token}",
+        )) == {"v1": 204, "v2": 401}
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True)
+    def test_a_null_character_is_refused_by_v2_before_it_is_tried(self):
+        assert self.answers(lambda version, owner: self.ask(version, "\x00")) == {"v1": 403, "v2": 400}
+        assert [requested(owner)["failures"] for owner in self.owners.values()] == [(1, None), None]
+
+    @override_settings(ENABLE_MAX_FAILED_LOGIN_ATTEMPTS=True, MAX_FAILED_LOGIN_ATTEMPTS_ALLOWED=1)
+    def test_a_locked_account_sending_no_password_is_told_of_the_body_first_by_v2(self):
+        for owner in self.owners.values():
+            LoginFailures.increment_lockout_counter(owner)
+        assert self.answers(
+            lambda version, owner: self.signed_in(owner).post(self.urls[version], {}),
+        ) == {"v1": 403, "v2": 400}
+
+    def test_options_asks_for_the_capability_the_records_are_read_with(self):
+        assert self.answers(
+            lambda version, owner: self.signed_in(owner).options(self.urls[version]),
+        ) == {"v1": 200, "v2": 403}
+
+
+@skip_unless_lms
+class RetirementRequestSchemaTests(APITestCase):
+    """What the published documents say of the request."""
+
+    def document(self, url):
+        """Return one of the published OpenAPI documents."""
+        response = self.client.get(url, HTTP_ACCEPT="application/json")
+        assert response.status_code == 200
+        return yaml.safe_load(response.content)
+
+    def test_the_request_is_published_with_its_body_and_answers(self):
+        document = self.document("/lms-api/schema/")
+        collection = document["paths"]["/api/user/v2/retirements/"]
+        operation = collection["post"]
+        assert operation["operationId"] == "v2_retirements_create"
+        assert operation["tags"] == collection["get"]["tags"]
+        assert sorted(operation["responses"]) == ["204", "400", "401", "403", "409", "415"]
+        content = operation["requestBody"]["content"]
+        assert sorted(content) == ["application/json", "application/x-www-form-urlencoded", "multipart/form-data"]
+        assert content["application/json"]["schema"] == {"$ref": "#/components/schemas/RetirementRequest"}
+        component = document["components"]["schemas"]["RetirementRequest"]
+        assert component["required"] == ["password"]
+        assert list(component["properties"]) == ["password"]
+
+    def test_the_request_publishes_the_security_the_other_operations_do(self):
+        document = self.document("/lms-api/schema/")
+        collection = document["paths"]["/api/user/v2/retirements/"]
+        assert collection["post"].get("security") == collection["get"].get("security")
+        assert not {"bearer", "jwt", "Bearer"} & {
+            name for requirement in collection["post"].get("security", []) for name in requirement
+        }
+
+    def test_the_form_is_read_by_the_request_alone(self):
+        paths = self.document("/lms-api/schema/")["paths"]
+        move = paths["/api/user/v2/retirements/{username}/"]["patch"]
+        erasure = paths["/api/user/v2/retirements/{username}/erasures/"]["post"]
+        for operation in (move, erasure):
+            assert list(operation["requestBody"]["content"]) == ["application/json"]
+
+    def test_the_v1_operation_is_marked_deprecated(self):
+        paths = self.document("/api-docs/schema/")["paths"]
+        assert paths["/api/user/v1/accounts/deactivate_logout/"]["post"]["deprecated"] is True
+        assert "deprecated" not in paths["/api/user/v2/retirements/"]["post"]

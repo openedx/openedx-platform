@@ -545,6 +545,9 @@ class DeactivateLogoutView(APIView):
     -  Change the user's password permanently to Django's unusable password
     -  Log the user out
     - Create a row in the retirement table for that user
+
+    Superseded by POST /api/user/v2/retirements/. Its removal is tracked on
+    https://github.com/openedx/openedx-platform/issues/39128
     """
 
     # BearerAuthentication is added here to support account deletion

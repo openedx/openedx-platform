@@ -122,6 +122,7 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/user/v1/accounts/retirement_partner_report/",
             "/api/user/v1/accounts/retirement_partner_report_cleanup/",
             "/api/user/v1/accounts/retirement_cleanup/",
+            "/api/user/v1/accounts/deactivate_logout/",
             "/api/user/v1/account/registration/",
             "/api/user/v2/account/registration/",
             "/api/user/v1/validation/registration",
