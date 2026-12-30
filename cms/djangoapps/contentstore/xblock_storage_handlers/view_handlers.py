@@ -9,7 +9,7 @@ contentstore/views/block.py to this file, because the logic is reused in another
 Along with it, we moved the business logic of the other views in that file, since that is related.
 """
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from attrs import asdict
@@ -1444,7 +1444,7 @@ def create_xblock_info(  # pylint: disable=too-many-statements
                 "studio_url": xblock_studio_url(xblock, parent_xblock),
                 "lms_url": xblock_lms_url(xblock),
                 "embed_lms_url": xblock_embed_lms_url(xblock),
-                "released_to_students": datetime.now(timezone.utc) > xblock.start,  # noqa: UP017
+                "released_to_students": _has_start_date_passed(xblock.start),
                 "release_date": release_date,
                 "visibility_state": visibility_state,
                 "has_explicit_staff_lock": xblock.fields[
@@ -1767,6 +1767,11 @@ class VisibilityState:
     hide_from_toc = "hide_from_toc"
 
 
+def _has_start_date_passed(start: datetime | None) -> bool:
+    """A library assessment can have an explicit null start instead of the default date."""
+    return start is not None and datetime.now(UTC) > start
+
+
 def _compute_visibility_state(
     xblock, child_info, is_unit_with_changes, is_course_self_paced=False
 ):
@@ -1782,8 +1787,8 @@ def _compute_visibility_state(
         # as well as previously published units with draft content.
         return VisibilityState.needs_attention
 
-    is_unscheduled = xblock.start == DEFAULT_START_DATE
-    is_live = is_course_self_paced or datetime.now(timezone.utc) > xblock.start  # noqa: UP017
+    is_unscheduled = xblock.start in (None, DEFAULT_START_DATE)
+    is_live = is_course_self_paced or _has_start_date_passed(xblock.start)
     if child_info and child_info.get("children", []):  # pylint: disable=too-many-nested-blocks
         all_staff_only = True
         all_unscheduled = True

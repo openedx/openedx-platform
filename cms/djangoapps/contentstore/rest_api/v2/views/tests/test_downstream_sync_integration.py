@@ -177,6 +177,30 @@ class CourseToLibraryTestCase(ContentLibrariesRestApiTest, ImmediateOnCommitMixi
 
     ####################################################################################################################
 
+    @ddt.data(False, True)
+    def test_edit_library_ora_without_start(self, unlink):
+        """An imported open response assessment can be edited before and after unlinking."""
+        upstream = self._add_block_to_library(self.library_id, "openassessment", "ora")
+        self._commit_library_changes(self.library_id)
+        downstream = self._create_block_from_upstream(
+            block_category="openassessment",
+            parent_usage_key=str(self.course_unit.usage_key),
+            upstream_key=upstream["id"],
+        )
+        locator = downstream["locator"]
+        if unlink:
+            self._api("delete", f"/api/contentstore/v2/downstreams/{locator}", {}, expect_response=204)
+
+        block = modulestore().get_item(UsageKey.from_string(locator))
+        assert block.start is None
+        assert block.upstream == (None if unlink else upstream["id"])
+        response = self.client.get(f"/xblock/{locator}/action/edit")
+        assert response.status_code == 200
+        info = self.client.get(f"/xblock/{locator}", HTTP_ACCEPT="application/json").json()
+        assert info["visibility_state"] == "unscheduled"
+        assert info["released_to_students"] is False
+        assert info["start"] is None
+
     def test_problem_sync(self):
         """
         Test that we can sync a problem from a library into a course.
