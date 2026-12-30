@@ -4,7 +4,7 @@ from django.conf import settings
 from django.urls import path, re_path
 from rest_framework.routers import SimpleRouter
 
-from .authn_views import LoginSessionView, RegistrationValidationView, RegistrationView
+from .authn_views import LoginSessionView, PasswordResetView, RegistrationValidationView, RegistrationView
 from .views import (
     AccountDeactivationView,
     AccountPreferencesView,
@@ -48,6 +48,7 @@ urlpatterns = [
     # The sign-in handlers read the version of their contract from the path's arguments, which the older addresses
     # fill from the path itself.
     path("login_sessions/", LoginSessionView.as_view(), {"api_version": "v2"}, name="login_session_list"),
+    path("password_resets/", PasswordResetView.as_view(), name="password_reset_list"),
     re_path(
         rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/deactivation/$",
         AccountDeactivationView.as_view(),

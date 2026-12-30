@@ -1,9 +1,9 @@
-"""Registration and sign-in views for version 2 of the User API."""
+"""Registration, sign-in and password reset views for version 2 of the User API."""
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.permissions import AllowAny
 
-from openedx.core.djangoapps.user_authn.views import login, register
+from openedx.core.djangoapps.user_authn.views import login, password_reset, register
 
 from . import authn_schemas
 
@@ -113,6 +113,30 @@ class LoginSessionView(login.LoginSessionView):
     Open to any caller. The checks on who may sign in are made by the handlers,
     inherited unchanged from the older addresses. They answer by the version 2
     rules because the URL pattern passes them that version.
+    """
+
+    permission_classes = (AllowAny,)
+
+
+@extend_schema_view(
+    get=extend_schema(
+        tags=["user"],
+        summary="Describe the password reset form",
+        description=(
+            "Returns the form a password reset is asked for with, which has one field, the email address of the "
+            "account. Sets the CSRF cookie that submitting it needs. The form is the one the older address returns: "
+            "it names `/account/password` as the address to submit to, which is not part of this API and takes the "
+            "email as a submitted form, with the CSRF token. No credentials are read."
+        ),
+        responses=authn_schemas.PASSWORD_RESET_FORM_RESPONSES,
+    ),
+)
+class PasswordResetView(password_reset.PasswordResetView):
+    """
+    Describes the form a password reset is asked for with.
+
+    Open to any caller. No credentials are read, as inherited unchanged from the
+    older address.
     """
 
     permission_classes = (AllowAny,)

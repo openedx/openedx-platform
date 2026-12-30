@@ -69,6 +69,7 @@ SUPERSEDED_PATHS = (
     "/api/user/v2/account/registration/",  # → /api/user/v2/registrations/
     "/api/user/v1/validation/registration",  # → /api/user/v2/registration_validations/
     "/api/user/{api_version}/account/login_session/",  # v1 and v2 → /api/user/v2/login_sessions/
+    "/api/user/v1/account/password_reset/",  # → /api/user/v2/password_resets/
     # The user directory and stored preferences, retired without replacement:
     # they were built for the forum digest notifier, archived in 2020.
     "/api/user/v1/users/",

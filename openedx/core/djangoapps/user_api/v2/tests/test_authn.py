@@ -1,4 +1,4 @@
-"""Tests for the registration and sign-in addresses of version 2 of the User API."""
+"""Tests for the registration, sign-in and password reset addresses of version 2 of the User API."""
 
 import itertools
 import json
@@ -13,6 +13,7 @@ import jsonschema
 import yaml
 from django.conf import settings
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+from django.core import mail
 from django.core.cache import cache
 from django.db import connection, transaction
 from django.test import Client, override_settings
@@ -27,7 +28,7 @@ from rest_framework.test import APITestCase
 from common.djangoapps.student.models import Registration
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
-from openedx.core.djangoapps.user_authn.views import login, register
+from openedx.core.djangoapps.user_authn.views import login, password_reset, register
 from openedx.core.djangolib.testing.utils import skip_unless_cms, skip_unless_lms
 from openedx.envs.common import REGISTRATION_EXTRA_FIELDS as STOCK_EXTRA_FIELDS
 
@@ -1135,3 +1136,177 @@ class StudioLoginSessionDocumentTests(APITestCase):
         }
         assert not any("deprecated" in operation for operation in paths[UNMARKED_LOGIN_SESSION].values())
         assert LOGIN_SESSIONS not in paths
+
+
+PASSWORD_RESETS = "/api/user/v2/password_resets/"
+V1_PASSWORD_RESET = "/api/user/v1/account/password_reset/"
+#: The same view at its other mount, which is not marked superseded.
+UNMARKED_PASSWORD_RESET = "/user_api/v1/account/password_reset/"
+#: Where the form says to submit it.
+PASSWORD_CHANGE_REQUEST = "/account/password"
+
+
+@skip_unless_lms
+class PasswordResetFormRouteTests(APITestCase):
+    """Where the password reset form is mounted."""
+
+    def test_the_address_is_answered_by_a_view_extending_the_older_one(self):
+        assert reverse("user_v2:password_reset_list") == PASSWORD_RESETS
+        view = resolve(PASSWORD_RESETS).func.view_class
+        assert view is authn_views.PasswordResetView
+        assert view.__bases__ == (password_reset.PasswordResetView,)
+        assert view.__name__ == "PasswordResetView"
+
+    def test_the_older_names_stay_where_they_were(self):
+        older = {
+            "user_api_password_reset": V1_PASSWORD_RESET,
+            "user_api_password_reset_legacy": UNMARKED_PASSWORD_RESET,
+        }
+        for name, address in older.items():
+            assert reverse(name) == address
+            assert resolve(address).func.view_class is password_reset.PasswordResetView
+
+    def test_the_address_without_its_slash_is_redirected(self):
+        response = Client().get(PASSWORD_RESETS.rstrip("/"))
+        assert response.status_code == 301
+        assert response["Location"] == PASSWORD_RESETS
+
+
+@skip_unless_lms
+@ddt.ddt
+class PasswordResetFormParityTests(SameAnswerMixin, APITestCase):
+    """The form is the one the older address describes."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = UserFactory(username="resetting", email="resetting@example.com", password=PASSWORD)
+
+    def signed_in(self):
+        client = Client()
+        assert client.login(username="resetting", password=PASSWORD)
+        return client
+
+    def test_the_form_is_the_same_bytes_and_names_where_to_submit_it(self):
+        legacy, conforming = Client().get(V1_PASSWORD_RESET), Client().get(PASSWORD_RESETS)
+        self.assert_same_answer(legacy, conforming, 200)
+        assert conforming["Content-Type"] == "application/json"
+        assert set(conforming.cookies) == {"csrftoken"}
+        form = conforming.json()
+        assert (form["method"], form["submit_url"]) == ("post", PASSWORD_CHANGE_REQUEST)
+        assert [field["name"] for field in form["fields"]] == ["email"]
+
+    def test_the_token_the_form_sets_lets_the_caller_submit_it(self):
+        client = Client(enforce_csrf_checks=True)
+        submit_url = client.get(PASSWORD_RESETS).json()["submit_url"]
+        sent = {"email": self.user.email}
+        assert client.post(submit_url, sent).status_code == 403
+        assert not mail.outbox
+        response = client.post(submit_url, sent, HTTP_X_CSRFTOKEN=client.cookies["csrftoken"].value)
+        assert response.status_code == 200, response.content
+        assert [message.to for message in mail.outbox] == [[self.user.email]]
+
+    def test_no_credentials_are_read(self):
+        """A session, a restricted application's token and a broken one all change nothing."""
+        expected = Client().get(PASSWORD_RESETS).content
+        restricted = create_jwt_for_user(self.user, additional_claims={"is_restricted": True})
+        for client, extra in (
+            (self.signed_in(), {}),
+            (Client(), {"HTTP_AUTHORIZATION": f"JWT {restricted}"}),
+            (Client(), {"HTTP_AUTHORIZATION": "JWT not-a-jwt"}),
+        ):
+            for address in (V1_PASSWORD_RESET, PASSWORD_RESETS):
+                response = client.get(address, **extra)
+                assert response.status_code == 200, address
+                assert response.content == expected
+
+    def test_head_is_answered_alike(self):
+        self.assert_same_answer(Client().head(V1_PASSWORD_RESET), Client().head(PASSWORD_RESETS), 200)
+
+    def test_options_differ_only_in_the_description(self):
+        legacy, conforming = Client().options(V1_PASSWORD_RESET), Client().options(PASSWORD_RESETS)
+        assert (legacy.status_code, conforming.status_code) == (200, 200)
+        old, new = legacy.json(), conforming.json()
+        assert old.pop("description") != new.pop("description")
+        assert new == old
+
+    @ddt.data("post", "put", "patch", "delete")
+    def test_a_method_not_served_is_refused_alike(self, method):
+        legacy = getattr(Client(), method)(V1_PASSWORD_RESET)
+        conforming = getattr(Client(), method)(PASSWORD_RESETS)
+        self.assert_same_answer(legacy, conforming, 405)
+        assert conforming["Allow"] == legacy["Allow"]
+
+    def test_a_form_asked_for_as_html_is_refused_alike(self):
+        legacy = Client().get(V1_PASSWORD_RESET, HTTP_ACCEPT="text/html")
+        conforming = Client().get(PASSWORD_RESETS, HTTP_ACCEPT="text/html")
+        self.assert_same_answer(legacy, conforming, 406)
+
+    @ddt.data(False, True)
+    def test_reading_the_form_writes_and_queries_as_the_older_address_does(self, signed_in):
+        write = re.compile(r'^\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+["`]?(\w+)')
+        client = self.signed_in if signed_in else Client
+        for address in (V1_PASSWORD_RESET, PASSWORD_RESETS):
+            client().get(address)
+        taken = []
+        for address in (V1_PASSWORD_RESET, PASSWORD_RESETS):
+            reader = client()
+            with CaptureQueriesContext(connection) as queries:
+                assert reader.get(address).status_code == 200
+            matches = (write.match(query["sql"]) for query in queries.captured_queries)
+            assert not {match.group(1) for match in matches if match}, address
+            taken.append(len(queries.captured_queries))
+        assert taken[0] == taken[1]
+
+
+@skip_unless_lms
+class PasswordResetFormDocumentTests(APITestCase):
+    """What the published documents say about the form's address and the one it replaces."""
+
+    def document(self, url):
+        response = self.client.get(url)
+        assert response.status_code == 200
+        return yaml.safe_load(response.content)
+
+    def test_the_lms_document_publishes_the_form(self):
+        document = self.document("/lms-api/schema/")
+        operations = document["paths"][PASSWORD_RESETS]
+        assert {
+            method: (
+                operation["operationId"], operation["tags"], operation["security"], sorted(operation["responses"]),
+            )
+            for method, operation in operations.items()
+        } == {
+            "get": ("v2_password_resets_retrieve", ["user"], [{}], ["200", "406"]),
+        }
+        assert not {"deprecated", "parameters", "requestBody"} & set(operations["get"])
+        assert V1_PASSWORD_RESET not in document["paths"]
+
+    def test_the_published_shapes_hold_the_bodies_sent(self):
+        document = self.document("/lms-api/schema/")
+        for status, extra in ((200, {}), (406, {"HTTP_ACCEPT": "text/html"})):
+            response = Client().get(PASSWORD_RESETS, **extra)
+            assert response.status_code == status
+            shape = published(document, PASSWORD_RESETS, "get", status)
+            jsonschema.validate(response.json(), as_json_schema(shape))
+
+    def test_only_the_superseded_form_is_marked(self):
+        paths = self.document("/api-docs/schema/")["paths"]
+        operations = paths[V1_PASSWORD_RESET]
+        assert {method: operation.get("deprecated") for method, operation in operations.items()} == {"get": True}
+        for address in (PASSWORD_RESETS, UNMARKED_PASSWORD_RESET):
+            assert set(paths[address]) == {"get"}, address
+            assert "deprecated" not in paths[address]["get"], address
+
+
+@skip_unless_cms
+class StudioPasswordResetFormDocumentTests(APITestCase):
+    """Studio serves the older form addresses and not this one."""
+
+    def test_the_superseded_form_is_marked(self):
+        response = self.client.get("/api-docs/schema/")
+        assert response.status_code == 200
+        paths = yaml.safe_load(response.content)["paths"]
+        operations = paths[V1_PASSWORD_RESET]
+        assert {method: operation.get("deprecated") for method, operation in operations.items()} == {"get": True}
+        assert "deprecated" not in paths[UNMARKED_PASSWORD_RESET]["get"]
+        assert PASSWORD_RESETS not in paths
