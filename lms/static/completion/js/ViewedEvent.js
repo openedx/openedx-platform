@@ -55,7 +55,7 @@ export class ElementViewing {
 
     handleNotVisible() {
         if (this.becameVisibleAt) {
-            this.seenForMs = Date.now() - this.becameVisibleAt;
+            this.seenForMs += Date.now() - this.becameVisibleAt;
         }
         this.becameVisibleAt = undefined;
     }
@@ -115,6 +115,8 @@ export class ViewedEventTracker {
         } else {
           // Learning MFE.
           window.addEventListener('message', this.handleVisibilityMessage.bind(this));
+          // The learner may scroll before the iframe is fully loaded, so ask for the current position now.
+          window.parent.postMessage({ type: 'unit.visibilityStatusRequest' }, '*');
         }
     }
 
@@ -128,7 +130,7 @@ export class ViewedEventTracker {
             ),
         );
         // Update visibility status immediately after adding the element (in case it's already visible).
-        // We don't need this for the Learning MFE because it will send a message once the iframe is loaded.
+        // We don't need this for the Learning MFE because it answers the request sent by the constructor.
         if (window === window.parent) {
           this.updateVisible();
         }
@@ -208,6 +210,10 @@ export class ViewedEventTracker {
               }
               if (elBottomPosition <= viewportHeight && elBottomPosition > 0) {
                   elv.markBottomSeen();
+                  visible = true;
+              }
+              // The element is taller than the viewport, and its middle is on screen.
+              if (elTopPosition < 0 && elBottomPosition > viewportHeight) {
                   visible = true;
               }
 

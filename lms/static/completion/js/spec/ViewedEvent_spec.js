@@ -39,6 +39,45 @@ describe('ViewedTracker', () => {
     });
 });
 
+describe('ViewedTracker in the Learning MFE', () => {
+    it('asks for the visibility once it is listening', () => {
+        // Karma runs the specs in an iframe, like the Learning MFE does with units.
+        const calls = [];
+        // eslint-disable-next-line no-undef
+        spyOn(window, 'addEventListener').and.callFake((type) => calls.push(type));
+        // eslint-disable-next-line no-undef
+        spyOn(window.parent, 'postMessage').and.callFake((message) => calls.push(message.type));
+        // eslint-disable-next-line no-new
+        new ViewedEventTracker();
+        expect(calls).toEqual(['message', 'unit.visibilityStatusRequest']);
+    });
+
+    it('counts the time spent in the middle of an element taller than the viewport', () => {
+        // eslint-disable-next-line no-undef
+        jasmine.clock().install().mockDate();
+        const tracker = new ViewedEventTracker();
+        tracker.addElement({ getBoundingClientRect: () => ({ top: 0, bottom: 5000 }) }, 5000);
+        // eslint-disable-next-line no-undef
+        const handlerSpy = jasmine.createSpy('handlerSpy');
+        tracker.addHandler(handlerSpy);
+        const scrollTo = (scrollTop) => tracker.handleVisibilityMessage({
+            data: { type: 'unit.visibilityStatus', data: { topPosition: -scrollTop, viewportHeight: 800 } },
+        });
+
+        scrollTo(0);
+        // eslint-disable-next-line no-undef
+        jasmine.clock().tick(1000);
+        scrollTo(2000);
+        // eslint-disable-next-line no-undef
+        jasmine.clock().tick(4000);
+        expect(handlerSpy).not.toHaveBeenCalled();
+        scrollTo(4500);
+        expect(handlerSpy).toHaveBeenCalledTimes(1);
+        // eslint-disable-next-line no-undef
+        jasmine.clock().uninstall();
+    });
+});
+
 describe('ElementViewing', () => {
     beforeEach(() => {
         // eslint-disable-next-line no-undef
@@ -97,6 +136,20 @@ describe('ElementViewing', () => {
         expect(viewing.areViewedCriteriaMet()).toBeFalsy();
         viewing.checkIfViewed();
         expect(viewing.hasBeenViewed).toBeFalsy();
+    });
+
+    it('adds up the time of separate views', () => {
+        const viewing = new ElementViewing(undefined, 500, () => {});
+        // eslint-disable-next-line no-undef
+        spyOn(Date, 'now').and.returnValue(1000);
+        viewing.handleVisible();
+        Date.now.and.returnValue(1200);
+        viewing.handleNotVisible();
+        Date.now.and.returnValue(2000);
+        viewing.handleVisible();
+        Date.now.and.returnValue(2100);
+        viewing.handleNotVisible();
+        expect(viewing.getTotalTimeSeen()).toBe(300);
     });
 
     it('does not update time seen if lastSeen is undefined', () => {
