@@ -9,7 +9,6 @@ import AjaxHelpers from 'edx-ui-toolkit/js/utils/spec-helpers/ajax-helpers';
 import TemplateHelpers from 'common/js/spec_helpers/template_helpers';
 import EditHelpers from 'js/spec_helpers/edit_helpers';
 import ContainerPage from 'js/views/pages/container';
-import PagedContainerPage from 'js/views/pages/paged_container';
 import XBlockInfo from 'js/models/xblock_info';
 import ComponentTemplates from 'js/collections/component_template';
 import Course from 'js/models/course';
@@ -859,19 +858,5 @@ parameterized_suite('Non paged',
         hasVisibilityEditor: true,
         pagedSpecificTests: false,
         hasMoveModal: true
-    }
-);
-
-// Create a suite for a paged container that does not include 'edit visibility' buttons
-parameterized_suite('Paged',
-    {
-        page: PagedContainerPage,
-        page_size: 42,
-        requiresPageRefresh: true,
-        initial: 'templates/mock/mock-container-paged-xblock.underscore',
-        addResponse: 'templates/mock/mock-xblock-paged.underscore',
-        hasVisibilityEditor: false,
-        pagedSpecificTests: true,
-        hasMoveModal: false
     }
 );

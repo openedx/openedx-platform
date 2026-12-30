@@ -118,7 +118,6 @@ from ..utils import (
     initialize_permissions,
     remove_all_instructors,
     reverse_course_url,
-    reverse_library_url,
     reverse_url,
     reverse_usage_url,
     update_course_details,
@@ -741,7 +740,6 @@ def format_library_for_view(library, request, migration: ModulestoreMigration | 
     return {
         'display_name': library.display_name,
         'library_key': str(library.location.library_key),
-        'url': reverse_library_url('library_handler', str(library.location.library_key)),
         'org': library.display_org_with_default,
         'number': library.display_number_with_default,
         'can_edit': has_studio_write_access(request.user, library.location.library_key),

@@ -11,7 +11,6 @@ import ddt
 from cms.djangoapps.contentstore.tests.utils import CourseTestCase
 from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-import-order
     BlockFactory,
-    LibraryFactory,
 )
 
 from ... import helpers
@@ -62,10 +61,6 @@ class HelpersTestCase(CourseTestCase):
         # Verify video URL with find_parent=True
         self.assertEqual(xblock_studio_url(video, find_parent=True), f'/container/{child_vertical.location}')  # noqa: PT009  # pylint: disable=line-too-long
 
-        # Verify library URL
-        library = LibraryFactory.create()
-        expected_url = f'/library/{str(library.location.library_key)}'
-        self.assertEqual(xblock_studio_url(library), expected_url)  # noqa: PT009
 
     @patch('cms.djangoapps.contentstore.helpers.configuration_helpers.get_value')
     def test_xblock_lms_url(self, mock_get_value: Mock):

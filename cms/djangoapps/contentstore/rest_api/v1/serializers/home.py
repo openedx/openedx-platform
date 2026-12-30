@@ -24,7 +24,6 @@ class LibraryViewSerializer(serializers.Serializer):
     """Serializer for library view"""
     display_name = serializers.CharField()
     library_key = serializers.CharField()
-    url = serializers.CharField()
     org = serializers.CharField()
     number = serializers.CharField()
     can_edit = serializers.BooleanField()

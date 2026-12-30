@@ -160,7 +160,6 @@ class HomePageLibrariesView(APIView):
                 {
                 "display_name": "My First Library",
                 "library_key": "library-v1:new+CPSPR",
-                "url": "/library/library-v1:new+CPSPR",
                 "org": "new",
                 "number": "CPSPR",
                 "can_edit": true

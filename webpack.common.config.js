@@ -102,7 +102,6 @@ module.exports = Merge.merge({
             CourseOrLibraryListing: './cms/static/js/features_jsx/studio/CourseOrLibraryListing.jsx',
             'js/factories/container': './cms/static/js/factories/container.js',
             'js/factories/context_course': './cms/static/js/factories/context_course.js',
-            'js/factories/library': './cms/static/js/factories/library.js',
             'js/factories/xblock_validation': './cms/static/js/factories/xblock_validation.js',
             'js/sock': './cms/static/js/sock.js',
             'js/factories/tag_count': './cms/static/js/factories/tag_count.js',
