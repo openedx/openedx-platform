@@ -2184,6 +2184,7 @@ SPECTACULAR_SETTINGS = {
     'ENUM_NAME_OVERRIDES': {
         'RetirementErasureScopeEnum': ['lms_core', 'lms_misc'],
         'RetirementCleanupOutcomeEnum': ['deleted', 'skipped', 'already_absent'],
+        'UsernameReplacementOutcomeEnum': ['replaced', 'no_such_account', 'failed'],
     },
     # The credentials operations name that the generator cannot describe by itself.
     'APPEND_COMPONENTS': {'securitySchemes': CREDENTIAL_SCHEMES},

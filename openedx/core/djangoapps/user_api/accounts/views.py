@@ -1297,6 +1297,9 @@ class UsernameReplacementView(APIView):
 
     This API will be called first, before calling the APIs in other services as this
     one handles the checks on the usernames provided.
+
+    Superseded by POST /api/user/v2/username_replacements/. Its removal is tracked on
+    https://github.com/openedx/openedx-platform/issues/39128
     """
 
     permission_classes = (permissions.IsAuthenticated, CanReplaceUsername)
