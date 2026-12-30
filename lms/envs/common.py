@@ -64,6 +64,7 @@ from openedx_content.settings_api import openedx_content_backcompat_apps_to_inst
 from path import Path as path
 
 from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
+from openedx.core.djangoapps.user_api.schema_components import CREDENTIAL_SCHEMES
 from openedx.core.lib.derived import Derived
 from openedx.core.lib.features_setting_proxy import FeaturesProxy
 from openedx.envs.common import *  # pylint: disable=wildcard-import  # noqa: F403
@@ -2184,6 +2185,8 @@ SPECTACULAR_SETTINGS = {
         'RetirementErasureScopeEnum': ['lms_core', 'lms_misc'],
         'RetirementCleanupOutcomeEnum': ['deleted', 'skipped', 'already_absent'],
     },
+    # The credentials operations name that the generator cannot describe by itself.
+    'APPEND_COMPONENTS': {'securitySchemes': CREDENTIAL_SCHEMES},
     # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
     # than drf-spectacular's default unpinned jsdelivr CDN URLs, keeping them
     # self-hosted and version-pinned as the drf-yasg bundles were.

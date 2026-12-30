@@ -1,9 +1,10 @@
-"""Tests for the registration addresses of version 2 of the User API."""
+"""Tests for the registration and sign-in addresses of version 2 of the User API."""
 
 import itertools
 import json
 import re
 from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -20,12 +21,13 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import resolve, reverse
 from freezegun import freeze_time
 from openedx_filters import PipelineStep
-from openedx_filters.learning.filters import StudentRegistrationRequested
+from openedx_filters.learning.filters import StudentLoginRequested, StudentRegistrationRequested
 from rest_framework.test import APITestCase
 
+from common.djangoapps.student.models import Registration
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.oauth_dispatch.jwt import create_jwt_for_user
-from openedx.core.djangoapps.user_authn.views import register
+from openedx.core.djangoapps.user_authn.views import login, register
 from openedx.core.djangolib.testing.utils import skip_unless_cms, skip_unless_lms
 from openedx.envs.common import REGISTRATION_EXTRA_FIELDS as STOCK_EXTRA_FIELDS
 
@@ -663,3 +665,473 @@ class StudioRegistrationDocumentTests(APITestCase):
         operations = paths[V1_REGISTRATION_VALIDATION]
         assert {method: operation.get("deprecated") for method, operation in operations.items()} == {"post": True}
         assert REGISTRATION_VALIDATIONS not in paths
+
+
+LOGIN_SESSIONS = "/api/user/v2/login_sessions/"
+V1_LOGIN_SESSION = "/api/user/v1/account/login_session/"
+V2_LOGIN_SESSION = "/api/user/v2/account/login_session/"
+#: How the documents spell the two addresses above, whose version is a part of the path.
+SUPERSEDED_LOGIN_SESSION = "/api/user/{api_version}/account/login_session/"
+#: The same view at its other mount, which is not marked superseded.
+UNMARKED_LOGIN_SESSION = "/user_api/{api_version}/account/login_session/"
+#: Each older address signing in, with the field it reads the account from.
+OLDER_SIGN_INS = (
+    (V1_LOGIN_SESSION, "email"),
+    (V2_LOGIN_SESSION, "email_or_username"),
+    ("/user_api/v1/account/login_session/", "email"),
+    ("/user_api/v2/account/login_session/", "email_or_username"),
+    ("/login_ajax", "email"),
+)
+
+PASSWORD = "Password1234"
+MISSING_LOGIN_FIELDS = "There was an error receiving your login information. Please email us."
+TOO_MANY_LOGINS = "Too many failed login attempts. Try again later."
+
+
+class RefuseLoginStep(PipelineStep):
+    """A deployment's own step refusing every sign-in."""
+
+    def run_filter(self, user):  # pylint: disable=arguments-differ
+        raise StudentLoginRequested.PreventLogin("Sign-in is closed.", error_code="sign-in-closed")
+
+
+REFUSING_LOGIN_STEP = {
+    "org.openedx.learning.student.login.requested.v1": {
+        "pipeline": [f"{__name__}.RefuseLoginStep"],
+        "fail_silently": False,
+    },
+}
+
+
+def credentials(named="signing_in", password=PASSWORD):
+    """Return a sign-in as version 2 reads it."""
+    return {"email_or_username": named, "password": password}
+
+
+#: Each way a sign-in is refused: its status, the settings it needs, the method and what is sent.
+LOGIN_REFUSALS = {
+    "a wrong password": (400, {}, "post", {"data": credentials(password="wrong")}),
+    "an unknown account": (400, {}, "post", {"data": credentials("nobody")}),
+    "nothing sent": (400, {}, "post", {"data": {}}),
+    "a JSON body": (400, {}, "post", {"data": credentials(), "content_type": JSON}),
+    "a body that cannot be parsed": (400, {}, "post", {"data": "x", "content_type": MULTIPART}),
+    "an inactive account": (400, {}, "post", {"data": credentials("not_active")}),
+    "a step the site adds": (400, {"OPEN_EDX_FILTERS_CONFIG": REFUSING_LOGIN_STEP}, "post", {"data": credentials()}),
+    "another provider required": (403, {"ENABLE_REQUIRE_THIRD_PARTY_AUTH": True}, "post", {"data": credentials()}),
+    "a method not served": (405, {}, "put", {}),
+    "a form asked for as HTML": (406, {}, "get", {"HTTP_ACCEPT": "text/html"}),
+    "a sign-in answered as HTML": (406, {}, "post", {"data": {}, "HTTP_ACCEPT": "text/html"}),
+    "a media type not read": (415, {}, "post", {"data": "x", "content_type": "text/plain"}),
+}
+
+
+def make_accounts():
+    """Make the accounts the sign-ins above name."""
+    user = UserFactory(username="signing_in", email="signing_in@example.com", password=PASSWORD)
+    Registration().register(UserFactory(username="not_active", password=PASSWORD, is_active=False))
+    return user
+
+
+def provider_sign_in_under_way(**authenticated):
+    """Return a patch making a sign-in through another provider be under way in the caller's session."""
+    running = {"backend": "oa2-provider", "kwargs": {"username": "elsewhere", "uid": "elsewhere"}}
+    return mock.patch.multiple(
+        login.pipeline,
+        running=mock.Mock(return_value=True),
+        get=mock.Mock(return_value=running),
+        get_complete_url=mock.Mock(return_value="/auth/complete/oa2-provider/"),
+        get_authenticated_user=mock.Mock(**authenticated),
+    )
+
+
+def known_provider():
+    """Return a patch naming the provider of the sign-in under way."""
+    return mock.patch.object(
+        login.provider.Registry, "get_from_pipeline", return_value=SimpleNamespace(name="Provider"),
+    )
+
+
+def exposed_password(times):
+    """Return a patch making the password sent be one found ``times`` over in lists of exposed passwords."""
+    return mock.patch.object(login, "check_pwned_password_and_send_track_event", return_value={"frequency": times})
+
+
+def as_json_schema(shape):
+    """Spell OpenAPI's ``nullable`` the way ``jsonschema`` reads it."""
+    if isinstance(shape, list):
+        return [as_json_schema(item) for item in shape]
+    if not isinstance(shape, dict):
+        return shape
+    spelled = {key: as_json_schema(value) for key, value in shape.items() if key != "nullable"}
+    if shape.get("nullable") is True:
+        spelled["type"] = [spelled["type"], "null"]
+    return spelled
+
+
+@skip_unless_lms
+class LoginSessionRouteTests(APITestCase):
+    """Where the sign-in address is mounted."""
+
+    def test_the_address_is_answered_by_a_view_extending_the_older_one_as_version_two(self):
+        assert reverse("user_v2:login_session_list") == LOGIN_SESSIONS
+        match = resolve(LOGIN_SESSIONS)
+        assert match.func.view_class is authn_views.LoginSessionView
+        assert match.func.view_class.__bases__ == (login.LoginSessionView,)
+        assert match.func.view_class.__name__ == "LoginSessionView"
+        assert match.kwargs == {"api_version": "v2"}
+
+    def test_the_older_names_stay_where_they_were(self):
+        for version, address in (("v1", V1_LOGIN_SESSION), ("v2", V2_LOGIN_SESSION)):
+            assert reverse("user_api_login_session", kwargs={"api_version": version}) == address
+            assert resolve(address).func.view_class is login.LoginSessionView
+
+    def test_the_address_without_its_slash_is_redirected(self):
+        for method in ("get", "post"):
+            response = getattr(Client(), method)(LOGIN_SESSIONS.rstrip("/"))
+            assert response.status_code == 301
+            assert response["Location"] == LOGIN_SESSIONS
+
+
+@skip_unless_lms
+@ddt.ddt
+class LoginSessionParityTests(SameAnswerMixin, APITestCase):
+    """The address answers as the version 2 address it replaces does."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = make_accounts()
+
+    def both(self, data, client=Client, **extra):
+        """Send one sign-in to the version 2 address and to this one, each from a new client."""
+        return client().post(V2_LOGIN_SESSION, data, **extra), client().post(LOGIN_SESSIONS, data, **extra)
+
+    @ddt.data(True, False)
+    def test_the_form_is_the_same_bytes_and_describes_the_version_one_sign_in(self, third_party_auth):
+        with override_settings(ENABLE_THIRD_PARTY_AUTH=third_party_auth):
+            legacy, conforming = Client().get(V2_LOGIN_SESSION), Client().get(LOGIN_SESSIONS)
+            self.assert_same_answer(legacy, conforming, 200)
+            assert Client().get(V1_LOGIN_SESSION).content == conforming.content
+        assert "csrftoken" in conforming.cookies
+        assert conforming.json()["submit_url"] == V1_LOGIN_SESSION
+        assert [field["name"] for field in conforming.json()["fields"]] == ["email", "password"]
+
+    def test_reading_the_form_reads_no_credentials(self):
+        expected = Client().get(LOGIN_SESSIONS).content
+        signed_in = Client()
+        assert signed_in.login(username="signing_in", password=PASSWORD)
+        restricted = create_jwt_for_user(self.user, additional_claims={"is_restricted": True})
+        for client, extra in (
+            (signed_in, {}),
+            (Client(), {"HTTP_AUTHORIZATION": f"JWT {restricted}"}),
+            (Client(), {"HTTP_AUTHORIZATION": "JWT not-a-jwt"}),
+        ):
+            response = client.get(LOGIN_SESSIONS, **extra)
+            assert response.status_code == 200
+            assert response.content == expected
+
+    @ddt.data((True, {"django_session"}), (False, set()))
+    @ddt.unpack
+    def test_reading_the_form_writes_only_the_callers_session(self, third_party_auth, tables):
+        write = re.compile(r'^\s*(?:INSERT INTO|UPDATE|DELETE FROM)\s+["`]?(\w+)')
+        with override_settings(ENABLE_THIRD_PARTY_AUTH=third_party_auth):
+            for address in (V2_LOGIN_SESSION, LOGIN_SESSIONS):
+                with CaptureQueriesContext(connection) as queries:
+                    assert Client().get(address).status_code == 200
+                matches = (write.match(query["sql"]) for query in queries.captured_queries)
+                assert {match.group(1) for match in matches if match} == tables, address
+
+    def test_head_is_answered_alike(self):
+        self.assert_same_answer(Client().head(V2_LOGIN_SESSION), Client().head(LOGIN_SESSIONS), 200)
+
+    def test_options_differ_only_in_the_description(self):
+        legacy, conforming = Client().options(V2_LOGIN_SESSION), Client().options(LOGIN_SESSIONS)
+        assert (legacy.status_code, conforming.status_code) == (200, 200)
+        old, new = legacy.json(), conforming.json()
+        assert old.pop("description") != new.pop("description")
+        assert new == old
+
+    @ddt.data("signing_in", "signing_in@example.com")
+    def test_an_account_is_signed_in_to_by_its_username_or_its_email(self, named):
+        clients = [Client(), Client()]
+        legacy = clients[0].post(V2_LOGIN_SESSION, credentials(named))
+        conforming = clients[1].post(LOGIN_SESSIONS, credentials(named))
+        self.assert_same_answer(legacy, conforming, 200)
+        assert set(conforming.cookies) == SIGNED_IN_COOKIES
+        assert conforming.json() == {"success": True, "redirect_url": None}
+        assert int(clients[1].session["_auth_user_id"]) == self.user.id
+
+    def test_the_account_is_not_read_from_the_version_one_field(self):
+        """The one difference from version 1: the name of the field the account is sent in."""
+        version_one = {"email": "signing_in@example.com", "password": PASSWORD}
+        legacy, conforming = self.both(version_one)
+        self.assert_same_answer(legacy, conforming, 400)
+        assert conforming.json() == {"success": False, "value": MISSING_LOGIN_FIELDS, "email": None}
+        assert Client().post(V1_LOGIN_SESSION, version_one).status_code == 200
+
+        assert Client().post(V1_LOGIN_SESSION, credentials()).json()["value"] == MISSING_LOGIN_FIELDS
+        assert Client().post(LOGIN_SESSIONS, credentials()).status_code == 200
+
+    def test_a_csrf_token_is_needed(self):
+        legacy, conforming = self.both(credentials(), client=lambda: Client(enforce_csrf_checks=True))
+        self.assert_same_answer(legacy, conforming, 403)
+        assert conforming["Content-Type"].startswith("text/html")
+
+    @ddt.data("header", "field")
+    def test_the_token_the_form_sets_lets_the_caller_sign_in(self, sent_in):
+        for address in (V2_LOGIN_SESSION, LOGIN_SESSIONS):
+            client = Client(enforce_csrf_checks=True)
+            client.get(address)
+            token = client.cookies["csrftoken"].value
+            data, extra = credentials(), {}
+            if sent_in == "header":
+                extra["HTTP_X_CSRFTOKEN"] = token
+            else:
+                data["csrfmiddlewaretoken"] = token
+            response = client.post(address, data, **extra)
+            assert response.status_code == 200, (address, response.content)
+            assert response.json() == {"success": True, "redirect_url": None}
+
+    def test_credentials_in_a_header_are_not_read(self):
+        restricted = create_jwt_for_user(self.user, additional_claims={"is_restricted": True})
+        for header in (f"JWT {restricted}", "JWT not-a-jwt"):
+            legacy, conforming = self.both(credentials(), HTTP_AUTHORIZATION=header)
+            self.assert_same_answer(legacy, conforming, 200)
+
+    @ddt.data(*LOGIN_REFUSALS)
+    def test_a_refusal_is_the_same_at_both(self, case):
+        status, overrides, method, kwargs = LOGIN_REFUSALS[case]
+        with override_settings(**overrides):
+            legacy = getattr(Client(), method)(V2_LOGIN_SESSION, **kwargs)
+            conforming = getattr(Client(), method)(LOGIN_SESSIONS, **kwargs)
+        self.assert_same_answer(legacy, conforming, status)
+        assert "_auth_user_id" not in self.client.session
+
+    def test_a_provider_sign_in_under_way_completes_without_a_name_or_password(self):
+        self.user.backend = "django.contrib.auth.backends.ModelBackend"
+        with provider_sign_in_under_way(return_value=self.user), known_provider():
+            legacy, conforming = self.both({})
+        self.assert_same_answer(legacy, conforming, 200)
+        assert conforming.json() == {"success": True, "redirect_url": "/auth/complete/oa2-provider/"}
+
+    def test_a_provider_account_linked_to_no_account_here_is_refused(self):
+        with provider_sign_in_under_way(side_effect=User.DoesNotExist), known_provider():
+            legacy, conforming = self.both({})
+        self.assert_same_answer(legacy, conforming, 403)
+        assert conforming.json()["error_code"] == "third-party-auth-with-no-linked-account"
+
+    @override_settings(ENABLE_AUTHN_LOGIN_BLOCK_HIBP_POLICY=True, ENABLE_AUTHN_LOGIN_NUDGE_HIBP_POLICY=True)
+    def test_an_exposed_password_is_answered_alike(self):
+        cases = ((10**9, "require-password-change", False), (0, "nudge-password-change", True))
+        for times, error_code, signed_in in cases:
+            clients = [Client(), Client()]
+            with exposed_password(times):
+                legacy = clients[0].post(V2_LOGIN_SESSION, credentials())
+                conforming = clients[1].post(LOGIN_SESSIONS, credentials())
+            self.assert_same_answer(legacy, conforming, 400)
+            assert conforming.json()["error_code"] == error_code
+            assert ("_auth_user_id" in clients[1].session) is signed_in
+            assert "edxloggedin" not in conforming.cookies
+
+    def test_signing_in_takes_as_many_queries_at_either(self):
+        # Signing in records the time on the account, so each address is given an account that never has.
+        for name in ("warm_old", "warm_new", "count_old", "count_new"):
+            UserFactory(username=name, password=PASSWORD)
+        assert Client().post(V2_LOGIN_SESSION, credentials("warm_old")).status_code == 200
+        assert Client().post(LOGIN_SESSIONS, credentials("warm_new")).status_code == 200
+        with CaptureQueriesContext(connection) as queries:
+            assert Client().post(V2_LOGIN_SESSION, credentials("count_old")).status_code == 200
+        with self.assertNumQueries(len(queries.captured_queries)):
+            assert Client().post(LOGIN_SESSIONS, credentials("count_new")).status_code == 200
+
+
+@skip_unless_lms
+@ddt.ddt
+@override_settings(CACHES={
+    **settings.CACHES,
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "user_v2_login_sessions"},
+})
+class LoginSessionLimitTests(APITestCase):
+    """The sign-ins counted against a client, or against a name, are counted at every address signing in."""
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.addCleanup(cache.clear)
+        # The limit is counted in fixed windows: hold the clock so that one cannot end part way through a test.
+        frozen = freeze_time()
+        frozen.start()
+        self.addCleanup(frozen.stop)
+        UserFactory(username="counted", email="counted@example.com", password=PASSWORD)
+
+    def sign_in(self, address, field, password=PASSWORD, **extra):
+        named = "counted@example.com" if field == "email" else "counted"
+        return Client().post(address, {field: named, "password": password}, **extra)
+
+    def assert_limited(self, address, field, **extra):
+        """The right password is refused, so only the count can be the reason."""
+        response = self.sign_in(address, field, **extra)
+        assert response.status_code == 400, address
+        assert response.json()["value"] == TOO_MANY_LOGINS, address
+
+    def spend_for_the_client(self, address):
+        """Send as many sign-ins naming nobody as one client may send."""
+        allowed = int(settings.LOGISTRATION_RATELIMIT_RATE.split("/")[0])
+        assert {Client().post(address, {}).status_code for _ in range(allowed)} == {400}
+
+    def spend_for_the_name(self, address, field, password, status):
+        """Send as many sign-ins naming the account as may be sent, each from a client of its own."""
+        allowed = int(settings.LOGISTRATION_PER_EMAIL_RATELIMIT_RATE.split("/")[0])
+        sent = [self.sign_in(address, field, password, REMOTE_ADDR=f"10.0.1.{n}") for n in range(allowed)]
+        assert [response.status_code for response in sent] == [status] * allowed
+
+    @ddt.data(*[address for address, _field in OLDER_SIGN_INS])
+    def test_requests_sent_to_an_older_address_count_here(self, address):
+        self.spend_for_the_client(address)
+        self.assert_limited(LOGIN_SESSIONS, "email_or_username")
+        assert self.sign_in(LOGIN_SESSIONS, "email_or_username", REMOTE_ADDR="10.0.0.9").status_code == 200
+
+    def test_requests_sent_here_count_at_every_older_address(self):
+        self.spend_for_the_client(LOGIN_SESSIONS)
+        for address, field in OLDER_SIGN_INS:
+            self.assert_limited(address, field)
+
+    @ddt.data((V2_LOGIN_SESSION, LOGIN_SESSIONS), (LOGIN_SESSIONS, V2_LOGIN_SESSION))
+    @ddt.unpack
+    def test_sign_ins_under_one_name_count_at_both_from_any_client(self, spent_at, refused_at):
+        self.spend_for_the_name(spent_at, "email_or_username", "wrong", 400)
+        self.assert_limited(refused_at, "email_or_username", REMOTE_ADDR="10.0.2.1")
+
+    def test_sign_ins_that_succeed_are_counted_too(self):
+        self.spend_for_the_name(LOGIN_SESSIONS, "email_or_username", PASSWORD, 200)
+        self.assert_limited(LOGIN_SESSIONS, "email_or_username", REMOTE_ADDR="10.0.2.1")
+
+
+@skip_unless_lms
+class LoginSessionDocumentTests(APITestCase):
+    """What the published documents say about the sign-in address and the ones it replaces."""
+
+    def document(self, url):
+        response = self.client.get(url)
+        assert response.status_code == 200
+        return yaml.safe_load(response.content)
+
+    def test_the_lms_document_publishes_both_operations(self):
+        document = self.document("/lms-api/schema/")
+        operations = document["paths"][LOGIN_SESSIONS]
+        assert {
+            method: (
+                operation["operationId"], operation["tags"], operation["security"], sorted(operation["responses"]),
+            )
+            for method, operation in operations.items()
+        } == {
+            "get": ("v2_login_sessions_retrieve", ["user"], [{}], ["200", "406"]),
+            "post": ("v2_login_sessions_create", ["user"], [{"csrf": []}], ["200", "400", "403", "406", "415"]),
+        }
+        assert not any("deprecated" in operation or "parameters" in operation for operation in operations.values())
+        content = operations["post"]["requestBody"]["content"]
+        assert set(content) == {FORM, MULTIPART}
+        assert set(content[FORM]["schema"]["properties"]) == {"email_or_username", "password"}
+        assert content[FORM]["schema"]["required"] == ["email_or_username", "password"]
+        assert SUPERSEDED_LOGIN_SESSION not in document["paths"]
+
+    def test_every_published_status_is_one_a_request_here_is_answered_with(self):
+        """The refusals above and the success. The CSRF refusal and the unlinked account answer 403 as well."""
+        operations = self.document("/lms-api/schema/")["paths"][LOGIN_SESSIONS]
+        for method, operation in operations.items():
+            refused = {status for status, _settings, sent_by, _kwargs in LOGIN_REFUSALS.values() if sent_by == method}
+            assert set(operation["responses"]) == {str(status) for status in (refused - {405}) | {200}}
+
+    def test_the_published_shapes_hold_the_bodies_sent(self):
+        document = self.document("/lms-api/schema/")
+        make_accounts()
+
+        def held(response, method="post"):
+            shape = published(document, LOGIN_SESSIONS, method, response.status_code)
+            jsonschema.validate(response.json(), as_json_schema(shape))
+
+        held(Client().get(LOGIN_SESSIONS), "get")
+        held(Client().post(LOGIN_SESSIONS, credentials()))
+        # The HTML refusal and a method not served have no published body.
+        for case in LOGIN_REFUSALS.keys() - {"another provider required", "a method not served"}:
+            _status, overrides, method, kwargs = LOGIN_REFUSALS[case]
+            with override_settings(**overrides):
+                held(getattr(Client(), method)(LOGIN_SESSIONS, **kwargs), method)
+        with provider_sign_in_under_way(side_effect=User.DoesNotExist), known_provider():
+            held(Client().post(LOGIN_SESSIONS, {}))
+        with override_settings(ENABLE_AUTHN_LOGIN_NUDGE_HIBP_POLICY=True), exposed_password(0):
+            held(Client().post(LOGIN_SESSIONS, credentials()))
+
+    def test_only_the_superseded_operations_are_marked(self):
+        paths = self.document("/api-docs/schema/")["paths"]
+        superseded = paths[SUPERSEDED_LOGIN_SESSION]
+        assert {method: operation.get("deprecated") for method, operation in superseded.items()} == {
+            "get": True, "post": True,
+        }
+        # The new address describes its body without changing what the older ones publish.
+        assert superseded["post"]["requestBody"]["content"][JSON]["schema"] == {
+            "$ref": "#/components/schemas/LoginUserRequest",
+        }
+        for address in (LOGIN_SESSIONS, UNMARKED_LOGIN_SESSION):
+            assert set(paths[address]) == {"get", "post"}
+            assert not any("deprecated" in operation for operation in paths[address].values()), address
+
+
+class CredentialDescriptionMixin:
+    """Every credential an operation of a document names is one the document describes."""
+
+    def assert_credentials_described(self, url):
+        """Return the credentials the document at ``url`` names, having found each one described."""
+        response = self.client.get(url)
+        assert response.status_code == 200
+        document = yaml.safe_load(response.content)
+        described = document.get("components", {}).get("securitySchemes", {})
+        named = {
+            name
+            for item in document["paths"].values()
+            for operation in item.values()
+            if isinstance(operation, dict)
+            for requirement in operation.get("security", [])
+            for name in requirement
+        }
+        assert named <= set(described), (url, named - set(described))
+        assert {key: described["csrf"][key] for key in ("type", "in", "name")} == {
+            "type": "apiKey", "in": "header", "name": "X-CSRFToken",
+        }
+        return named
+
+
+@skip_unless_lms
+class CredentialDescriptionTests(CredentialDescriptionMixin, APITestCase):
+    """The documents the LMS publishes."""
+
+    def test_the_documents_describe_the_csrf_token_the_sign_in_names(self):
+        for url in ("/lms-api/schema/", "/api-docs/schema/"):
+            assert "csrf" in self.assert_credentials_described(url), url
+
+
+@skip_unless_cms
+class StudioCredentialDescriptionTests(CredentialDescriptionMixin, APITestCase):
+    """The documents Studio publishes."""
+
+    def test_the_service_wide_document_describes_the_csrf_token_the_sign_in_names(self):
+        assert "csrf" in self.assert_credentials_described("/api-docs/schema/")
+
+    def test_the_authoring_document_describes_every_credential_it_names(self):
+        """The schemes are a setting of both documents, so this one carries the token without naming it."""
+        assert "csrf" not in self.assert_credentials_described("/authoring-api/schema/")
+
+
+@skip_unless_cms
+class StudioLoginSessionDocumentTests(APITestCase):
+    """Studio serves the older sign-in addresses and not this one."""
+
+    def test_the_superseded_operations_are_marked(self):
+        response = self.client.get("/api-docs/schema/")
+        assert response.status_code == 200
+        paths = yaml.safe_load(response.content)["paths"]
+        superseded = paths[SUPERSEDED_LOGIN_SESSION]
+        assert {method: operation.get("deprecated") for method, operation in superseded.items()} == {
+            "get": True, "post": True,
+        }
+        assert not any("deprecated" in operation for operation in paths[UNMARKED_LOGIN_SESSION].values())
+        assert LOGIN_SESSIONS not in paths

@@ -1,4 +1,4 @@
-"""Published bodies of the registration endpoints of version 2 of the User API."""
+"""Published bodies of the registration and sign-in endpoints of version 2 of the User API."""
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework.settings import api_settings
@@ -329,6 +329,90 @@ REGISTRATION_VALIDATION_RESPONSES = {
     ),
     400: OpenApiResponse(REFUSAL, description="The body could not be parsed."),
     403: OpenApiResponse(REFUSAL, description="Too many checks were sent from the address the request came from."),
+    406: NOT_ACCEPTABLE,
+    415: UNREADABLE_BODY,
+}
+
+LOGIN_FORM_RESPONSES = {
+    200: OpenApiResponse(FORM_DESCRIPTION, description="The form the site's sign-in page is built from."),
+    406: NOT_ACCEPTABLE,
+}
+
+LOGIN_REQUEST = read_as_a_form({
+    "type": "object",
+    "description": (
+        "The account and its password. Both are left out only to complete a sign-in through another provider "
+        "under way in the caller's session."
+    ),
+    "properties": {
+        "email_or_username": {
+            "type": "string",
+            "description": "The account to sign in as, by its email address or its username.",
+        },
+        "password": {"type": "string", "format": "password", "description": "Password of the account."},
+    },
+    "required": ["email_or_username", "password"],
+})
+
+LOGIN_REFUSAL = {
+    "type": "object",
+    "properties": {
+        "success": {"type": "boolean", "description": "Always false."},
+        "value": {"type": "string", "description": "Message to show."},
+        "error_code": {"type": "string", "description": "What the refusal was, where it has a name."},
+        "email": {"type": "string", "nullable": True, "description": "The account the request named, if any."},
+        "context": {"type": "object", "description": "Details of the refusal for the message, by name."},
+        "redirect": {"type": "string", "description": "Where to send the person instead."},
+        "redirect_url": {
+            "type": "string",
+            "nullable": True,
+            "description": (
+                "Where to send the person instead, such as to change a password, or, for a caller signed in "
+                "although answered with a failure, where to send them next."
+            ),
+        },
+    },
+    "required": ["success"],
+}
+
+LOGIN_RESPONSES = {
+    200: OpenApiResponse(
+        {
+            "type": "object",
+            "properties": {
+                "success": {"type": "boolean", "description": "Always true."},
+                "redirect_url": {
+                    "type": "string",
+                    "nullable": True,
+                    "description": "Where to send the person next, or null to leave that to the client.",
+                },
+            },
+            "required": ["success", "redirect_url"],
+        },
+        description="The caller is signed in.",
+    ),
+    400: OpenApiResponse(
+        {"oneOf": [LOGIN_REFUSAL, REFUSAL]},
+        description=(
+            "Signing in failed: the account or the password is wrong, the account is not active, a field is "
+            "missing, a step the site adds to signing in refused it, or too many sign-ins were sent or failed. "
+            "Where the site checks passwords against lists of exposed passwords, a password found often enough "
+            "has to be changed before signing in (`error_code` is `require-password-change`), and one found less "
+            "often is answered with `error_code` `nudge-password-change` after the caller has been signed in: "
+            "the session cookie is set, but not the cookies a successful sign-in adds to it, such as "
+            "`edxloggedin`. A body that cannot be parsed in the media type it is sent as is refused with "
+            "`detail` alone."
+        ),
+    ),
+    403: OpenApiResponse(
+        # Unlike the refusals answered with 400, the one answered with this body always has a message and a name.
+        {**LOGIN_REFUSAL, "required": ["success", "value", "error_code"]},
+        description=(
+            "The caller signed in through another provider with an account that is not linked to one here. "
+            "A request carrying no valid CSRF token, or a password sent where the site requires signing in "
+            "through another provider, is refused with an HTML page instead of this body."
+        ),
+    ),
     406: NOT_ACCEPTABLE,
     415: UNREADABLE_BODY,
 }

@@ -535,5 +535,7 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_registrations_retrieve",
             "v2_registrations_create",
             "v2_registration_validations_create",
+            "v2_login_sessions_retrieve",
+            "v2_login_sessions_create",
         }
         assert not any(path.startswith("/api/user/v1/") for path in document["paths"])
