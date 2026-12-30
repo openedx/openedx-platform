@@ -38,19 +38,22 @@ from openedx_authz.authz import (
     COURSES_VIEW_GRADING_SETTINGS,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
+    COURSES_VIEW_OPEN_RESPONSES_TAB,
 )
 from openedx_authz.engine.enforcer import AuthzEnforcer
+from openedx_authz.engine.utils import migrate_legacy_course_roles_to_authz
 from pytz import UTC
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from common.djangoapps.student.models import CourseEnrollment
+from common.djangoapps.student.models import CourseAccessRole, CourseEnrollment
 from common.djangoapps.student.roles import (
     CourseBetaTesterRole,
     CourseDataResearcherRole,
     CourseInstructorRole,
     CourseLimitedStaffRole,
     CourseStaffRole,
+    OrgDataResearcherRole,
 )
 from common.djangoapps.student.tests.factories import (
     CourseEnrollmentFactory,
@@ -75,6 +78,7 @@ from openedx.core.djangoapps.django_comment_common.models import (
     Role,
 )
 from openedx.core.djangoapps.django_comment_common.utils import seed_permissions_roles
+from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase
 from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 
@@ -116,6 +120,8 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
         super().setUpClass()
         cls.course = CourseFactory.create()
         cls.course_key = cls.course.id
+        # The Open Responses tab is only shown for courses with an assessment.
+        BlockFactory.create(parent=cls.course, category="openassessment")
 
     def setUp(self):
         super().setUp()
@@ -201,12 +207,8 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
 
         assert self._get(user).status_code == status.HTTP_403_FORBIDDEN
 
-    def test_authz_data_researcher_sees_only_data_downloads(self):
-        """
-        With the flag on, a data researcher keeps the access it had before AuthZ.
-
-        It opens the dashboard, but only sees the Data Downloads tab.
-        """
+    def test_authz_data_researcher_tabs(self):
+        """With the flag on, a data researcher only sees Data Downloads, through the legacy rule."""
         user = self.create_user_with_authz_role(COURSE_DATA_RESEARCHER.external_key, self.course_key)
 
         response = self._get(user)
@@ -215,7 +217,7 @@ class CourseMetadataViewAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTes
         assert self._tab_ids(response) == {"data_downloads"}
 
     def test_legacy_data_researcher_sees_only_data_downloads(self):
-        """With the flag off, a data researcher sees the same tab through the legacy role."""
+        """With the flag off, a data researcher only sees Data Downloads, as before AuthZ."""
         self.set_authz_enabled(False)
         user = UserFactory()
         CourseDataResearcherRole(self.course_key).add_users(user)
@@ -2049,3 +2051,298 @@ class GradingTabAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert not self._has_queued_task()
+
+
+@ddt.ddt
+class OpenResponsesAuthzTest(InstructorAuthzTestMixin, SharedModuleStoreTestCase):
+    """
+    AuthZ enforcement of the Open Responses tab and its metrics endpoints,
+    ``ORASummaryView`` and ``ORAView`` (``courses.view_open_responses_tab``).
+    """
+
+    ENDPOINTS = (
+        ("ora_summary", {}),
+        ("ora_assessments", {"page": 2, "page_size": 1}),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = cls._create_course_with_assessments(org="ORAOrg")
+        cls.course_key = cls.course.id
+        cls.same_org_course = cls._create_course_with_assessments(org="ORAOrg")
+        cls.other_org_course = cls._create_course_with_assessments(org="OtherORAOrg")
+        cls.course_without_ora = CourseFactory.create()
+        cls.course_with_orphaned_ora = CourseFactory.create()
+        modulestore().create_item(
+            UserFactory().id, cls.course_with_orphaned_ora.id, "openassessment"
+        )
+
+    @staticmethod
+    def _create_course_with_assessments(org):
+        """
+        Create a course with two assessments, enough for a second page of statistics.
+
+        Args:
+            org (str): The organization of the course.
+
+        Returns:
+            CourseBlock: The new course.
+        """
+        course = CourseFactory.create(org=org)
+        for _ in range(2):
+            BlockFactory.create(parent=course, category="openassessment")
+        return course
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+
+    def _has_tab(self, user, course):
+        """
+        Return whether the course metadata includes the Open Responses tab.
+
+        Args:
+            user (User): The user requesting the metadata.
+            course (CourseBlock): The course.
+
+        Returns:
+            bool: True if the tab is listed.
+        """
+        self.client.force_authenticate(user=user)
+        response = self.client.get(
+            reverse("instructor_api_v2:course_metadata", kwargs={"course_id": str(course.id)})
+        )
+        return "open_responses" in {tab["tab_id"] for tab in response.data.get("tabs", [])}
+
+    def _get(self, user, url_name, params, course=None):
+        """
+        Call a metrics endpoint.
+
+        Args:
+            user (User): The user calling it.
+            url_name (str): The name of the endpoint URL.
+            params (dict): The query parameters.
+            course (CourseBlock | None): The course, ``self.course`` if omitted.
+
+        Returns:
+            Response: The API response.
+        """
+        self.client.force_authenticate(user=user)
+        course = course or self.course
+        url = reverse(f"instructor_api_v2:{url_name}", kwargs={"course_id": str(course.id)})
+        return self.client.get(url, params)
+
+    def _assert_metrics_allowed(self, user, course=None):
+        """
+        Assert the user reads both metrics endpoints.
+
+        Args:
+            user (User): The user calling them.
+            course (CourseBlock | None): The course, ``self.course`` if omitted.
+        """
+        responses = {}
+        for url_name, params in self.ENDPOINTS:
+            responses[url_name] = self._get(user, url_name, params, course)
+            assert responses[url_name].status_code == status.HTTP_200_OK, url_name
+        # Each course has two assessments, so the second page of one holds the other.
+        assert responses["ora_summary"].data["total_assessments"] == 2
+        assert len(responses["ora_assessments"].data["results"]) == 1
+
+    def _assert_metrics_denied(self, user, course=None):
+        """
+        Assert both metrics endpoints deny the user with ``permission_denied``.
+
+        Args:
+            user (User): The user calling them.
+            course (CourseBlock | None): The course, ``self.course`` if omitted.
+        """
+        for url_name, params in self.ENDPOINTS:
+            response = self._get(user, url_name, params, course)
+            assert response.status_code == status.HTTP_403_FORBIDDEN, url_name
+            assert response.data["error_code"] == "permission_denied", url_name
+
+    @ddt.data(COURSE_ADMIN, COURSE_STAFF, COURSE_LIMITED_STAFF)
+    def test_authz_role_has_tab_and_metrics(self, role):
+        """
+        The roles holding the permission see the tab and read both metrics.
+
+        Args:
+            role (RoleData): The AuthZ role assigned in the course.
+        """
+        user = self.create_user_with_authz_role(role.external_key, self.course_key)
+
+        assert self._has_tab(user, self.course)
+        self._assert_metrics_allowed(user)
+
+    def test_authz_permission_alone_has_tab_and_metrics(self):
+        """``courses.view_open_responses_tab`` is enough, without any legacy access."""
+        user = UserFactory()
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_only(COURSES_VIEW_OPEN_RESPONSES_TAB.identifier),
+        ):
+            assert self._has_tab(user, self.course)
+            self._assert_metrics_allowed(user)
+
+    def test_authz_data_researcher_has_metrics_but_no_tab(self):
+        """With the flag on, a Data Researcher reads the metrics through the legacy rule, without the tab."""
+        user = self.create_user_with_authz_role(COURSE_DATA_RESEARCHER.external_key, self.course_key)
+
+        assert not self._has_tab(user, self.course)
+        self._assert_metrics_allowed(user)
+
+    @ddt.data("course_without_ora", "course_with_orphaned_ora")
+    def test_tab_needs_a_non_orphaned_assessment(self, course_attribute):
+        """
+        The tab is unavailable without assessments, even with the permission.
+
+        Args:
+            course_attribute (str): The attribute holding the course to check.
+        """
+        course = getattr(self, course_attribute)
+        user = self.create_user_with_authz_role(COURSE_STAFF.external_key, course.id)
+
+        assert not self._has_tab(user, course)
+
+    def test_authz_without_permission_is_denied(self):
+        """A user with every other permission has neither the tab nor the metrics."""
+        user = UserFactory()
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_all_except(
+                COURSES_VIEW_OPEN_RESPONSES_TAB.identifier, *LEGACY_ROLE_COMPAT_PERMISSIONS
+            ),
+        ):
+            assert not self._has_tab(user, self.course)
+            self._assert_metrics_denied(user)
+
+    def test_authz_denied_overrides_legacy_instructor(self):
+        """With the flag on, a legacy instructor with no AuthZ role is denied."""
+        user = self._create_legacy_only_user(CourseInstructorRole(self.course_key))
+
+        assert not self._has_tab(user, self.course)
+        self._assert_metrics_denied(user)
+
+    def _create_legacy_only_user(self, legacy_role):
+        """
+        Create a user whose role is stored only as a legacy role, and leave AuthZ enabled.
+
+        Args:
+            legacy_role (RoleBase): The legacy role of the user.
+
+        Returns:
+            User: The new user.
+        """
+        user = UserFactory()
+        # With the flag on, ``add_users`` would assign the AuthZ role instead.
+        self.set_authz_enabled(False)
+        legacy_role.add_users(user)
+        self.set_authz_enabled(True)
+        return user
+
+    def _create_migrated_user(self, legacy_role, course_id_list=None, org_id=None):
+        """
+        Create a user with a legacy role and migrate it to AuthZ, as when the flag is enabled.
+
+        Args:
+            legacy_role (RoleBase): The legacy role of the user.
+            course_id_list (list[str] | None): The courses to migrate.
+            org_id (str | None): The organization to migrate.
+
+        Returns:
+            User: The new user, with no legacy role left.
+        """
+        user = self._create_legacy_only_user(legacy_role)
+
+        errors, migrated = migrate_legacy_course_roles_to_authz(
+            CourseAccessRole, course_id_list, org_id, delete_after_migration=True
+        )
+
+        assert not errors
+        assert [entry.subject for entry in migrated] == [user.username]
+        AuthzEnforcer.get_enforcer().load_policy()
+        return user
+
+    def test_legacy_course_data_researcher_keeps_its_course_scope(self):
+        """A migrated course Data Researcher reads the metrics of that course only."""
+        user = self._create_migrated_user(
+            CourseDataResearcherRole(self.course_key), course_id_list=[str(self.course_key)]
+        )
+
+        self._assert_metrics_allowed(user)
+        self._assert_metrics_denied(user, self.same_org_course)
+
+    def test_legacy_org_data_researcher_keeps_its_org_scope(self):
+        """A migrated organization Data Researcher reads the metrics within the organization."""
+        user = self._create_migrated_user(
+            OrgDataResearcherRole(self.course_key.org), org_id=self.course_key.org
+        )
+
+        self._assert_metrics_allowed(user)
+        self._assert_metrics_allowed(user, self.same_org_course)
+        self._assert_metrics_denied(user, self.other_org_course)
+
+    def test_authz_metrics_permission_does_not_grant_grading_or_exports(self):
+        """The metrics permission alone gives no access to grading or exports."""
+        user = UserFactory()
+
+        with patch(
+            f"{API}.authz_api.is_user_allowed",
+            side_effect=allowed_only(COURSES_VIEW_OPEN_RESPONSES_TAB.identifier),
+        ):
+            self.client.force_authenticate(user=user)
+            grading_url = reverse(
+                "instructor_api_v2:grading_config", kwargs={"course_id": str(self.course_key)}
+            )
+            export_url = reverse(
+                "instructor_api_v2:generate_report",
+                kwargs={"course_id": str(self.course_key), "report_type": "ora2_data"},
+            )
+            assert self.client.get(grading_url).status_code == status.HTTP_403_FORBIDDEN
+            assert self.client.post(export_url).status_code == status.HTTP_403_FORBIDDEN
+
+    @ddt.data(True, False)
+    def test_global_staff_has_tab_and_metrics(self, authz_enabled):
+        """
+        Global staff keep access with the flag on or off.
+
+        Args:
+            authz_enabled (bool): Whether the AuthZ flag is enabled.
+        """
+        self.set_authz_enabled(authz_enabled)
+        user = UserFactory(is_staff=True)
+
+        assert self._has_tab(user, self.course)
+        self._assert_metrics_allowed(user)
+
+    @ddt.data(InstructorFactory, StaffFactory)
+    def test_legacy_course_team_has_tab_and_metrics(self, user_factory):
+        """
+        With the flag off, the course team keeps the tab and the metrics.
+
+        Args:
+            user_factory (type): The factory of the course team member.
+        """
+        self.set_authz_enabled(False)
+        user = user_factory(course_key=self.course_key)
+
+        assert self._has_tab(user, self.course)
+        self._assert_metrics_allowed(user)
+
+    def test_legacy_data_researcher_has_metrics_but_no_tab(self):
+        """With the flag off, a Data Researcher reads the metrics, but the tab needs staff access."""
+        self.set_authz_enabled(False)
+        user = UserFactory()
+        CourseDataResearcherRole(self.course_key).add_users(user)
+
+        assert not self._has_tab(user, self.course)
+        self._assert_metrics_allowed(user)
+
+    def test_legacy_learner_is_denied(self):
+        """With the flag off, a user with no role is denied."""
+        self.set_authz_enabled(False)
+
+        self._assert_metrics_denied(UserFactory())
