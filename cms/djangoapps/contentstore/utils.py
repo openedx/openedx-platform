@@ -39,9 +39,7 @@ from xblock.utils.studio_editable import StudioContainerWithNestedXBlocksMixin
 from cms.djangoapps.contentstore.toggles import (
     enable_course_optimizer,
     exam_setting_view_enabled,
-    libraries_v1_enabled,
     libraries_v2_enabled,
-    split_library_view_on_dashboard,
 )
 from cms.djangoapps.models.settings.course_grading import CourseGradingModel
 from cms.djangoapps.models.settings.course_metadata import CourseMetadata
@@ -1531,27 +1529,21 @@ def request_response_format_is_json(request, response_format):
     return response_format == 'json' or 'application/json' in request.META.get('HTTP_ACCEPT', 'application/json')
 
 
-def get_library_context(request, request_is_json=False):
+def get_library_context(request):
     """
     Utils is used to get context of course home library tab. Returned in DRF view.
     """
     from cms.djangoapps.contentstore.views.course import (
         _accessible_libraries_iter,
-        _get_course_creator_status,
         format_library_for_view,
-        get_allowed_organizations,
-        get_allowed_organizations_for_libraries,
-        user_can_create_organizations,
     )
-    from cms.djangoapps.contentstore.views.library import user_can_view_create_library_button
-    from openedx.core.djangoapps.content_libraries.api import user_can_create_library
 
     is_migrated: bool | None  # None means: do not filter on is_migrated
     if (is_migrated_param := request.GET.get('is_migrated')) is not None:
         is_migrated = BooleanField().to_internal_value(is_migrated_param)
     else:
         is_migrated = None
-    libraries = list(_accessible_libraries_iter(request.user) if libraries_v1_enabled() else [])
+    libraries = list(_accessible_libraries_iter(request.user))
     migration_info: dict[LibraryLocator, ModulestoreMigration | None] = {
         lib.id: migrator_api.get_forwarding(lib.id)
         for lib in libraries
@@ -1567,28 +1559,6 @@ def get_library_context(request, request_is_json=False):
             if is_migrated is None or is_migrated == bool(migration_info[lib.id])
         ]
     }
-
-    if not request_is_json:
-        return {
-            **data,
-            'in_process_course_actions': [],
-            'courses': [],
-            'libraries_enabled': libraries_v1_enabled(),
-            'show_new_library_button': user_can_view_create_library_button(request.user) and request.user.is_active,
-            'show_new_library_v2_button': user_can_create_library(request.user),
-            'user': request.user,
-            'request_course_creator_url': reverse('request_course_creator'),
-            'course_creator_status': _get_course_creator_status(request.user),
-            'allow_unicode_course_id': settings.ALLOW_UNICODE_COURSE_ID,
-            'archived_courses': True,
-            'allow_course_reruns': settings.ALLOW_COURSE_RERUNS,
-            'rerun_creator_status': GlobalStaff().has_user(request.user),
-            'split_studio_home': split_library_view_on_dashboard(),
-            'active_tab': 'libraries',
-            'allowed_organizations_for_libraries': get_allowed_organizations_for_libraries(request.user),
-            'allowed_organizations': get_allowed_organizations(request.user),
-            'can_create_organizations': user_can_create_organizations(request.user),
-        }
 
     return data
 
@@ -1677,7 +1647,6 @@ def get_home_context(request, no_course=False):
         get_allowed_organizations_for_libraries,
         user_can_create_organizations,
     )
-    from cms.djangoapps.contentstore.views.library import user_can_view_create_library_button
     from openedx.core.djangoapps.content_libraries.api import user_can_create_library
 
     active_courses = []
@@ -1685,26 +1654,17 @@ def get_home_context(request, no_course=False):
     in_process_course_actions = []
 
     user = request.user
-    libraries = []
 
     if not no_course:
         active_courses, archived_courses, in_process_course_actions = get_course_context(request)
 
-    if not split_library_view_on_dashboard() and libraries_v1_enabled() and not no_course:
-        libraries = get_library_context(request, True)['libraries']
-
     home_context = {
         'courses': active_courses,
-        'split_studio_home': split_library_view_on_dashboard(),
         'archived_courses': archived_courses,
         'in_process_course_actions': in_process_course_actions,
-        'libraries_enabled': libraries_v1_enabled(),
-        'libraries_v1_enabled': libraries_v1_enabled(),
         'libraries_v2_enabled': libraries_v2_enabled(),
         'taxonomies_enabled': not is_tagging_feature_disabled(),
         'taxonomy_list_mfe_url': get_taxonomy_list_url(),
-        'libraries': libraries,
-        'show_new_library_button': user_can_view_create_library_button(user),
         'show_new_library_v2_button': user_can_create_library(user),
         'user': user,
         'request_course_creator_url': reverse('request_course_creator'),
@@ -1996,7 +1956,6 @@ def get_container_handler_context(request, usage_key, course, xblock):  # pylint
     from cms.djangoapps.contentstore.helpers import get_parent_xblock, is_unit
     from cms.djangoapps.contentstore.views.component import (
         CONTAINER_TEMPLATES,
-        LIBRARY_BLOCK_TYPES,
         get_component_templates,
         get_unit_tags,
     )
@@ -2083,8 +2042,7 @@ def get_container_handler_context(request, usage_key, course, xblock):  # pylint
 
     # Get the status of the user's clipboard so they can paste components if they have something to paste
     user_clipboard = content_staging_api.get_user_clipboard_json(request.user.id, request)
-    library_block_types = [problem_type['component'] for problem_type in LIBRARY_BLOCK_TYPES]
-    is_library_xblock = xblock.location.block_type in library_block_types
+    is_library_xblock = xblock.location.block_type == 'library_content'
 
     context = {
         'language_code': request.LANGUAGE_CODE,
