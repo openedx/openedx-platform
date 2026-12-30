@@ -1,6 +1,7 @@
 """Published bodies of the registration endpoints of version 2 of the User API."""
 
 from drf_spectacular.utils import OpenApiResponse
+from rest_framework.settings import api_settings
 
 FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
 MULTIPART_MEDIA_TYPE = "multipart/form-data"
@@ -13,6 +14,11 @@ def read_as_a_form(shape):
     A body sent as JSON reaches such a handler as an empty form.
     """
     return {FORM_MEDIA_TYPE: shape, MULTIPART_MEDIA_TYPE: shape}
+
+
+def read_in_every_form(shape):
+    """Name a shape under each media type a view that declares no parsers reads a body in."""
+    return {parser.media_type: shape for parser in api_settings.DEFAULT_PARSER_CLASSES}
 
 
 _TEXT = {"type": "string"}
@@ -259,5 +265,70 @@ REGISTRATION_RESPONSES = {
     ),
     406: NOT_ACCEPTABLE,
     409: OpenApiResponse(REGISTRATION_REFUSAL, description="An account already has that email address or username."),
+    415: UNREADABLE_BODY,
+}
+
+REGISTRATION_VALIDATION_REQUEST = read_in_every_form({
+    "type": "object",
+    "description": "The values to check, each under the name of the field it would be registered in.",
+    "properties": {
+        "name": {"type": "string", "description": "Full name of the person registering."},
+        "username": {"type": "string", "description": "Name the account would be registered under."},
+        "email": {"type": "string", "description": "Email address of the account."},
+        "confirm_email": {
+            "type": "string",
+            "description": "The email address again, checked against `email`.",
+        },
+        "password": {
+            "type": "string",
+            "format": "password",
+            "description": "Password of the account, checked against the `username` and `email` sent with it.",
+        },
+        "country": {
+            "type": "string",
+            "description": (
+                "Two-letter code of the country of residence. Only an empty value or `--` is refused here; whether "
+                "the code is one the site knows is left to registration."
+            ),
+        },
+        "form_field_key": {
+            "type": "string",
+            "description": "Name of the one field to check, leaving the others sent unchecked.",
+        },
+        "reset_password_page": {
+            "type": "string",
+            "description": "`true` where the password is checked for a password reset rather than a registration.",
+        },
+    },
+})
+
+REGISTRATION_VALIDATION_RESPONSES = {
+    200: OpenApiResponse(
+        {
+            "type": "object",
+            "properties": {
+                "validation_decisions": {
+                    "type": "object",
+                    "additionalProperties": _TEXT,
+                    "description": (
+                        "The decision on each field checked, under its name: an empty string where the value is "
+                        "acceptable, otherwise the message to show."
+                    ),
+                },
+                "username_suggestions": {
+                    "type": "array",
+                    "items": _TEXT,
+                    "description": (
+                        "Usernames still free to register, offered for an acceptable name or a taken username."
+                    ),
+                },
+            },
+            "required": ["validation_decisions"],
+        },
+        description="The decision on each value checked, whether or not it is acceptable.",
+    ),
+    400: OpenApiResponse(REFUSAL, description="The body could not be parsed."),
+    403: OpenApiResponse(REFUSAL, description="Too many checks were sent from the address the request came from."),
+    406: NOT_ACCEPTABLE,
     415: UNREADABLE_BODY,
 }

@@ -50,3 +50,29 @@ class RegistrationView(register.RegistrationView):
     """
 
     permission_classes = (AllowAny,)
+
+
+@extend_schema_view(
+    post=extend_schema(
+        tags=["user"],
+        summary="Check registration values",
+        description=(
+            "Checks the values a person is about to register with and answers with a decision for each field "
+            "sent: an empty string where the value is acceptable, otherwise the message to show. A "
+            "`form_field_key` naming a field checks that field alone, whether or not a value for it was sent; one "
+            "naming no field is ignored. No CSRF token is needed, and no credentials are read. Refused once too "
+            "many checks were sent from the address the request comes from."
+        ),
+        request=authn_schemas.REGISTRATION_VALIDATION_REQUEST,
+        responses=authn_schemas.REGISTRATION_VALIDATION_RESPONSES,
+    ),
+)
+class RegistrationValidationView(register.RegistrationValidationView):
+    """
+    Checks the values a person is about to register with.
+
+    Open to any caller. How often it may be asked is limited by the handler,
+    inherited unchanged from the older address.
+    """
+
+    permission_classes = (AllowAny,)

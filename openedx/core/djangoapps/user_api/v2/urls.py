@@ -4,7 +4,7 @@ from django.conf import settings
 from django.urls import path, re_path
 from rest_framework.routers import SimpleRouter
 
-from .authn_views import RegistrationView
+from .authn_views import RegistrationValidationView, RegistrationView
 from .views import (
     AccountDeactivationView,
     AccountPreferencesView,
@@ -44,6 +44,7 @@ router.register(
 urlpatterns = [
     path("time_zones/", CountryTimeZoneListView.as_view(), name="time_zone_list"),
     path("registrations/", RegistrationView.as_view(), name="registration_list"),
+    path("registration_validations/", RegistrationValidationView.as_view(), name="registration_validation_list"),
     re_path(
         rf"^accounts/(?P<username>{settings.USERNAME_REGEX_PARTIAL})/deactivation/$",
         AccountDeactivationView.as_view(),
