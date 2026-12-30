@@ -1,57 +1,51 @@
 """
-Django management command to extract assignment dates from modulestore and populate
-ContentDate table.
+Django management command to backfill edx-when's ContentDate table with the due dates of
+graded subsections, read from the published version of each course.
 """
 
 import logging
+from collections import Counter
 
-from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
 from edx_when.api import get_locations_with_due_dates, update_or_create_assignments_due_dates
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
 
-from lms.djangoapps.courseware.courses import get_course_assignments
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
-from openedx.core.djangoapps.course_date_signals.utils import to_edx_when_assignments
+from openedx.core.djangoapps.course_date_signals.utils import get_subsection_assignments
+from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 
 log = logging.getLogger(__name__)
-
-User = get_user_model()
 
 
 class Command(BaseCommand):
     """
-    Management command to seed ContentDate table with assignment due dates from modulestore.
+    Backfill ContentDate with the assignment due dates of already published courses.
+
+    Does for existing courses what ``update_assignment_dates_for_course`` does on publish:
+    rows that already exist get their assignment metadata filled in and their due date synced
+    with the published course, missing rows are created. Learners' own date overrides are not
+    touched, and the command can be safely run again. Self-paced courses are skipped because
+    their due dates are relative to each learner's schedule.
 
     Example usage:
         # Dry run for all courses
-        python manage.py lms seed_content_dates --username admin --dry-run
+        python manage.py lms seed_content_dates --dry-run
 
         # Seed specific course
-        python manage.py lms seed_content_dates --username admin \\
-            --course-id "course-v1:Org+Course+Run"
+        python manage.py lms seed_content_dates --course-id "course-v1:Org+Course+Run"
 
         # Seed all courses for specific org
-        python manage.py lms seed_content_dates --username admin --org "MITx"
-
-        # Force update existing entries
-        python manage.py lms seed_content_dates --username admin --force-update
+        python manage.py lms seed_content_dates --org "MITx"
     """
 
-    help = "Extract assignment dates from modulestore and populate ContentDate table"
+    help = "Backfill the ContentDate table with assignment due dates from published courses"
 
     def add_arguments(self, parser):
         """
-        Define CLI arguments for username, course/org scope, dry-run, and batching.
+        Define CLI arguments for course/org scope, dry-run, and batching.
         """
-        parser.add_argument(
-            "--username",
-            type=str,
-            required=True,
-            help="Username of an active staff user to use when loading course assignments.",
-        )
         parser.add_argument(
             "--course-id",
             type=str,
@@ -64,198 +58,138 @@ class Command(BaseCommand):
             help="Show what would be processed without making changes",
         )
         parser.add_argument(
-            "--force-update",
-            action="store_true",
-            help="Update existing ContentDate entries (default: skip existing)",
-        )
-        parser.add_argument(
             "--batch-size",
             type=int,
             default=100,
-            help="Number of assignments to process in each batch (default: 100)",
+            help="Number of assignments to write in each transaction (default: 100)",
         )
 
     def handle(self, *args, **options):
         """
-        Resolve the staff user, iterate courses, and print aggregate counts.
+        Process the selected courses, print a summary, and fail if anything was not written.
         """
-        self.dry_run = options["dry_run"]  # pylint: disable=attribute-defined-outside-init
-        self.force_update = options["force_update"]  # pylint: disable=attribute-defined-outside-init
-        self.batch_size = options["batch_size"]  # pylint: disable=attribute-defined-outside-init
+        dry_run = options["dry_run"]
+        batch_size = options["batch_size"]
+        if batch_size < 1:
+            raise CommandError("--batch-size must be a positive integer")
 
-        try:
-            staff_user = User.objects.get(
-                username=options["username"], is_staff=True, is_active=True
+        course_keys = self._get_course_keys(options)
+
+        if dry_run:
+            self.stdout.write(
+                self.style.WARNING("DRY RUN MODE: No changes will be made to the database")
             )
-        except User.DoesNotExist as exc:
+
+        store = modulestore()
+        totals = Counter()
+        for course_key in course_keys:
+            self.stdout.write(f"Processing course: {course_key}")
+            try:
+                totals += self._process_course(store, course_key, dry_run, batch_size)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                log.exception("Error processing course %s", course_key)
+                self.stderr.write(self.style.ERROR(f"  Error processing course {course_key}: {exc}"))
+                totals["courses_failed"] += 1
+
+        self._write_summary(totals, dry_run)
+
+        if totals["courses_failed"] or totals["failed"]:
             raise CommandError(
-                f"No active staff user found with username: {options['username']}"
-            ) from exc
-
-        if self.dry_run:
-            self.stdout.write(
-                self.style.WARNING(
-                    "DRY RUN MODE: No changes will be made to the database"
-                )
+                f"Backfill incomplete: {totals['courses_failed']} courses could not be processed, "
+                f"{totals['failed']} assignments could not be written. See the log for details."
             )
-
-        try:
-            course_keys = self._get_course_keys(options)
-
-            total_processed = 0
-            total_created = 0
-            total_updated = 0
-            total_skipped = 0
-
-            for course_key in course_keys:
-                self.stdout.write(f"Processing course: {course_key}")
-
-                try:
-                    processed, created, updated, skipped = self._process_course(
-                        course_key, staff_user
-                    )
-                    total_processed += processed
-                    total_created += created
-                    total_updated += updated
-                    total_skipped += skipped
-
-                    self.stdout.write(
-                        f"  Course {course_key}: {processed} assignments processed, "
-                        f"{created} created, {updated} updated, {skipped} skipped"
-                    )
-
-                except Exception as e:  # pylint: disable=broad-exception-caught
-                    self.stdout.write(
-                        self.style.ERROR(f"Error processing course {course_key}: {str(e)}")
-                    )
-                    log.exception("Error processing course %s", course_key)
-                    continue
-
-            self.stdout.write(
-                self.style.SUCCESS(
-                    f"\nSUMMARY:\n"
-                    f"Total assignments processed: {total_processed}\n"
-                    f"Total created: {total_created}\n"
-                    f"Total updated: {total_updated}\n"
-                    f"Total skipped: {total_skipped}"
-                )
-            )
-
-        except CommandError:
-            raise
-        except Exception as e:
-            raise CommandError(f"Command failed: {str(e)}") from e
 
     def _get_course_keys(self, options) -> list[CourseKey]:
         """
         Get list of course keys to process based on command options.
         """
-        course_keys = []
-
         if options["course_id"]:
             try:
                 course_key = CourseKey.from_string(options["course_id"])
+            except InvalidKeyError as exc:
+                raise CommandError(f"Invalid course ID format: {options['course_id']}") from exc
+            if not CourseOverview.objects.filter(id=course_key).exists():
+                raise CommandError(f"Course not found: {options['course_id']}")
+            return [course_key]
 
-                if not CourseOverview.objects.filter(id=course_key).exists():
-                    raise CommandError(f"Course not found: {options['course_id']}")
-                course_keys.append(course_key)
-            except InvalidKeyError as e:
-                raise CommandError(f"Invalid course ID format: {options['course_id']}") from e
+        queryset = CourseOverview.objects.all()
+        if options["org"]:
+            queryset = queryset.filter(org=options["org"])
 
-        else:
-            queryset = CourseOverview.objects.all()
-            if options["org"]:
-                queryset = queryset.filter(org=options["org"])
-
-            course_keys = [overview.id for overview in queryset]
-
-            if not course_keys:
-                filter_msg = f" for org '{options['org']}'" if options["org"] else ""
-                raise CommandError(f"No courses found{filter_msg}")
-
+        course_keys = list(queryset.values_list("id", flat=True))
+        if not course_keys:
+            filter_msg = f" for org '{options['org']}'" if options["org"] else ""
+            raise CommandError(f"No courses found{filter_msg}")
         return course_keys
 
-    def _process_course(
-        self, course_key: CourseKey, staff_user
-    ) -> tuple[int, int, int, int]:
+    def _process_course(self, store, course_key: CourseKey, dry_run: bool, batch_size: int) -> Counter:
         """
-        Process a single course and return (processed, created, updated, skipped) counts.
+        Backfill a single course and return its counts.
+
+        The course is read from the published branch of the modulestore, which needs no user
+        and writes nothing, so this part is safe in dry-run mode.
         """
-        if not CourseOverview.objects.filter(id=course_key).exists():
-            log.warning("Course not found in CourseOverview: %s", course_key)
-            return (0, 0, 0, 0)
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only, course_key):
+            course = store.get_course(course_key)
+            if not course:
+                self.stdout.write(self.style.WARNING("  Skipped: no published course in the modulestore"))
+                return Counter(courses_missing=1)
+            if course.self_paced:
+                self.stdout.write("  Skipped: self-paced course")
+                return Counter(courses_self_paced=1)
+            assignments = get_subsection_assignments(course)
 
-        assignments = get_course_assignments(course_key, staff_user)
+        counts = Counter(courses_processed=1)
 
-        if not assignments:
-            log.info("No assignments with due dates found in course: %s", course_key)
-            return (0, 0, 0, 0)
+        # edx-when silently ignores assignments without a date or a title, so they are left out
+        # here to keep them from being counted as written.
+        writable = [assignment for assignment in assignments if assignment.date and assignment.title]
+        counts["skipped"] = len(assignments) - len(writable)
 
-        processed = len(assignments)
-        created = 0
-        updated = 0
-        skipped = 0
+        # Only active rows are returned, so an inactive row that gets reactivated counts as created.
+        existing_locations = get_locations_with_due_dates(course_key)
+        for start in range(0, len(writable), batch_size):
+            batch = writable[start:start + batch_size]
+            if not dry_run:
+                try:
+                    # Each call is atomic: either the whole batch is written or none of it.
+                    update_or_create_assignments_due_dates(course_key, batch)
+                except Exception as exc:  # pylint: disable=broad-exception-caught
+                    log.exception("Failed to write an assignment batch for course %s", course_key)
+                    self.stderr.write(
+                        self.style.ERROR(f"  Failed to write {len(batch)} assignments: {exc}")
+                    )
+                    counts["failed"] += len(batch)
+                    continue
+            updated = sum(assignment.block_key in existing_locations for assignment in batch)
+            counts["updated"] += updated
+            counts["created"] += len(batch) - updated
 
-        if self.dry_run:
-            self.stdout.write(f"  Would process {processed} assignments")
-            for assignment in assignments[:5]:
-                self.stdout.write(f"    - {assignment.title} (due: {assignment.date})")
-            if len(assignments) > 5:
-                self.stdout.write(f"    ... and {len(assignments) - 5} more")
-            return processed, 0, 0, 0
+        self.stdout.write(f"  {self._format_assignment_counts(counts, dry_run)}")
+        return counts
 
-        existing_due_locations = get_locations_with_due_dates(course_key)
-
-        for i in range(0, len(assignments), self.batch_size):
-            batch = assignments[i : i + self.batch_size]
-            try:
-                batch_created, batch_updated, batch_skipped = self._process_assignment_batch(
-                    course_key, batch, existing_due_locations
-                )
-            except Exception as e:  # pylint: disable=broad-exception-caught
-                log.error(
-                    "Failed to process assignment batch in course %s: %s", course_key, str(e)
-                )
-                continue
-            created += batch_created
-            updated += batch_updated
-            skipped += batch_skipped
-
-        return processed, created, updated, skipped
-
-    def _process_assignment_batch(
-        self,
-        course_key: CourseKey,
-        assignments: list,
-        existing_due_locations: set,
-    ) -> tuple[int, int, int]:
+    @staticmethod
+    def _format_assignment_counts(counts: Counter, dry_run: bool) -> str:
         """
-        Process a batch of assignments and return (created, updated, skipped) counts.
-
-        Assignments that already exist in ContentDate are skipped unless --force-update is set.
-        The entire batch is written atomically; on failure the batch is rolled back and the
-        exception is re-raised to the caller.
-
-        existing_due_locations is updated in place when new ContentDate rows are created.
+        Describe assignment counts on one line.
         """
-        to_skip = [
-            a for a in assignments
-            if a.block_key in existing_due_locations and not self.force_update
-        ]
-        to_process = [
-            a for a in assignments
-            if a.block_key not in existing_due_locations or self.force_update
-        ]
+        prefix = "would be " if dry_run else ""
+        return (
+            f"Assignments: {counts['created']} {prefix}created, {counts['updated']} {prefix}updated, "
+            f"{counts['skipped']} skipped (no due date or title), {counts['failed']} failed"
+        )
 
-        skipped = len(to_skip)
-        created = sum(1 for a in to_process if a.block_key not in existing_due_locations)
-        updated = len(to_process) - created
-
-        if to_process:
-            with transaction.atomic():
-                update_or_create_assignments_due_dates(
-                    course_key, to_edx_when_assignments(to_process)
-                )
-            existing_due_locations.update(a.block_key for a in to_process)
-
-        return created, updated, skipped
+    def _write_summary(self, totals: Counter, dry_run: bool):
+        """
+        Print the aggregate counts for the whole run.
+        """
+        failed = totals["courses_failed"] or totals["failed"]
+        style = self.style.ERROR if failed else self.style.SUCCESS
+        self.stdout.write(style(
+            "\nSUMMARY:\n"
+            f"Courses: {totals['courses_processed']} processed, "
+            f"{totals['courses_self_paced']} skipped (self-paced), "
+            f"{totals['courses_missing']} skipped (not published), "
+            f"{totals['courses_failed']} failed\n"
+            f"{self._format_assignment_counts(totals, dry_run)}"
+        ))
