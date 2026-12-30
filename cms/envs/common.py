@@ -49,6 +49,7 @@ from path import Path as path
 
 from cms.lib.xblock.authoring_mixin import AuthoringMixin
 from cms.lib.xblock.upstream_sync import UpstreamSyncMixin
+from openedx.core.djangoapps.user_api.schema_components import CREDENTIAL_SCHEMES
 from openedx.core.lib.derived import Derived
 from openedx.core.lib.features_setting_proxy import FeaturesProxy
 from openedx.envs.common import *  # pylint: disable=wildcard-import  # noqa: F403
@@ -1359,6 +1360,8 @@ SPECTACULAR_SETTINGS = {
     'DESCRIPTION': 'Experimental API to edit xblocks and course content.',
     'VERSION': '0.1.0',
     'SERVE_INCLUDE_SCHEMA': False,
+    # The sign-in this service serves names a CSRF token, which the generator cannot describe by itself.
+    'APPEND_COMPONENTS': {'securitySchemes': CREDENTIAL_SCHEMES},
     # Restrict the schema to the Authoring API's endpoints (cms/lib/spectacular.py).
     'PREPROCESSING_HOOKS': ['cms.lib.spectacular.cms_api_filter'],
     # Mark superseded and migrated legacy addresses deprecated, and BFF surfaces

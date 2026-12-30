@@ -1,9 +1,9 @@
-"""Registration views for version 2 of the User API."""
+"""Registration and sign-in views for version 2 of the User API."""
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework.permissions import AllowAny
 
-from openedx.core.djangoapps.user_authn.views import register
+from openedx.core.djangoapps.user_authn.views import login, register
 
 from . import authn_schemas
 
@@ -73,6 +73,46 @@ class RegistrationValidationView(register.RegistrationValidationView):
 
     Open to any caller. How often it may be asked is limited by the handler,
     inherited unchanged from the older address.
+    """
+
+    permission_classes = (AllowAny,)
+
+
+@extend_schema_view(
+    get=extend_schema(
+        tags=["user"],
+        summary="Describe the sign-in form",
+        description=(
+            "Returns the fields the site's sign-in page is built from, with the label, kind and limits of each. "
+            "Sets the CSRF cookie that signing in needs. The form is the one the older addresses return: it names "
+            "`/api/user/v1/account/login_session/` as the address to submit to, which reads the account from "
+            "`email`. Signing in here takes `email_or_username` instead."
+        ),
+        responses=authn_schemas.LOGIN_FORM_RESPONSES,
+    ),
+    post=extend_schema(
+        tags=["user"],
+        summary="Sign in",
+        description=(
+            "Signs the caller in with an account's password and sets the session cookies. The account is named "
+            "in `email_or_username`, by its email address or its username. A request carrying neither a name nor "
+            "a password completes a sign-in through another provider under way in the caller's session. The body "
+            "is read as a submitted form; a body sent as JSON is read as an empty one. A CSRF token is needed, "
+            "in the `X-CSRFToken` header or the `csrfmiddlewaretoken` field, together with the cookie the "
+            "sign-in form sets. Signing in by password is refused once too many sign-ins were sent from the "
+            "address the request comes from, or under the same name, whether or not they succeeded."
+        ),
+        request=authn_schemas.LOGIN_REQUEST,
+        responses=authn_schemas.LOGIN_RESPONSES,
+    ),
+)
+class LoginSessionView(login.LoginSessionView):
+    """
+    Describes the sign-in form and signs a caller in.
+
+    Open to any caller. The checks on who may sign in are made by the handlers,
+    inherited unchanged from the older addresses. They answer by the version 2
+    rules because the URL pattern passes them that version.
     """
 
     permission_classes = (AllowAny,)
