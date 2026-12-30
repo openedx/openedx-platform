@@ -310,7 +310,7 @@ class CourseInformationSerializerV2(serializers.Serializer):
         openassessment_blocks = [
             block for block in openassessment_blocks if block.parent is not None
         ]
-        if len(openassessment_blocks) > 0 and access['staff']:
+        if openassessment_blocks and can_see("open_responses", authz_legacy.has_staff_access):
             tabs.append({
                 'tab_id': 'open_responses',
                 'title': _('Open Responses'),

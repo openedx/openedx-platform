@@ -22,6 +22,7 @@ from openedx_authz.authz import (
     COURSES_VIEW_GRADING_SETTINGS,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
+    COURSES_VIEW_OPEN_RESPONSES_TAB,
 )
 
 from common.djangoapps.student.roles import (
@@ -364,6 +365,7 @@ class LegacyPermissionChecksTest(TestCase):
         COURSES_MANAGE_LEARNER_EXTENSIONS.identifier: STAFF_ACCESS,
         COURSES_VIEW_COHORTS.identifier: COHORT_VIEW_ACCESS,
         COURSES_MANAGE_COHORTS.identifier: STAFF_ACCESS,
+        COURSES_VIEW_OPEN_RESPONSES_TAB.identifier: DASHBOARD_ACCESS,
     }
 
     def test_every_permission_has_an_expected_rule(self):

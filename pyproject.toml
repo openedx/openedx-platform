@@ -289,6 +289,10 @@ constraint-dependencies = [
     "pytest<9.2.0",
     "lti-consumer-xblock==11.5.1",
 ]
+# TEMPORARY: remove once openedx/openedx-authz#726 is released.
+[tool.uv.sources]
+openedx-authz = { git = "https://github.com/openedx/openedx-authz.git", rev = "18554f8fb0c53834a70f6b652c39535731fea9c4" }
+
 [tool.edx_lint]
 uv_constraints = [
     # Date: 2025-10-07

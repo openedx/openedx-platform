@@ -63,6 +63,7 @@ from openedx_authz.authz import (
     COURSES_VIEW_GRADING_SETTINGS,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
+    COURSES_VIEW_OPEN_RESPONSES_TAB,
 )
 from pytz import UTC
 from rest_framework import status
@@ -744,14 +745,16 @@ class UnitExtensionsView(DeveloperErrorViewMixin, ListAPIView):
         return results
 
 
-class ORAView(GenericAPIView):
+class ORAView(DeveloperErrorViewMixin, GenericAPIView):
     """
     View to list all Open Response Assessments (ORAs) for a given course.
 
     * Requires token authentication.
-    * Only instructors or staff for the course are able to access this view.
+    * Requires ``courses.view_open_responses_tab`` when AuthZ is enabled for the course,
+      and Instructor Dashboard access otherwise.
     """
-    permission_classes = [IsAuthenticated, permissions.InstructorPermission]
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_OPEN_RESPONSES_TAB.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
     serializer_class = ORASerializer
 
@@ -1274,14 +1277,16 @@ class GenerateReportView(DeveloperErrorViewMixin, APIView):
         return _('The issued certificates report has been created.')
 
 
-class ORASummaryView(GenericAPIView):
+class ORASummaryView(DeveloperErrorViewMixin, GenericAPIView):
     """
     View to get a summary of Open Response Assessments (ORAs) for a given course.
 
     * Requires token authentication.
-    * Only instructors or staff for the course are able to access this view.
+    * Requires ``courses.view_open_responses_tab`` when AuthZ is enabled for the course,
+      and Instructor Dashboard access otherwise.
     """
-    permission_classes = [IsAuthenticated, permissions.InstructorPermission]
+    permission_classes = (IsAuthenticated, InstructorAuthzPermission)
+    authz_permissions = (COURSES_VIEW_OPEN_RESPONSES_TAB.identifier,)
     permission_name = permissions.VIEW_DASHBOARD
     serializer_class = ORASummarySerializer
 

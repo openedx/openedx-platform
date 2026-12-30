@@ -24,6 +24,7 @@ from openedx_authz.authz import (
     COURSES_VIEW_GRADING_SETTINGS,
     COURSES_VIEW_LEARNER_COURSE_STATUS,
     COURSES_VIEW_LEARNER_EXTENSIONS,
+    COURSES_VIEW_OPEN_RESPONSES_TAB,
 )
 
 from common.djangoapps.student.auth import has_studio_read_access
@@ -222,4 +223,5 @@ LEGACY_PERMISSION_CHECKS = {
     COURSES_MANAGE_LEARNER_EXTENSIONS.identifier: bridgekeeper_check(permissions.GIVE_STUDENT_EXTENSION),
     COURSES_VIEW_COHORTS.identifier: has_cohort_view_access,
     COURSES_MANAGE_COHORTS.identifier: has_cohort_manage_access,
+    COURSES_VIEW_OPEN_RESPONSES_TAB.identifier: bridgekeeper_check(permissions.VIEW_DASHBOARD),
 }
