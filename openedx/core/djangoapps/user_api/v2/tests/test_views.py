@@ -532,5 +532,7 @@ class CountryTimeZoneListTests(APITestCase):
             "v2_accounts_profile_image_create",
             "v2_accounts_profile_image_destroy",
             "v2_time_zones_list",
+            "v2_registrations_retrieve",
+            "v2_registrations_create",
         }
         assert not any(path.startswith("/api/user/v1/") for path in document["paths"])
