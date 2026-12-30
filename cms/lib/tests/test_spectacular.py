@@ -127,6 +127,7 @@ class CmsMarkSupersededPathsTest(TestCase):
             "/api/user/v1/validation/registration",
             "/api/user/{api_version}/account/login_session/",
             "/api/user/v1/account/password_reset/",
+            "/api/user/v1/account/password_reset/token/validate/",
             "/api/user/v1/users/",
             "/api/user/v1/users/{id}/",
             "/api/user/v1/user_prefs/",

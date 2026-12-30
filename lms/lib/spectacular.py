@@ -88,6 +88,7 @@ SUPERSEDED_USER_PATHS = (
     "/api/user/v1/validation/registration",  # → /api/user/v2/registration_validations/
     "/api/user/{api_version}/account/login_session/",  # v1 and v2 → /api/user/v2/login_sessions/
     "/api/user/v1/account/password_reset/",  # → /api/user/v2/password_resets/
+    "/api/user/v1/account/password_reset/token/validate/",  # → /api/user/v2/password_reset_token_validations/
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the
