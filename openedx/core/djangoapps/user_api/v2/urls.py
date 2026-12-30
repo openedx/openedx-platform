@@ -26,6 +26,7 @@ from .views import (
     RetirementPartnerReportCleanupViewSet,
     RetirementPartnerReportViewSet,
     RetirementViewSet,
+    UsernameReplacementViewSet,
 )
 
 app_name = "user_v2"
@@ -46,6 +47,8 @@ router.register(
     RetirementPartnerReportCleanupViewSet,
     basename="retirement-partner-report-cleanup",
 )
+# A replacement acts on a batch of names, so it too has a collection to post to.
+router.register("username_replacements", UsernameReplacementViewSet, basename="username-replacement")
 
 urlpatterns = [
     path("time_zones/", CountryTimeZoneListView.as_view(), name="time_zone_list"),

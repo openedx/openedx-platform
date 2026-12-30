@@ -603,3 +603,76 @@ class RetirementCleanupSerializer(serializers.Serializer):  # pylint: disable=ab
     """What a cleanup did, name by name."""
 
     results = RetirementCleanupResultSerializer(many=True, help_text="One result per name, in the order sent.")
+
+
+class UsernameReplacementRequestSerializer(_ClosedBodySerializer):  # pylint: disable=abstract-method
+    """The usernames to replace. A field not listed here is refused."""
+
+    username_mappings = serializers.ListField(
+        child=serializers.DictField(
+            child=serializers.CharField(allow_blank=True, allow_null=True, trim_whitespace=False),
+        ),
+        help_text=(
+            "One object per username to replace, each holding a single member: the current username "
+            "as its key and the username wanted in its place as its value. May be empty."
+        ),
+    )
+
+    def to_internal_value(self, data):
+        """Report a refused mapping under its position in the list, as in ``username_mappings[1]``."""
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError as error:
+            errors = dict(error.detail)
+            positions = errors.get("username_mappings")
+            if isinstance(positions, dict):
+                del errors["username_mappings"]
+                for index, messages in positions.items():
+                    if isinstance(messages, dict):
+                        messages = [message for of_one_name in messages.values() for message in of_one_name]
+                    errors[f"username_mappings[{index}]"] = messages
+            raise serializers.ValidationError(errors) from error
+
+    def validate_username_mappings(self, value):
+        """Return each mapping as a pair of the current username and the one wanted."""
+        errors = {}
+        for index, mapping in enumerate(value):
+            if len(mapping) != 1:
+                errors[index] = ["A mapping holds exactly one current username and its replacement."]
+                continue
+            try:
+                # The current username is echoed back, so it must be encodable.
+                ProhibitSurrogateCharactersValidator()(next(iter(mapping)))
+            except serializers.ValidationError as error:
+                errors[index] = error.detail
+        if errors:
+            raise serializers.ValidationError(errors)
+        return [next(iter(mapping.items())) for mapping in value]
+
+
+class UsernameReplacementResultSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """What became of one of the mappings sent."""
+
+    username = serializers.CharField(help_text="The current username, as sent.")
+    outcome = serializers.ChoiceField(
+        choices=("replaced", "no_such_account", "failed"),
+        help_text=(
+            "`replaced`: everything kept under the username is now kept under `new_username`, whether "
+            "that was an account or only records made under a name the account no longer has. "
+            "`no_such_account`: nothing is kept under the username, so nothing changed. `failed`: the "
+            "database refused the change, and nothing kept under the username changed."
+        ),
+    )
+    new_username = serializers.CharField(
+        allow_null=True,
+        help_text=(
+            "The username now stored, which is the one wanted with a suffix added where an account "
+            "already held it. Null unless `outcome` is `replaced`."
+        ),
+    )
+
+
+class UsernameReplacementSerializer(serializers.Serializer):  # pylint: disable=abstract-method
+    """What a username replacement did, mapping by mapping."""
+
+    results = UsernameReplacementResultSerializer(many=True, help_text="One result per mapping, in the order sent.")

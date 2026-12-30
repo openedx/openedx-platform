@@ -5,11 +5,12 @@ import logging
 from contextlib import closing
 from datetime import UTC, datetime
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import authenticate, logout
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.contrib.sites.models import Site
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django_filters.rest_framework import DjangoFilterBackend
 from django_ratelimit.core import is_ratelimited
 from drf_spectacular.types import OpenApiTypes
@@ -68,7 +69,11 @@ from openedx.core.djangoapps.profile_images.images import (
 from openedx.core.djangoapps.user_api.accounts import RETIRED_EMAIL_MSG
 from openedx.core.djangoapps.user_api.accounts.api import get_account_settings, update_account_settings
 from openedx.core.djangoapps.user_api.accounts.image_helpers import get_profile_image_names, set_has_profile_image
-from openedx.core.djangoapps.user_api.accounts.permissions import CanDeactivateUser, CanGetAccountInfo
+from openedx.core.djangoapps.user_api.accounts.permissions import (
+    CanDeactivateUser,
+    CanGetAccountInfo,
+    CanReplaceUsername,
+)
 from openedx.core.djangoapps.user_api.accounts.signals import (
     USER_RETIRE_LMS_CRITICAL,
     USER_RETIRE_LMS_MISC,
@@ -78,6 +83,7 @@ from openedx.core.djangoapps.user_api.accounts.utils import (
     create_retirement_request_and_deactivate_account,
     handle_retirement_cancellation,
     redact_and_delete_historical_social_auth,
+    username_suffix_generator,
 )
 from openedx.core.djangoapps.user_api.accounts.views import AccountRetirementView, LMSAccountRetirementView
 from openedx.core.djangoapps.user_api.errors import (
@@ -136,6 +142,8 @@ from .serializers import (
     RetirementSerializer,
     TimeZoneQuerySerializer,
     TimeZoneSerializer,
+    UsernameReplacementRequestSerializer,
+    UsernameReplacementSerializer,
     VerificationSerializer,
     VerificationStatusSerializer,
 )
@@ -1375,4 +1383,99 @@ class RetirementPartnerReportCleanupViewSet(StandardizedErrorMixin, viewsets.Gen
             self.get_queryset(), usernames, lambda entry: entry.is_being_processed,
         )
         self.get_queryset().filter(id__in=finished).delete()
+        return Response(self.get_serializer({"results": results}).data)
+
+
+#: Each place an account's username is kept, as a model and its column.
+USERNAME_COLUMNS = (
+    ("auth.user", "username"),
+    ("consent.DataSharingConsent", "username"),
+    ("consent.HistoricalDataSharingConsent", "username"),
+    ("credit.CreditEligibility", "username"),
+    ("credit.CreditRequest", "username"),
+    ("credit.CreditRequirementStatus", "username"),
+    ("user_api.UserRetirementPartnerReportingStatus", "original_username"),
+    ("user_api.UserRetirementStatus", "original_username"),
+)
+
+
+def _unheld_username(wanted):
+    """Return the username wanted, with a suffix added for as long as an account holds it."""
+    suffix_length = getattr(settings, "SOCIAL_AUTH_UUID_LENGTH", 4)
+    username = wanted
+    while User.objects.filter(username=username).exists():
+        username = f"{wanted}-{username_suffix_generator(suffix_length)}"
+    return username
+
+
+def _replace_username(username, wanted):
+    """Replace one username everywhere it is kept, and return the result to report for it."""
+    new_username = _unheld_username(wanted)
+    result = {"username": username, "outcome": "failed", "new_username": None}
+    try:
+        with transaction.atomic():
+            # A retired account keeps the name it had only on its records, so no one place is asked first.
+            rows = sum(
+                apps.get_model(model).objects.filter(**{column: username}).update(**{column: new_username})
+                for model, column in USERNAME_COLUMNS
+            )
+    except DatabaseError:
+        # A database that gave up the whole transaction, as on a deadlock, has undone the earlier mappings too.
+        if transaction.get_rollback():
+            raise
+        log.exception("The database refused a username replacement.")
+        return result
+    if rows:
+        return {**result, "outcome": "replaced", "new_username": new_username}
+    return {**result, "outcome": "no_such_account"}
+
+
+@extend_schema(tags=["user", "openedx-platform-sdk"])
+@extend_schema_view(
+    create=extend_schema(
+        summary="Replace usernames",
+        description=(
+            "Replaces each username sent, wherever this service keeps it. This is one step of a "
+            "job that replaces usernames in every service of a deployment: run alone it leaves the "
+            "services disagreeing. A wanted username that an account already holds is given a "
+            "suffix, so carry each `new_username` reported as `replaced` to the other services. A "
+            "mapping the database refuses is reported as `failed` and the others are still carried "
+            "out; a server error changes nothing. Admitted only to the service account the "
+            "deployment names for this work."
+        ),
+        request=UsernameReplacementRequestSerializer,
+        responses={
+            200: UsernameReplacementSerializer,
+            400: _error("`username_mappings` is missing or unusable, or the request holds an unknown field or "
+                        "parameter."),
+            401: _error("The caller is not signed in."),
+            403: _error("The caller may not replace usernames, or the token belongs to a restricted application."),
+            415: _error("The body is not JSON."),
+        },
+    ),
+)
+class UsernameReplacementViewSet(StandardizedErrorMixin, viewsets.GenericViewSet):
+    """
+    Replacement of the usernames of a batch of accounts.
+
+    A mapping is answered ``replaced`` whenever anything was kept under the
+    current username, so that the caller carries the new one to the other
+    services. Authentication is the platform default, as on v1.
+    """
+
+    permission_classes = (permissions.IsAuthenticated, CanReplaceUsername)
+    parser_classes = (JSONParser,)
+    serializer_class = UsernameReplacementSerializer
+
+    def create(self, request):
+        """Replace each username in turn and report what became of each."""
+        _refuse_unknown_parameters(request, ())
+        # A session's CSRF check reads a multipart body first, which then parses as empty here.
+        if is_form_media_type(request.content_type):
+            raise UnsupportedMediaType(request.content_type)
+        batch = UsernameReplacementRequestSerializer(data=request.data)
+        batch.is_valid(raise_exception=True)
+        # The error envelope answers a failure, so the request's own transaction would commit.
+        with transaction.atomic():
+            results = [_replace_username(*mapping) for mapping in batch.validated_data["username_mappings"]]
         return Response(self.get_serializer({"results": results}).data)
