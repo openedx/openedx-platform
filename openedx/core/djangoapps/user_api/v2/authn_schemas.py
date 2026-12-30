@@ -421,3 +421,33 @@ PASSWORD_RESET_FORM_RESPONSES = {
     200: OpenApiResponse(FORM_DESCRIPTION, description="The form a password reset is asked for with."),
     406: NOT_ACCEPTABLE,
 }
+
+TOKEN_VALIDATION_REQUEST = read_in_every_form({
+    "type": "object",
+    "properties": {
+        "token": {"type": "string", "description": "The token the password reset email carries."},
+    },
+})
+
+TOKEN_VALIDATION_RESPONSES = {
+    200: OpenApiResponse(
+        {
+            "type": "object",
+            "properties": {"is_valid": {"type": "boolean", "description": "Whether the token is valid."}},
+            "required": ["is_valid"],
+        },
+        description="Whether the token is valid, for this caller. A token that cannot be read is not.",
+    ),
+    400: OpenApiResponse(REFUSAL, description="The body could not be parsed."),
+    401: OpenApiResponse(REFUSAL, description="The credentials sent could not be read, or have expired."),
+    403: OpenApiResponse(
+        REFUSAL,
+        description=(
+            "A caller signed in with a session sent no valid CSRF token, or the JWT sent was issued to a "
+            "restricted application."
+        ),
+    ),
+    406: NOT_ACCEPTABLE,
+    415: UNREADABLE_BODY,
+    429: OpenApiResponse(REFUSAL, description="Too many tokens were checked; `detail` says when to try again."),
+}
