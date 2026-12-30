@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from functools import partial
 from urllib.parse import urljoin
 
@@ -32,6 +33,7 @@ from common.djangoapps.util.json_request import JsonResponse
 from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
 from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.djangoapps.contentserver.caching import del_cached_content
+from openedx.core.djangoapps.contentstore_shim import api as asset_backend_api
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.user_api.models import UserPreference
 from xmodule.contentstore.content import StaticContent  # pylint: disable=wrong-import-order
@@ -567,6 +569,7 @@ def _upload_asset(request, course_key):
     # here. We're just imposing the Location string formatting expectations to
     # keep things a bit more consistent
     upload_file = request.FILES['file']
+    _normalize_uploaded_file_name(course_key, upload_file)
 
     try:
         content = update_course_run_asset(course_key, upload_file)
@@ -590,6 +593,22 @@ def _upload_asset(request, course_key):
         ),
         'msg': _('Upload completed')
     })
+
+
+def _normalize_uploaded_file_name(course_key, upload_file):
+    """
+    Convert the name of the uploaded file to Unicode Normalization Form C (NFC),
+    if the course's Files are stored in openedx_content.
+
+    Otherwise, names that look identical could be different files, depending on
+    which form the user's computer uses, and the original filename couldn't be
+    used as the path of the Asset, since those must be NFC-normalized.
+
+    Courses that use the legacy contentstore keep their existing behavior, so
+    that uploading a new version of an existing file still replaces it.
+    """
+    if asset_backend_api.get_course_asset_backend_status(course_key) == asset_backend_api.Status.MIGRATED:
+        upload_file.name = unicodedata.normalize('NFC', upload_file.name)
 
 
 def _get_error_if_course_does_not_exist(course_key):  # pylint: disable=missing-function-docstring
@@ -713,7 +732,19 @@ def update_asset(request, course_key, asset_key):
 
 
 def _save_content_to_trash(content):
-    """saves the content to trash"""
+    """
+    Save a copy of the content to the (deprecated) trashcan store, before it is
+    deleted.
+
+    This is skipped for courses whose Files aren't in the legacy contentstore.
+    The trashcan is always a legacy store, and unless it's configured with its
+    own bucket it's the same GridFS bucket as the legacy contentstore, so this
+    would add the deleted file to the legacy contentstore. Those courses don't
+    need the trashcan anyway: openedx_content keeps the history of each file.
+    """
+    status = asset_backend_api.get_course_asset_backend_status(content.location.course_key)
+    if status != asset_backend_api.Status.LEGACY:
+        return
     contentstore('trashcan').save(content)
 
 

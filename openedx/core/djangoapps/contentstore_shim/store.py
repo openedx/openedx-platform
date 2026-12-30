@@ -25,6 +25,7 @@ from openedx_content.api import AssetPermissions
 from openedx_content.models_api import Asset, AssetVersion, LearningPackage, Media, MediaType
 
 from xmodule.contentstore.content import ContentStore, ContentStoreAsset, StaticContent, StaticContentStream
+from xmodule.contentstore.routing import copy_course_assets_between_stores
 from xmodule.exceptions import NotFoundError
 from xmodule.modulestore.django import ASSET_IGNORE_REGEX
 from xmodule.util.sandboxing import course_code_library_asset_name
@@ -93,7 +94,8 @@ class VersionedContentStoreShim(ContentStore):
 
     * ``legacy_flat_path`` is exactly the ``AssetKey`` name, and never changes.
     * ``title`` is exactly the ``displayname``, with no Unicode normalization.
-      Each save can change it.
+      Each save can change it. (Studio's upload view does NFC-normalize the
+      names of uploaded files, before saving them.)
     * ``path`` is set when the asset is first saved, and never changes. It's the
       first of these which is a valid ``Asset.path`` and corresponds to the
       ``AssetKey``:
@@ -178,6 +180,11 @@ class VersionedContentStoreShim(ContentStore):
         user uploads ``photo.png``, the only result may be ``Photo.png``. Then
         the MFE finds no conflict, and the upload replaces ``photo.png``. (The
         old version is still in the asset's history.)
+
+        The same happens if the user's file has a name that isn't NFC-normalized,
+        like ``"cafe\\u0301.txt"``: the upload view normalizes the name before
+        saving it, so it's never exactly the same as the ``displayname``. Only
+        option 2 below fixes this case (or the MFE could normalize the names).
 
         Options for fixing this:
 
@@ -447,11 +454,7 @@ class VersionedContentStoreShim(ContentStore):
         self._delete_assets(learning_package_id, assets)
 
     def copy_all_course_assets(self, source_course_key: CourseKey, dest_course_key: CourseKey) -> None:
-        assets, _count = self.get_all_content_for_course(source_course_key)
-        for asset in assets:
-            content = self.find(asset["asset_key"])
-            content.location = dest_course_key.make_asset_key("asset", content.location.path)
-            self.save(content)
+        copy_course_assets_between_stores(self, source_course_key, self, dest_course_key)
 
     # Methods that act on all courses
 

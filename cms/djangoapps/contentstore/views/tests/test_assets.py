@@ -26,6 +26,8 @@ from cms.djangoapps.contentstore.views import assets
 from common.djangoapps.static_replace import replace_static_urls
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.authz.tests.mixins import CourseAuthzTestMixin
+from openedx.core.djangoapps.contentstore_shim.models import CourseAssetBackend
+from openedx.core.djangoapps.contentstore_shim.tests.utils import set_course_asset_backend_status_for_test
 from xmodule.contentstore.content import StaticContent  # pylint: disable=wrong-import-order
 from xmodule.contentstore.django import contentstore  # pylint: disable=wrong-import-order
 from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
@@ -45,11 +47,23 @@ class AssetsTestCase(CourseTestCase):
     """
 
     MODULESTORE = TEST_DATA_SPLIT_MODULESTORE
+    # Set to True in subclasses to store the course's Files in openedx_content instead of the legacy contentstore.
+    MIGRATED_COURSE = False
 
     def setUp(self):
         super().setUp()
         self.course = CourseFactory(default_store='split')
         self.url = reverse_course_url('assets_handler', self.course.id)
+        if self.MIGRATED_COURSE:
+            set_course_asset_backend_status_for_test(self.course.id, CourseAssetBackend.Status.MIGRATED)
+            self.addCleanup(self._assert_no_legacy_assets)
+
+    def _assert_no_legacy_assets(self):
+        """
+        Check that none of the migrated course's Files went to the legacy store.
+        """
+        _assets, count = contentstore().legacy_store.get_all_content_for_course(self.course.id)
+        assert count == 0
 
     def upload_asset(self, name="asset-1", asset_type='text'):
         """
@@ -400,6 +414,30 @@ class UploadTestCase(AssetsTestCase):
         })
         self.assertEqual(resp.status_code, status_code)  # noqa: PT009
 
+    def test_unicode_normalization(self):
+        """
+        File names are only NFC-normalized if the course's Files are stored in
+        openedx_content.
+        """
+        nfc_name, nfd_name = "caf\u00e9 \ufb01", "cafe\u0301 \ufb01"  # The "fi" ligature is not changed by NFC
+        if self.MIGRATED_COURSE:
+            expected_name, expected_key_name = f"{nfc_name}.txt", "caf\u00e9_\ufb01.txt"
+        else:
+            expected_name, expected_key_name = f"{nfd_name}.txt", "cafe__\ufb01.txt"
+
+        resp = self.upload_asset(nfd_name)
+        assert resp.status_code == 200
+        asset = resp.json()["asset"]
+        assert asset["display_name"] == expected_name
+        assert AssetKey.from_string(asset["id"]).path == expected_key_name
+        assert contentstore().find(AssetKey.from_string(asset["id"])).name == expected_name
+
+        # Uploading the same name in NFC replaces the file if the course is migrated; otherwise it's a separate file.
+        resp = self.upload_asset(nfc_name)
+        assert resp.status_code == 200
+        _assets, count = contentstore().get_all_content_for_course(self.course.id)
+        assert count == (1 if self.MIGRATED_COURSE else 2)
+
 
 class DownloadTestCase(AssetsTestCase):
     """
@@ -554,6 +592,25 @@ class DeleteAssetTestCase(AssetsTestCase):
             'assets_handler', self.course.id, kwargs={'asset_key_string': self.uploaded_id})
         resp = self.client.delete(test_url, HTTP_ACCEPT="application/json")
         self.assertEqual(resp.status_code, 204)  # noqa: PT009
+
+    def test_delete_asset_trashcan(self):
+        """
+        A deleted file is saved to the trashcan, but only if the course's Files
+        are in the legacy contentstore.
+
+        The trashcan is a legacy store, so saving a migrated course's file
+        there would put the deleted file in the legacy contentstore.
+        """
+        test_url = reverse_course_url(
+            'assets_handler', self.course.id, kwargs={'asset_key_string': self.uploaded_id})
+        resp = self.client.delete(test_url, HTTP_ACCEPT="application/json")
+        assert resp.status_code == 204
+        assert contentstore().find(self.asset_location, throw_on_not_found=False) is None
+        trashed = contentstore('trashcan').find(self.asset_location, throw_on_not_found=False)
+        if self.MIGRATED_COURSE:
+            assert trashed is None
+        else:
+            assert trashed is not None
 
     def test_delete_image_type_asset(self):
         """ Tests deletion of image type asset """
@@ -752,3 +809,32 @@ class AssetsEndpointsAuthzTestCase(CourseAuthzTestMixin, AssetsTestCase):
         # DELETE assets_handler forbidden
         resp = self._delete_asset(client)
         self.assertEqual(resp.status_code, 403)  # noqa: PT009
+
+
+class MigratedPaginationTestCase(PaginationTestCase):  # pylint: disable=test-inherits-tests
+    """
+    The pagination, sorting and filtering tests, for a course whose Files are
+    stored in openedx_content.
+    """
+    MIGRATED_COURSE = True
+
+
+class MigratedUploadTestCase(UploadTestCase):  # pylint: disable=test-inherits-tests
+    """
+    The upload tests, for a course whose Files are stored in openedx_content.
+    """
+    MIGRATED_COURSE = True
+
+
+class MigratedDownloadTestCase(DownloadTestCase):  # pylint: disable=test-inherits-tests
+    """
+    The download tests, for a course whose Files are stored in openedx_content.
+    """
+    MIGRATED_COURSE = True
+
+
+class MigratedDeleteAssetTestCase(DeleteAssetTestCase):  # pylint: disable=test-inherits-tests
+    """
+    The delete tests, for a course whose Files are stored in openedx_content.
+    """
+    MIGRATED_COURSE = True
