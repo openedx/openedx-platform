@@ -22,7 +22,7 @@ class BlocksAPITransformer(BlockStructureTransformer):
     Contained Transformers (processed in this order):
         StudentViewTransformer
         BlockCountsTransformer
-        BlockDepthTransformer
+        BlockDepthTransformer (only when depth or nav_depth is given)
         BlockNavigationTransformer
         VideoBlockStreamPriorityTransformer
         ExtraFieldsTransformer
@@ -79,7 +79,11 @@ class BlocksAPITransformer(BlockStructureTransformer):
         """
         StudentViewTransformer(self.requested_student_view_data).transform(usage_info, block_structure)
         BlockCountsTransformer(self.block_types_to_count).transform(usage_info, block_structure)
-        BlockDepthTransformer(self.depth).transform(usage_info, block_structure)
+        # Block depths are only used to limit the depth of the structure and
+        # by BlockNavigationTransformer when nav_depth is set, so don't
+        # compute them for every block unless one of those was asked for.
+        if self.depth is not None or self.nav_depth is not None:
+            BlockDepthTransformer(self.depth).transform(usage_info, block_structure)
         BlockNavigationTransformer(self.nav_depth).transform(usage_info, block_structure)
         VideoBlockURLTransformer().transform(usage_info, block_structure)
         VideoBlockStreamPriorityTransformer().transform(usage_info, block_structure)
