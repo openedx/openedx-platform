@@ -91,9 +91,9 @@ class UrlResetPerClassMixin(UrlResetMixin):
         # Done here and not in setUpClass because setUpClassAndTestData() calls
         # past the setUpClass of any mixin listed before SharedModuleStoreTestCase.
         cls = type(self)
-        if '_urls_are_reset' not in cls.__dict__:
-            cls._urls_are_reset = True
-            cls.addClassCleanup(delattr, cls, '_urls_are_reset')
+        if 'urls_are_reset' not in cls.__dict__:
+            cls.urls_are_reset = True
+            cls.addClassCleanup(delattr, cls, 'urls_are_reset')
             self.reset_urls()
 
 

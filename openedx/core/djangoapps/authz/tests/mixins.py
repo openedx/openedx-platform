@@ -43,6 +43,7 @@ class AuthzTestMixin:
 
     @classmethod
     def setUpTestData(cls):
+        """Seed the policies once for the whole class."""
         super().setUpTestData()
         # The policies are the same for every test and take thousands of queries
         # to write, so write them once per class. Each test still starts from
