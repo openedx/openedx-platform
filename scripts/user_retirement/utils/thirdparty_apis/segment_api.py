@@ -8,7 +8,6 @@ import traceback
 import backoff
 import requests
 from simplejson.errors import JSONDecodeError
-from six import text_type
 
 # Maximum number of tries on Segment API calls
 MAX_TRIES = 4
@@ -141,7 +140,7 @@ class SegmentApi:
         else:
             val = learner[key]
 
-        return text_type(val)
+        return str(val)
 
     def _send_regulation_request(self, params):
         """
@@ -166,8 +165,8 @@ class SegmentApi:
             LOG.exception(exc)
             err = u'Error was encountered for params: {} \n\n Response: {}'.format(  # noqa: UP025, UP032
                 params,
-                text_type(resp_json)
-            ).encode('utf-8')
+                str(resp_json)
+            )
             LOG.error(err)
 
             raise Exception(err)  # noqa: B904
@@ -280,4 +279,4 @@ class SegmentApi:
         """
         resp = self._call_segment_get(BULK_REGULATE_STATUS_URL.format(self.workspace_slug, bulk_delete_id))
         resp_json = resp.json()
-        LOG.info(text_type(resp_json))
+        LOG.info(str(resp_json))

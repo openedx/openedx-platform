@@ -37,7 +37,6 @@
             'backbone.associations': 'js/vendor/backbone-associations-min',
             'backbone.paginator': 'common/js/vendor/backbone.paginator',
             'backbone-super': 'js/vendor/backbone-super',
-            'jasmine-imagediff': 'js/vendor/jasmine-imagediff',
             'URI': 'js/vendor/URI.min',
             'draggabilly': 'js/vendor/draggabilly'
         },
@@ -141,7 +140,6 @@
             'URI': {
                 exports: 'URI'
             },
-            'jasmine-imagediff': {},
             'common/js/spec_helpers/jasmine-extensions': {
                 deps: ['jquery']
             },

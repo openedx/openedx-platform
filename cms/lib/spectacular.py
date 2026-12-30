@@ -4,7 +4,7 @@ import re
 
 from drf_spectacular.openapi import AutoSchema
 
-# Legacy operations superseded by a conforming address under /api/authoring/.
+# Legacy operations superseded by a conforming address, under /api/authoring/ or another standardized API.
 # A route whose regex makes its final character optional is listed in the
 # truncated spelling as well as the full one: both addresses resolve, and
 # which one the generator emits depends on how it renders that regex.
@@ -28,6 +28,20 @@ SUPERSEDED_PATHS = (
     # → /api/authoring/v1/courses/{course_key}/previous_run_link_update/
     "/api/contentstore/v0/rerun_link_update/{course_id}",
     "/api/contentstore/v0/rerun_link_update_status/{course_id}",
+    # → /api/authoring/v1/custom_pages/?course_key={course_key}
+    "/api/contentstore/v0/tabs/{course_id}",
+    # → /api/authoring/v1/courses/{course_key}/custom_page_order/
+    "/api/contentstore/v0/tabs/{course_id}/reorder",
+    # → PATCH /api/course_apps/v1/apps/{course_id} (the course apps API)
+    "/api/contentstore/v0/tabs/{course_id}/settings",
+    "/api/contentstore/v1/course_rerun/{course_id}",  # → /api/authoring/v2/courses/{course_key}/rerun_defaults/
+    "/api/contentstore/v1/course_settings/{course_id}",  # → /api/authoring/v2/courses/{course_key}/settings/
+    # Removal of these two is tracked in
+    # https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833
+    # → /api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/
+    "/api/contentstore/v1/videos/{course_id}/{edx_video_id}/usage",
+    # → /api/authoring/v2/courses/{course_key}/videos_archive/
+    "/api/contentstore/v1/videos/{course_id}/download",
 )
 
 # Legacy addresses of APIs migrated to /api/authoring/, marked deprecated for

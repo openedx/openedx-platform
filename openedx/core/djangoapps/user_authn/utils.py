@@ -50,12 +50,20 @@ def is_safe_login_or_logout_redirect(redirect_to, request_host, dot_client_id, r
 
     redirect_to = _remove_unsafe_bytes_from_url(redirect_to)
 
-    # Allow OAuth2 clients to redirect back to their site after logout.
+    # Allow OAuth2 clients to redirect back to their site after logout. Only
+    # authorization-code clients have a site to return a browser to; other grant
+    # types (e.g. client-credentials applications that users can self-register)
+    # must never contribute a redirect target, or their owner-chosen redirect
+    # URIs become an open redirect from login/logout.
     if dot_client_id:
         application = Application.objects.filter(client_id=dot_client_id).first()
         # redirect_uris is a single space-separated string, so it has to be split
         # before testing membership: only an exact match of a registered URI counts.
-        if application and redirect_to in application.redirect_uris.split():
+        if (
+            application
+            and application.authorization_grant_type == Application.GRANT_AUTHORIZATION_CODE
+            and redirect_to in application.redirect_uris.split()
+        ):
             login_redirect_whitelist.add(urlparse(redirect_to).netloc)
 
     url_has_allowed_host_and_scheme = http.url_has_allowed_host_and_scheme(

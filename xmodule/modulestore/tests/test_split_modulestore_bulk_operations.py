@@ -6,14 +6,19 @@ Tests for bulk operations in Split Modulestore.
 
 import copy
 import unittest
-from unittest.mock import MagicMock, Mock, call
+from unittest.mock import MagicMock, Mock, call, patch
 
 import ddt
+import pytest
 from bson.objectid import ObjectId
 from opaque_keys.edx.locator import CourseLocator
+from pymongo.errors import OperationFailure
 
+from xmodule.modulestore.django import SignalHandler
 from xmodule.modulestore.split_mongo.mongo_connection import MongoPersistenceBackend
 from xmodule.modulestore.split_mongo.split import SplitBulkWriteMixin
+from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
+from xmodule.modulestore.tests.factories import CourseFactory
 
 VERSION_GUID_DICT = {
     'SAMPLE_VERSION_GUID': 'deadbeef1234' * 2,
@@ -647,3 +652,71 @@ class TestBulkWriteMixinOpenAfterPrevTransaction(TestBulkWriteMixinOpen, TestBul
     Test that operations on with an open transaction aren't affected by a previously executed transaction
     """
     pass  # pylint: disable=unnecessary-pass
+
+
+class TestBulkWriteMixinFailures(TestBulkWriteMixin):
+    """
+    A bulk operation that fails while it ends must not leave its record for the next one on the thread.
+    """
+
+    def assert_no_record(self):
+        assert self.course_key.replace(branch=None, version_guid=None) not in self.bulk._active_bulk_ops.records
+
+    def test_failed_write(self):
+        self.conn.insert_structure.side_effect = OperationFailure('write failed')
+        self.bulk._begin_bulk_operation(self.course_key)
+        self.bulk.update_structure(self.course_key, self.structure)
+        with pytest.raises(OperationFailure):
+            self.bulk._end_bulk_operation(self.course_key)
+        self.assert_no_record()
+
+        # The next bulk operation starts fresh and has nothing left to write.
+        self.conn.reset_mock()
+        self.conn.insert_structure.side_effect = None
+        self.bulk._begin_bulk_operation(self.course_key)
+        self.bulk._end_bulk_operation(self.course_key)
+        self.assertConnCalls(call.get_course_index(self.course_key, ignore_case=False))
+
+    def test_failed_pre_publish_signal(self):
+        self.bulk.send_pre_publish_signal = Mock(side_effect=OperationFailure('signal failed'))
+        self.bulk._begin_bulk_operation(self.course_key)
+        with pytest.raises(OperationFailure):
+            self.bulk._end_bulk_operation(self.course_key)
+        self.assert_no_record()
+
+
+class TestFailedBulkWriteInStore(ModuleStoreTestCase):
+    """
+    After a bulk operation fails to save, the next one on the same course must not see its work.
+    """
+
+    ENABLED_SIGNALS = ['course_published']
+
+    def test_next_bulk_operation_does_not_see_the_failed_one(self):
+        course = CourseFactory.create()
+        split = self.store._get_modulestore_for_courselike(course.id)  # pylint: disable=protected-access
+
+        loaded = []
+
+        def edit_and_publish():
+            with self.store.bulk_operations(course.id):
+                block = self.store.get_item(course.location)
+                loaded.append(block)
+                block.display_name = 'Not saved'
+                self.store.update_item(block, self.user.id)
+                self.store.publish(course.location, self.user.id)
+
+        with patch.object(split.db_connection, 'insert_structure', side_effect=OperationFailure('write failed')):
+            with pytest.raises(OperationFailure):
+                edit_and_publish()
+        assert course.id.replace(branch=None, version_guid=None) not in split._active_bulk_ops.records
+
+        receiver = Mock()
+        SignalHandler.course_published.connect(receiver, weak=False)
+        self.addCleanup(SignalHandler.course_published.disconnect, receiver)
+        with self.store.bulk_operations(course.id):
+            block = self.store.get_item(course.location)
+
+        receiver.assert_not_called()
+        assert block is not loaded[0]
+        assert block.display_name != 'Not saved'

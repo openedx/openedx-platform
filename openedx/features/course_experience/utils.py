@@ -4,6 +4,7 @@ Common utilities for the course experience, including course outline.
 
 from django.utils import timezone
 from opaque_keys.edx.keys import CourseKey
+from rest_framework.reverse import reverse
 
 from common.djangoapps.student.models import CourseEnrollment
 from lms.djangoapps.course_api.blocks.api import get_blocks
@@ -18,6 +19,8 @@ from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-impo
 def get_course_outline_block_tree(request, course_id, user=None, allow_start_dates_in_future=False):  # pylint: disable=too-many-statements
     """
     Returns the root block of the course outline, with children as blocks.
+
+    Blocks inside units (see recurse_add_lms_web_url) don't have an lms_web_url.
 
     allow_start_dates_in_future (bool): When True, will allow blocks to be
             returned that can bypass the StartDateTransformer's filter to show
@@ -88,6 +91,26 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
             block['all_denial_reasons'] = child_denial_reasons
         return child_denial_reasons
 
+    def recurse_add_lms_web_url(block, in_subsection=False, in_unit=False):
+        """
+        Add 'lms_web_url' to every block that isn't inside a unit of a subsection.
+
+        The outline only links to subsections, units and the blocks above them. Most
+        blocks in a course are inside units, and calling reverse() for all of them is slow.
+        """
+        if in_subsection and in_unit:
+            return
+        if 'lms_web_url' not in block:
+            block['lms_web_url'] = reverse(
+                'jump_to',
+                kwargs={'course_id': str(course_key), 'location': block['id']},
+                request=request,
+            )
+        in_subsection = in_subsection or block['type'] == 'sequential'
+        in_unit = in_unit or block['type'] == 'vertical'
+        for child in block.get('children', []):
+            recurse_add_lms_web_url(child, in_subsection, in_unit)
+
     course_key = CourseKey.from_string(course_id)
     course_usage_key = modulestore().make_course_usage_key(course_key)
 
@@ -95,7 +118,6 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
         request,
         course_usage_key,
         user=user,
-        nav_depth=3,
         requested_fields=[
             'children',
             'contains_gated_content',
@@ -119,6 +141,7 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
             'icon_class',
         ],
         allow_start_dates_in_future=allow_start_dates_in_future,
+        include_urls=False,
     )
 
     course_outline_root_block = all_blocks['blocks'].get(all_blocks['root'], None)
@@ -127,6 +150,7 @@ def get_course_outline_block_tree(request, course_id, user=None, allow_start_dat
         recurse_mark_scored(course_outline_root_block)
         recurse_num_graded_problems(course_outline_root_block)
         recurse_mark_auth_denial(course_outline_root_block)
+        recurse_add_lms_web_url(course_outline_root_block)
     return course_outline_root_block
 
 

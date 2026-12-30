@@ -12,6 +12,10 @@ from cms.djangoapps.contentstore.rest_api.v1.views.course_optimizer import (
     CourseLinkCheckViewSet,
     CoursePreviousRunLinkUpdateViewSet,
 )
+from cms.djangoapps.contentstore.rest_api.v1.views.custom_pages import (
+    CourseCustomPageOrderViewSet,
+    CourseCustomPagesViewSet,
+)
 from cms.djangoapps.contentstore.rest_api.v1.views.video_uploads import CourseVideoUploadsViewSet
 
 app_name = "authoring_v1"
@@ -69,5 +73,16 @@ urlpatterns = [
         "courses/<course_key:course_key>/previous_run_link_update/",
         CoursePreviousRunLinkUpdateViewSet.as_view({"get": "retrieve", "post": "create"}),
         name="course_previous_run_link_update",
+    ),
+    # The course is named by the required course_key query parameter.
+    path(
+        "custom_pages/",
+        CourseCustomPagesViewSet.as_view({"get": "list"}),
+        name="custom_page_list",
+    ),
+    path(
+        "courses/<course_key:course_key>/custom_page_order/",
+        CourseCustomPageOrderViewSet.as_view({"put": "update"}),
+        name="course_custom_page_order",
     ),
 ]

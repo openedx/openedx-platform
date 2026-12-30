@@ -94,6 +94,14 @@ function(
             var $subnav = $(this).find('.wrapper-nav-sub'),
                 $title = $(this).find('.title');
 
+            // An XBlock's actions menu is toggled by its own view (container.js,
+            // course_outline.js), and an item inside a dropdown has no dropdown of its
+            // own. Either can already be in the page at this point and match the
+            // selector: leave their clicks to their own handlers.
+            if (!$subnav.length || $(this).hasClass('action-actions-menu')) {
+                return;
+            }
+
             if ($subnav.hasClass('is-shown')) {
                 $subnav.removeClass('is-shown');
                 $title.removeClass('is-selected');

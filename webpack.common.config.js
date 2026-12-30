@@ -305,24 +305,6 @@ module.exports = Merge.merge({
                  * which define module types.
                  */
                 {
-                    test: /xmodule\/js\/common_static\/js\/vendor\/draggabilly.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/annotatable\/display.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
                     test: /xmodule\/js\/src\/collapsible.js/,
                     use: [
                         {
@@ -351,24 +333,6 @@ module.exports = Merge.merge({
                 },
                 {
                     test: /xmodule\/js\/src\/javascript_loader.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/problem\/edit.js/,
-                    use: [
-                        {
-                            loader: 'imports-loader',
-                            options: 'this=>window'
-                        }
-                    ]
-                },
-                {
-                    test: /xmodule\/js\/src\/raw\/edit\/metadata-only.js/,
                     use: [
                         {
                             loader: 'imports-loader',

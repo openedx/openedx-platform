@@ -116,6 +116,10 @@ EDX_PLATFORM_REVISION = REVISION_CONFIG.get('EDX_PLATFORM_REVISION', EDX_PLATFOR
 
 # Don't use a connection pool, since connections are dropped by ELB.
 BROKER_POOL_LIMIT = 0
+# The AMQP transport uses this as its socket connect timeout. kombu also uses it,
+# on every transport, as the total time a publish may spend on attempts to connect.
+# It is shorter than the Redis socket timeouts in BROKER_TRANSPORT_OPTIONS below,
+# so a publish to a Redis broker that doesn't answer gives up after its first attempt.
 BROKER_CONNECTION_TIMEOUT = 1
 
 # Each worker should only fetch one message at a time
@@ -266,6 +270,14 @@ try:
     BROKER_TRANSPORT_OPTIONS = {
         'fanout_patterns': True,
         'fanout_prefix': True,
+        # kombu's Redis transport defaults both socket timeouts to None, so a task
+        # publish from a request thread could hang forever on a broker that stops
+        # answering. Workers get these options too: without socket_timeout, a worker
+        # whose connection goes dead blocks on its next synchronous command, and
+        # kombu's health checks (health_check_interval) never get to run.
+        'socket_connect_timeout': 2,
+        'socket_timeout': 10,
+        'socket_keepalive': True,
         **_YAML_TOKENS.get('CELERY_BROKER_TRANSPORT_OPTIONS', {})
     }
 except TypeError as exc:

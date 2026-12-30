@@ -1210,6 +1210,12 @@ def get_block_info(
             include_ancestor_info=include_ancestor_info,
             include_children_predicate=include_children_predicate
         )
+        handout = getattr(xblock, "handout", None)
+        if handout:
+            # Where to download a video's handout from: a portable /static/ handout resolves to this course's file.
+            xblock_info["handout_url"] = replace_static_urls(
+                f'"{handout}"', None, course_id=xblock.location.course_key
+            )[1:-1]
         if include_publishing_info:
             add_container_page_publishing_info(xblock, xblock_info)
 

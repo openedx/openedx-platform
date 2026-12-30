@@ -184,7 +184,8 @@ def _get_asset_usage_path(course_key, assets):
             try:
                 if is_video_block:
                     handout = getattr(block, 'handout', '')
-                    if handout and asset_key_string in handout:
+                    # The video editor stores new handouts as portable /static/ paths.
+                    if handout and (asset_key_string in handout or handout == static_path):
                         usage_dict = {'display_location': '', 'url': ''}
                         xblock_display_name = getattr(block, 'display_name', '')
                         xblock_location = str(block.location)
