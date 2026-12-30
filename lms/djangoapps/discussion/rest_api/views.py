@@ -15,7 +15,7 @@ from forum import api as forum_api
 from opaque_keys.edx.keys import CourseKey
 from rest_framework import permissions, status
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.exceptions import ParseError, UnsupportedMediaType
+from rest_framework.exceptions import ParseError, PermissionDenied, UnsupportedMediaType
 from rest_framework.parsers import JSONParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -28,8 +28,12 @@ from lms.djangoapps.course_goals.models import UserActivity
 from lms.djangoapps.discussion.django_comment_client import settings as cc_settings
 from lms.djangoapps.discussion.django_comment_client.utils import get_group_id_for_comments_service
 from lms.djangoapps.discussion.rate_limit import is_content_creation_rate_limited
-from lms.djangoapps.discussion.rest_api.permissions import IsAllowedToBulkDelete
-from lms.djangoapps.discussion.rest_api.tasks import delete_course_post_for_user
+from lms.djangoapps.discussion.rest_api.permissions import (
+    CanManageDeletedContent,
+    IsAllowedToBulkDelete,
+    can_manage_deleted_content,
+)
+from lms.djangoapps.discussion.rest_api.tasks import delete_course_post_for_user, restore_course_post_for_user
 from lms.djangoapps.discussion.toggles import ONLY_VERIFIED_USERS_CAN_POST
 from lms.djangoapps.instructor.access import update_forum_role
 from openedx.core.djangoapps.discussions.config.waffle import ENABLE_NEW_STRUCTURE_DISCUSSIONS
@@ -54,12 +58,14 @@ from ..rest_api.api import (
     get_course_discussion_user_stats,
     get_course_topics,
     get_course_topics_v2,
+    get_deleted_content,
     get_learner_active_thread_list,
     get_response_comments,
     get_thread,
     get_thread_list,
     get_user_comments,
     get_v2_course_topics_as_v1,
+    restore_content,
     update_comment,
     update_thread,
 )
@@ -69,6 +75,7 @@ from ..rest_api.forms import (
     CourseActivityStatsForm,
     CourseDiscussionRolesForm,
     CourseDiscussionSettingsForm,
+    DeletedContentListGetForm,
     ThreadListGetForm,
     TopicListGetForm,
     UserCommentListGetForm,
@@ -80,6 +87,7 @@ from ..rest_api.serializers import (
     DiscussionRolesListSerializer,
     DiscussionRolesSerializer,
     DiscussionTopicSerializerV2,
+    RestoreContentSerializer,
     TopicOrdering,
 )
 from .utils import (
@@ -667,7 +675,8 @@ class ThreadViewSet(DeveloperErrorViewMixin, ViewSet):
         """
         requested_fields = request.GET.get('requested_fields')
         course_id = request.GET.get('course_id')
-        return Response(get_thread(request, thread_id, requested_fields, course_id))
+        show_deleted = request.GET.get('show_deleted', 'false').lower() == 'true'
+        return Response(get_thread(request, thread_id, requested_fields, course_id, show_deleted))
 
     def create(self, request):
         """
@@ -1009,7 +1018,8 @@ class CommentViewSet(DeveloperErrorViewMixin, ViewSet):
             form.cleaned_data["page_size"],
             form.cleaned_data["flagged"],
             form.cleaned_data["requested_fields"],
-            form.cleaned_data["merge_question_type_responses"]
+            form.cleaned_data["merge_question_type_responses"],
+            form.cleaned_data["show_deleted"],
         )
 
     def list_by_user(self, request):
@@ -1043,6 +1053,7 @@ class CommentViewSet(DeveloperErrorViewMixin, ViewSet):
             form.cleaned_data["page"],
             form.cleaned_data["page_size"],
             form.cleaned_data["requested_fields"],
+            form.cleaned_data["show_deleted"],
         )
 
     def create(self, request):
@@ -1546,6 +1557,24 @@ class CourseDiscussionRolesAPIView(DeveloperErrorViewMixin, APIView):
         return Response(serializer.data)
 
 
+def _get_course_ids_for_bulk_action(request, course_id):
+    """
+    Return the IDs of the courses that a bulk delete or restore applies to.
+
+    This is only the given course, or also the requester's other courses of the same
+    org if the "course_or_org" query parameter is "org".
+    """
+    course_or_org = request.GET.get("course_or_org", "course")
+    if course_or_org not in ["course", "org"]:
+        raise BadRequest("course_or_org must be either 'course' or 'org'.")
+    course_ids = {course_id}
+    if course_or_org == "org":
+        org_id = CourseKey.from_string(course_id).org
+        enrollments = CourseEnrollment.objects.filter(user=request.user).values_list('course_id', flat=True)
+        course_ids |= {str(c_id) for c_id in enrollments if c_id.org == org_id}
+    return list(course_ids)
+
+
 class BulkDeleteUserPosts(DeveloperErrorViewMixin, APIView):
     """
     **Use Cases**
@@ -1578,21 +1607,8 @@ class BulkDeleteUserPosts(DeveloperErrorViewMixin, APIView):
         if (not username) or (not course_id):
             raise BadRequest("username and course_id are required.")
         course_or_org = request.GET.get("course_or_org", "course")
-        if course_or_org not in ["course", "org"]:
-            raise BadRequest("course_or_org must be either 'course' or 'org'.")
-
+        course_ids = _get_course_ids_for_bulk_action(request, course_id)
         user = get_object_or_404(User, username=username)
-        course_ids = [course_id]
-        if course_or_org == "org":
-            org_id = CourseKey.from_string(course_id).org
-            enrollments = CourseEnrollment.objects.filter(user=request.user).values_list('course_id', flat=True)
-            course_ids.extend([
-                str(c_id)
-                for c_id in enrollments
-                if c_id.org == org_id
-            ])
-            course_ids = list(set(course_ids))
-            log.info(f"<<Bulk Delete>> {username} enrolled in {enrollments}")
         log.info(f"<<Bulk Delete>> Posts for {username} in {course_ids} - for {course_or_org} {course_id}")
 
         thread_count = 0
@@ -1606,6 +1622,7 @@ class BulkDeleteUserPosts(DeveloperErrorViewMixin, APIView):
         if execute_task:
             event_data = {
                 "triggered_by": request.user.username,
+                "triggered_by_user_id": str(request.user.id),
                 "username": username,
                 "course_or_org": course_or_org,
                 "course_key": course_id,
@@ -1617,3 +1634,236 @@ class BulkDeleteUserPosts(DeveloperErrorViewMixin, APIView):
             {"comment_count": comment_count, "thread_count": thread_count},
             status=status.HTTP_202_ACCEPTED
         )
+
+
+class BulkRestoreUserPosts(DeveloperErrorViewMixin, APIView):
+    """
+    **Use Cases**
+        A privileged user that can restore all soft-deleted posts and comments made by a user.
+        It returns expected number of comments and threads that will be restored
+
+    **Example Requests**:
+        POST /api/discussion/v1/bulk_restore_user_posts/{course_id}
+        Query Parameters:
+            username: The username of the user whose posts are to be restored
+            course_id: Course id for which posts are to be restored
+            execute: If True, runs restoration task
+            course_or_org: If 'course', restores posts in the course. If 'org', also restores posts in the other
+                courses of the org that the requester is enrolled in and can restore content in.
+
+    **Example Response**:
+        {"comment_count": 3, "thread_count": 1}
+    """
+
+    authentication_classes = (
+        JwtAuthentication, BearerAuthentication, SessionAuthentication,
+    )
+    permission_classes = (permissions.IsAuthenticated, CanManageDeletedContent)
+
+    @extend_schema(
+        request=None,
+        parameters=[
+            OpenApiParameter("course_id", OpenApiTypes.STR, OpenApiParameter.PATH, description="Course ID"),
+            OpenApiParameter(
+                "username",
+                OpenApiTypes.STR,
+                OpenApiParameter.QUERY,
+                required=True,
+                description="The user whose deleted content to restore",
+            ),
+            OpenApiParameter(
+                "course_or_org",
+                OpenApiTypes.STR,
+                OpenApiParameter.QUERY,
+                description="Restore content in the course (course) or in the courses of its org (org)",
+            ),
+            OpenApiParameter(
+                "execute",
+                OpenApiTypes.BOOL,
+                OpenApiParameter.QUERY,
+                description="Restore the content, instead of only counting it",
+            ),
+        ],
+        responses={
+            202: OpenApiResponse(description="The number of threads and comments to restore"),
+            400: OpenApiResponse(description="A parameter is missing or invalid"),
+            401: OpenApiResponse(description="The requester is not authenticated"),
+            403: OpenApiResponse(description="The requester can't restore content in the course"),
+            404: OpenApiResponse(description="The user does not exist"),
+        },
+    )
+    def post(self, request, course_id):
+        """
+        Implements the restore user posts endpoint.
+        """
+        username = request.GET.get("username", None)
+        execute_task = request.GET.get("execute", "false").lower() == "true"
+        if not username:
+            raise BadRequest("username is required.")
+        course_ids = [
+            cid for cid in _get_course_ids_for_bulk_action(request, course_id)
+            if can_manage_deleted_content(request.user, CourseKey.from_string(cid))
+        ]
+        user = get_object_or_404(User, username=username)
+
+        thread_count = 0
+        comment_count = 0
+        for cid in course_ids:
+            counts = forum_api.get_user_post_counts(user_id=str(user.id), course_id=cid, is_deleted=True)
+            thread_count += counts.get("thread_count", 0)
+            comment_count += counts.get("comment_count", 0)
+        log.info(f"<<Bulk Restore>> {username} in {course_ids} - Count thread {thread_count}, comment {comment_count}")
+
+        if execute_task:
+            event_data = {
+                "triggered_by": request.user.username,
+                "triggered_by_user_id": str(request.user.id),
+                "username": username,
+                "course_or_org": request.GET.get("course_or_org", "course"),
+                "course_key": course_id,
+            }
+            restore_course_post_for_user.apply_async(
+                args=(user.id, username, course_ids, event_data),
+            )
+        return Response(
+            {"comment_count": comment_count, "thread_count": thread_count},
+            status=status.HTTP_202_ACCEPTED
+        )
+
+
+class DeletedContentView(DeveloperErrorViewMixin, APIView):
+    """
+    **Use Cases**
+        A privileged user that can see the soft-deleted threads, responses and comments in
+        a course, most recently deleted first.
+
+    **Example Requests**:
+        GET /api/discussion/v1/deleted_content/{course_id}?username=learner&page=1&page_size=10
+
+        Query Parameters:
+            username: Only return content by this user. Their anonymous content is left out.
+            page: The (1-indexed) page to retrieve (default is 1)
+            page_size: The number of items per page (default is 10, max is 100)
+            requested_fields: Additional fields to return, e.g. profile_image
+
+    **Response Values**:
+        A paginated list of threads and comments, as returned by the threads and comments
+        endpoints, with these additional fields:
+
+            content_type: "thread", "response" or "comment"
+            thread_title: The title of the thread that a response or comment is in
+            deleted_at: When the content was deleted
+            deleted_by: The username of the user who deleted the content
+            deleted_by_label: The role of the user who deleted the content
+    """
+
+    authentication_classes = (
+        JwtAuthentication, BearerAuthentication, SessionAuthentication,
+    )
+    permission_classes = (permissions.IsAuthenticated, CanManageDeletedContent)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("course_id", OpenApiTypes.STR, OpenApiParameter.PATH, description="Course ID"),
+            OpenApiParameter(
+                "username",
+                OpenApiTypes.STR,
+                OpenApiParameter.QUERY,
+                description="Only return content by this user, except their anonymous content",
+            ),
+            OpenApiParameter(
+                "page",
+                OpenApiTypes.INT,
+                OpenApiParameter.QUERY,
+                description="The page number, starting at 1",
+            ),
+            OpenApiParameter(
+                "page_size",
+                OpenApiTypes.INT,
+                OpenApiParameter.QUERY,
+                description="The number of items per page (default is 10, max is 100)",
+            ),
+            OpenApiParameter(
+                "requested_fields",
+                OpenApiTypes.STR,
+                OpenApiParameter.QUERY,
+                description="Additional fields to return, e.g. profile_image",
+            ),
+        ],
+        responses={
+            200: OpenApiResponse(description="A page of deleted threads, responses and comments"),
+            400: OpenApiResponse(description="A parameter is invalid"),
+            401: OpenApiResponse(description="The requester is not authenticated"),
+            403: OpenApiResponse(description="The requester can't see deleted content in the course"),
+            404: OpenApiResponse(description="The user, or the page, does not exist"),
+        },
+    )
+    def get(self, request, course_id):
+        """
+        Implements the GET method for the list of deleted content.
+        """
+        form = DeletedContentListGetForm(request.GET)
+        if not form.is_valid():
+            raise ValidationError(form.errors)
+        username = form.cleaned_data["username"]
+        return get_deleted_content(
+            request,
+            CourseKey.from_string(course_id),
+            get_object_or_404(User, username=username) if username else None,
+            form.cleaned_data["page"],
+            form.cleaned_data["page_size"],
+            form.cleaned_data["requested_fields"],
+        )
+
+
+class RestoreContentView(DeveloperErrorViewMixin, APIView):
+    """
+    **Use Cases**
+        A privileged user that can restore a soft-deleted thread, response or comment.
+        Content that was deleted together with a thread or a response is not restored with it.
+
+    **Example Requests**:
+        POST /api/discussion/v1/restore_content
+        {
+            "content_type": "thread",
+            "content_id": "123",
+            "course_id": "course-v1:edX+DemoX+Demo_Course"
+        }
+
+        content_type: "thread", "response" or "comment"
+
+    **Response Values**:
+        No content is returned. Returns 404 if there is no such deleted content in the course.
+    """
+
+    authentication_classes = (
+        JwtAuthentication, BearerAuthentication, SessionAuthentication,
+    )
+    permission_classes = (permissions.IsAuthenticated,)
+
+    @extend_schema(
+        request=RestoreContentSerializer,
+        responses={
+            204: OpenApiResponse(description="The content was restored"),
+            400: OpenApiResponse(description="A field is missing or invalid"),
+            401: OpenApiResponse(description="The requester is not authenticated"),
+            403: OpenApiResponse(description="The requester can't restore content in the course"),
+            404: OpenApiResponse(description="There is no such deleted content in the course"),
+        },
+    )
+    def post(self, request):
+        """
+        Implements the restore content endpoint.
+        """
+        serializer = RestoreContentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        course_key = serializer.validated_data["course_id"]
+        if not can_manage_deleted_content(request.user, course_key):
+            raise PermissionDenied
+        restore_content(
+            request,
+            course_key,
+            serializer.validated_data["content_type"],
+            serializer.validated_data["content_id"],
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)

@@ -2321,6 +2321,7 @@ class DeleteThreadTest(
         params = {
             "thread_id": self.thread_id,
             "course_id": str(self.course.id),
+            "deleted_by": str(self.user.id),
         }
         self.check_mock_called_with("delete_thread", -1, **params)
 
@@ -2501,6 +2502,7 @@ class DeleteCommentTest(
         params = {
             "comment_id": self.comment_id,
             "course_id": str(self.course.id),
+            "deleted_by": str(self.user.id),
         }
         self.check_mock_called_with("delete_comment", -1, **params)
 
@@ -4673,6 +4675,7 @@ class GetCourseTest(UrlResetMixin, SharedModuleStoreTestCase):
             'post_close_reasons': [{'code': 'test-close-reason', 'label': 'Test Close Reason'}],
             'show_discussions': True,
             'has_bulk_delete_privileges': False,
+            'can_restore_deleted_content': False,
             'is_notify_all_learners_enabled': False,
             'captcha_settings': {'enabled': False, 'site_key': None},
             'is_email_verified': True,

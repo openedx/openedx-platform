@@ -300,38 +300,6 @@ enterprise.HistoricalPendingEnterpriseCustomerUser:
   ".. pii_retirement:": "consumer_api"
 enterprise.HistoricalSystemWideEnterpriseUserRoleAssignment:
   ".. no_pii:": "No PII"
-forum.AbuseFlagger:
-  ".. no_pii:": "No PII"
-forum.Comment:
-  ".. pii:": "Forum comments may contain user-generated content and usernames."
-  ".. pii_types:": "username, biography"
-  ".. pii_retirement:": "local_api"
-forum.CommentThread:
-  ".. pii:": "Forum thread content may include user-generated text and usernames."
-  ".. pii_types:": "username, biography"
-  ".. pii_retirement:": "local_api"
-forum.CourseStat:
-  ".. no_pii:": "No PII"
-forum.EditHistory:
-  ".. pii:": "Forum edit history stores user-generated text and author identifiers."
-  ".. pii_types:": "username, biography"
-  ".. pii_retirement:": "local_api"
-forum.ForumUser:
-  ".. pii:": "Forum profile links and username data."
-  ".. pii_types:": "username"
-  ".. pii_retirement:": "local_api"
-forum.HistoricalAbuseFlagger:
-  ".. no_pii:": "No PII"
-forum.LastReadTime:
-  ".. no_pii:": "No PII"
-forum.MongoContent:
-  ".. no_pii:": "No PII"
-forum.ReadState:
-  ".. no_pii:": "No PII"
-forum.Subscription:
-  ".. no_pii:": "No PII"
-forum.UserVote:
-  ".. no_pii:": "No PII"
 lti_consumer.Lti1p3Passport:
   ".. pii:": "Stores third-party LTI service credentials and identifiers."
   ".. pii_types:": "password, external_service"

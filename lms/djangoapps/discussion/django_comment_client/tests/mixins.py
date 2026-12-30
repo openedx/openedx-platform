@@ -9,12 +9,16 @@ class MockForumApiMixin:
     """Mixin to mock forum_api across different test cases with a single mock instance."""
 
     users_map = {}
+    forum_api_patchers = []
 
     @classmethod
     def setUpClassAndForumMock(cls):
         """
         Set up the class and apply the forum_api mock.
         """
+        # A subclass may call this again after its parent did. Stop the patches of the
+        # parent first, because they would stay active after the tests otherwise.
+        cls.disposeForumMocks()
         cls.mock_forum_api = mock.Mock()
 
         patch_targets = [

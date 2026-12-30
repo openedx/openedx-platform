@@ -98,7 +98,9 @@ def delete_course_post_for_user(user_id, username, course_ids, event_data=None):
     threads_deleted = 0
     comments_deleted = 0
     for course_id in course_ids:
-        result = forum_api.delete_user_posts(user_id=str(user_id), course_id=course_id)
+        result = forum_api.delete_user_posts(
+            user_id=str(user_id), course_id=course_id, deleted_by=event_data.get("triggered_by_user_id")
+        )
         threads_deleted += result.get("thread_count", 0)
         comments_deleted += result.get("comment_count", 0)
     log.info(f"<<Bulk Delete>> Deleted {threads_deleted} posts and {comments_deleted} comments for {username} "
@@ -108,5 +110,29 @@ def delete_course_post_for_user(user_id, username, course_ids, event_data=None):
         "number_of_comments_deleted": comments_deleted,
     })
     event_name = 'edx.discussion.bulk_delete_user_posts'
+    tracker.emit(event_name, event_data)
+    segment.track('None', event_name, event_data)
+
+
+@shared_task
+def restore_course_post_for_user(user_id, username, course_ids, event_data=None):
+    """
+    Restores all soft-deleted posts for user in a course.
+    """
+    event_data = event_data or {}
+    log.info(f"<<Bulk Restore>> Restoring all posts for {username} in course {course_ids}")
+    threads_restored = 0
+    comments_restored = 0
+    for course_id in course_ids:
+        result = forum_api.restore_user_posts(user_id=str(user_id), course_id=course_id)
+        threads_restored += result.get("thread_count", 0)
+        comments_restored += result.get("comment_count", 0)
+    log.info(f"<<Bulk Restore>> Restored {threads_restored} posts and {comments_restored} comments for {username} "
+             f"in course {course_ids}")
+    event_data.update({
+        "number_of_posts_restored": threads_restored,
+        "number_of_comments_restored": comments_restored,
+    })
+    event_name = 'edx.discussion.bulk_restore_user_posts'
     tracker.emit(event_name, event_data)
     segment.track('None', event_name, event_data)

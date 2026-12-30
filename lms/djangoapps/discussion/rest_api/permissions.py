@@ -87,6 +87,10 @@ def get_editable_fields(cc_content: Union[Thread, Comment], context: Dict) -> Se
     # no edits, except 'abuse_flagged' and 'read' are allowed for thread
     # no edits, except 'abuse_flagged' is allowed for comment
 
+    if cc_content.get("is_deleted"):
+        # Deleted content has to be restored before it can be changed.
+        return set()
+
     is_thread = cc_content["type"] == "thread"
     is_comment = cc_content["type"] == "comment"
     has_moderation_privilege = context["has_moderation_privilege"]
@@ -141,7 +145,7 @@ def can_delete(cc_content, context):
     """
     Return True if the requester can delete the given content, False otherwise
     """
-    return _is_author_or_privileged(cc_content, context)
+    return not cc_content.get("is_deleted") and _is_author_or_privileged(cc_content, context)
 
 
 class IsStaffOrCourseTeamOrEnrolled(permissions.BasePermission):
@@ -224,3 +228,35 @@ class IsAllowedToBulkDelete(permissions.BasePermission):
 
         course_id = view.kwargs.get("course_id")
         return can_take_action_on_spam(request.user, course_id)
+
+
+def can_manage_deleted_content(user, course_key):
+    """
+    Return True if the user can see and restore soft-deleted content in the course.
+
+    Only roles in the given course count. A moderator or staff member of one course must
+    not get access to the deleted content of the other courses in the same org.
+    """
+    return (
+        GlobalStaff().has_user(user) or
+        Role.objects.filter(
+            users=user,
+            course_id=course_key,
+            name__in=[FORUM_ROLE_ADMINISTRATOR, FORUM_ROLE_MODERATOR],
+        ).exists() or
+        CourseAccessRole.objects.filter(
+            user=user, course_id=course_key, role__in=["instructor", "staff"]
+        ).exists()
+    )
+
+
+class CanManageDeletedContent(permissions.BasePermission):
+    """
+    Permission that checks if the user can see and restore deleted content in the course in the URL.
+    """
+
+    def has_permission(self, request, view):
+        """Returns true if the user can see and restore deleted content"""
+        return request.user.is_authenticated and can_manage_deleted_content(
+            request.user, CourseKey.from_string(view.kwargs["course_id"])
+        )

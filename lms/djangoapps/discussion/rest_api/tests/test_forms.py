@@ -204,7 +204,8 @@ class CommentListGetFormTest(FormTestMixin, PaginationTestMixin, TestCase):
             'page_size': 13,
             'flagged': False,
             'requested_fields': set(),
-            'merge_question_type_responses': False
+            'merge_question_type_responses': False,
+            'show_deleted': False,
         }
 
     def test_missing_thread_id(self):
