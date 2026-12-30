@@ -232,6 +232,41 @@ class TestItemBankForLms(ItemBankTestBase):
         # Check that get_content_titles() doesn't return titles for hidden/unused children
         assert len(self.item_bank.get_content_titles()) == 1
 
+    def _load_children_with(self, change_child):
+        """
+        Pass each child of self.item_bank through `change_child` after it's bound to the learner.
+        """
+        get_block = self.item_bank.runtime.get_block_for_descriptor
+
+        def get_changed_block(block):
+            block = get_block(block)
+            block.runtime.get_block_for_descriptor = get_changed_block  # get_block replaces this
+            return change_child(block)
+
+        self.item_bank.runtime.get_block_for_descriptor = get_changed_block
+
+    @ddt.data((0, True), (1, False))
+    @ddt.unpack
+    def test_access_error_in_vertical(self, error_index, expected):
+        """
+        Test that a vertical only looks for access errors in the children that the learner was given.
+        """
+        def set_access_error(child):
+            child.has_access_error = child.usage_key == self.items[error_index].usage_key
+            return child
+
+        self._load_children_with(set_access_error)
+        self.item_bank.selected = [("problem", self.items[0].usage_key.block_id)]
+        assert self.vertical.block_has_access_error(self.item_bank) == expected
+
+    def test_inaccessible_child_in_vertical(self):
+        """
+        Test that a vertical can check an item bank when the learner was given a child that they can't load at all.
+        """
+        self._load_children_with(lambda child: None)
+        assert self.item_bank.get_child_blocks() == [None]
+        assert not self.vertical.block_has_access_error(self.item_bank)
+
     def test_overlimit_blocks_chosen_randomly(self):
         """
         Tests that blocks to remove from selected children are chosen
