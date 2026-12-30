@@ -23,6 +23,7 @@ from opaque_keys.edx.locator import AssetLocator
 
 from common.djangoapps.student.auth import has_studio_read_access
 from common.djangoapps.student.models import CourseEnrollment
+from openedx.core.djangoapps.contentserver.utils import load_asset_from_location
 from openedx.core.djangoapps.header_control import force_header_for_response
 from openedx.core.djangoapps.waffle_utils import CourseWaffleFlag
 from xmodule.contentstore.content import XASSET_LOCATION_TAG, StaticContent
@@ -32,7 +33,6 @@ from xmodule.modulestore import InvalidLocationError
 from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.util.sandboxing import course_code_library_asset_name
 
-from .caching import get_cached_content, set_cached_content
 from .models import CdnUserAgentsConfig, CourseAssetCacheTtlConfig
 
 
@@ -355,28 +355,6 @@ def is_user_authorized(request, content, location):
             return False
 
     return True
-
-
-def load_asset_from_location(location):
-    """
-    Loads an asset based on its location, either retrieving it from a cache
-    or loading it directly from the contentstore.
-    """
-
-    # See if we can load this item from cache.
-    content = get_cached_content(location)
-    if content is None:
-        # Not in cache, so just try and load it from the asset manager.
-        content = contentstore().find(location, as_stream=True)
-
-        # Now that we fetched it, let's go ahead and try to cache it. We cap this at 1MB
-        # because it's the default for memcached and also we don't want to do too much
-        # buffering in memory when we're serving an actual request.
-        if content.length is not None and content.length < 1048576:
-            content = content.copy_to_in_mem()
-            set_cached_content(content)
-
-    return content
 
 
 def parse_range_header(header_value, content_length):

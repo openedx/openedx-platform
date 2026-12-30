@@ -555,7 +555,7 @@ def component_handler(request, usage_key_string, handler, suffix=''):
             asides = []
         if not can_edit:
             fields_before = _persistable_fields([block, *asides])
-        load_services_for_studio(handler_block.runtime, request.user)
+        load_services_for_studio(handler_block, request.user)
         resp = handler_block.handle(handler, req, suffix)
     except NoSuchHandlerError:
         log.info("XBlock %s attempted to access missing handler %r", handler_block, handler, exc_info=True)
