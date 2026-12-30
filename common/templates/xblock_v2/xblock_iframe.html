@@ -55,7 +55,6 @@
                 paths: {
                         accessibility: 'js/src/accessibility_tools',
                         draggabilly: 'js/vendor/draggabilly',
-                        hls: 'common/js/vendor/hls',
                         moment: 'common/js/vendor/moment-with-locales',
                         'tinymce': 'js/vendor/tinymce/js/tinymce/tinymce.full.min',
                         'jquery.tinymce': 'js/vendor/tinymce/js/tinymce/jquery.tinymce.min',
@@ -72,7 +71,6 @@
                 paths: {
                     accessibility: 'js/src/accessibility_tools',
                     draggabilly: 'js/vendor/draggabilly',
-                    hls: 'common/js/vendor/hls',
                     moment: 'common/js/vendor/moment-with-locales',
                     HtmlUtils: 'edx-ui-toolkit/js/utils/html-utils',
                 },
@@ -122,22 +120,36 @@
   <script type="text/javascript" src="{{ lms_root_url }}/static/dist{{ oa_manifest.oa_ltr_js }}"></script>
 
   <!-- Configure and load MathJax -->
-  <script type="text/x-mathjax-config">
-    MathJax.Hub.Config({
-      CommonHTML: { linebreaks: { automatic: true } },
-      SVG: { linebreaks: { automatic: true } },
-      "HTML-CSS": { linebreaks: { automatic: true } },
-      tex2jax: {
+  <script type="text/javascript">
+    window.MathJax = {
+      tex: {
         inlineMath: [
-          ["\\(","\\)"],
-          ['[mathjaxinline]','[/mathjaxinline]']
-        ],
+            ["\\(","\\)"],
+            ['[mathjaxinline]','[/mathjaxinline]']
+          ],
         displayMath: [
-          ["\\[","\\]"],
-          ['[mathjax]','[/mathjax]']
-        ]
+            ["\\[","\\]"],
+            ['[mathjax]','[/mathjax]']
+          ],
+        autoload: {
+          color: [],
+          colorv2: ['color']
+        },
+        packages: {'[+]': ['noerrors']}
+      },
+      options: {
+        ignoreHtmlClass: 'tex2jax_ignore',
+        processHtmlClass: 'tex2jax_process',
+        menuOptions: {
+          settings: {
+            collapsible: true
+          },
+        },
+      },
+      loader: {
+        load: ['input/asciimath', '[tex]/noerrors']
       }
-    });
+    };
     window.addEventListener('resize', MJrenderer);
 
     let t = -1;
@@ -151,43 +163,21 @@
       if (oldWidth !== document.documentElement.scrollWidth) {
         t = window.setTimeout(function() {
           oldWidth = document.documentElement.scrollWidth;
-          MathJax.Hub.Queue(
-            ["Rerender", MathJax.Hub],
-          );
+          if (typeof MathJax !== 'undefined' && MathJax !== null &&
+              typeof MathJax.typesetClear === 'function' &&
+              typeof MathJax.typesetPromise === 'function') {
+            MathJax.typesetClear();
+            MathJax.typesetPromise();
+          }
           t = -1;
         }, delay);
       }
     };
   </script>
-  <script type="text/x-mathjax-config">
-    MathJax.Hub.signal.Interest(function(message) {
-      if(message[0] === "End Math") {
-          set_mathjax_display_div_settings();
-      }
-    });
-    function set_mathjax_display_div_settings() {
-      $('.MathJax_Display').each(function( index ) {
-        this.setAttribute('tabindex', '0');
-        this.setAttribute('aria-live', 'off');
-        this.removeAttribute('role');
-        this.removeAttribute('aria-readonly');
-      });
-    }
-  </script>
-  <script type="text/javascript">
-      // Activating Mathjax accessibility files
-      window.MathJax = {
-          menuSettings: {
-              collapsible: true,
-              autocollapse: false,
-              explorer: true
-          }
-      };
-  </script>
   <!-- This must appear after all mathjax-config blocks, so it is after the imports from the other templates.
        It can't be run through static.url because MathJax uses crazy url introspection to do lazy loading of
        MathJax extension libraries -->
-  <script type="text/javascript" src="https://cdn.jsdelivr.net/npm/mathjax@2.7.5/MathJax.js?config=TeX-MML-AM_SVG"></script>
+<script type="text/javascript" id="MathJax-script" src="https://cdn.jsdelivr.net/npm/mathjax@4.1.2/tex-mml-chtml.js"> </script>
   <!-- fragment head -->
   {{ fragment.head_html | safe }}
 </head>
@@ -286,7 +276,7 @@
                 // Does the XBlock HTML contain arguments to pass to the InitFunction?
                 let data = {};
                 [].forEach.call(element.children, (childNode) => {
-                    // The newer/pure/LearningCore runtime uses 'xblock_json_init_args'
+                    // The newer/pure/openedx_content runtime uses 'xblock_json_init_args'
                     // while the LMS runtime uses 'xblock-json-init-args'.
                     if (
                         childNode.matches('script.xblock_json_init_args')
@@ -306,8 +296,8 @@
                 const blockJS = new InitFunction(runtime, passElement, data) || {};
                 blockJS.element = passElement;
 
-                if (['MetadataOnlyEditingDescriptor', 'SequenceDescriptor'].includes(data['xmodule-type'])) {
-                    // The xmodule type `MetadataOnlyEditingDescriptor` and `SequenceDescriptor` renders a `<div>` with
+                if (data['xmodule-type'] === 'SequenceDescriptor') {
+                    // The xmodule type `SequenceDescriptor` renders a `<div>` with
                     // the block metadata in the `data-metadata` attribute. But is necessary
                     // to call `XBlockEditorView.xblockReady()` to run the scripts to build the
                     // editor using the metadata.
@@ -405,13 +395,13 @@
               //
               // Here that is an issue because we show a confirmation modal when clicking cancel,
               // if the user stays to edit all TinyMCE editors are no longer there.
-              // 
+              //
               // We uncouple the listener to avoid remove the TinyMCE editors
               const extraCancelSelector = '.cancel-button';
               const elements = $(extraCancelSelector).first();
               if (elements.length) {
                 elements.first().unbind("click");
-                elements.on('click', function() {                    
+                elements.on('click', function() {
                     event.preventDefault();
                     runtime.notify('cancel', {});
                 });
@@ -421,7 +411,7 @@
 
         // Recursively initialize the JavaScript code of each XBlock:
         function initializeXBlockAndChildren(element, callback) {
-            // The newer/pure/LearningCore runtime uses the 'data-usage' attribute, while the LMS uses 'data-usage-id'
+            // The newer/pure/openedx_content runtime uses the 'data-usage' attribute, while the LMS uses 'data-usage-id'
             const usageId = element.getAttribute('data-usage') || element.getAttribute('data-usage-id');
             if (usageId !== null) {
                 element[USAGE_ID_KEY] = usageId;
@@ -461,7 +451,7 @@
         }
 
         // Find the root XBlock node.
-        // The newer/pure/LearningCore runtime uses '.xblock-v1' while the LMS runtime uses '.xblock'.
+        // The newer/pure/openedx_content runtime uses '.xblock-v1' while the LMS runtime uses '.xblock'.
         const rootNode = document.querySelector('.xblock, .xblock-v1'); // will always return the first matching element
         initializeXBlockAndChildren(rootNode, () => {
         });

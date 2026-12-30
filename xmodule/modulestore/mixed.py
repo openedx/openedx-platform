@@ -7,8 +7,8 @@ In this way, courses can be served up via either SplitMongoModuleStore or MongoM
 import functools
 import itertools
 import logging
-from datetime import datetime, timezone
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
@@ -19,12 +19,13 @@ from openedx_events.content_authoring.signals import (
     XBLOCK_CREATED,
     XBLOCK_DELETED,
     XBLOCK_PUBLISHED,
-    XBLOCK_UPDATED
+    XBLOCK_UPDATED,
 )
 
 from xmodule.assetstore import AssetMetadata
+from xmodule.util.deprecation import deprecated
 
-from . import XMODULE_FIELDS_WITH_USAGE_KEYS, ModuleStoreWriteBase
+from . import ASSET_METADATA_DEPRECATION_MESSAGE, XMODULE_FIELDS_WITH_USAGE_KEYS, ModuleStoreWriteBase
 from .draft_and_published import ModuleStoreDraftAndPublished
 from .exceptions import DuplicateCourseError, ItemNotFoundError
 
@@ -87,7 +88,7 @@ def strip_key(func):
             return field_value
 
         # call the decorated function
-        retval = func(field_decorator=strip_key_collection, *args, **kwargs)
+        retval = func(field_decorator=strip_key_collection, *args, **kwargs)  # noqa: B026
 
         # strip the return value
         return strip_key_collection(retval)
@@ -249,7 +250,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return store.has_item(usage_key, **kwargs)
 
     @strip_key
-    def get_item(self, usage_key, depth=0, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def get_item(self, usage_key, depth=0, **kwargs):  # pylint: disable=arguments-differ
         """
         see parent doc
         """
@@ -257,7 +258,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return store.get_item(usage_key, depth, **kwargs)
 
     @strip_key
-    def get_items(self, course_key, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def get_items(self, course_key, **kwargs):  # pylint: disable=arguments-differ
         """
         Returns:
             list of XModuleDescriptor instances for the matching items within the course with
@@ -381,8 +382,9 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
 
         This key may represent a course that doesn't exist in this modulestore.
         """
-        # If there is a mapping that match this org/course/run, use that
-        for course_id, store in self.mappings.items():
+        # If there is a mapping that match this org/course/run, use that. Loop over a copy: course
+        # lookups on other threads can add to self.mappings mid-loop.
+        for course_id, store in list(self.mappings.items()):
             candidate_key = store.make_course_key(org, course, run)
             if candidate_key == course_id:
                 return candidate_key
@@ -400,7 +402,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return store.make_course_usage_key(course_key)
 
     @strip_key
-    def get_course(self, course_key, depth=0, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def get_course(self, course_key, depth=0, **kwargs):  # pylint: disable=arguments-differ
         """
         returns the course block associated with the course_id. If no such course exists,
         it returns None
@@ -447,7 +449,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(course_id)
         return store.has_course(course_id, ignore_case, **kwargs)
 
-    def delete_course(self, course_key, user_id):  # lint-amnesty, pylint: disable=arguments-differ
+    def delete_course(self, course_key, user_id):  # pylint: disable=arguments-differ
         """
         See xmodule.modulestore.__init__.ModuleStoreWrite.delete_course
         """
@@ -455,6 +457,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(course_key)
         return store.delete_course(course_key, user_id)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def save_asset_metadata(self, asset_metadata, user_id, import_only=False):
         """
         Saves the asset metadata for a particular course's asset.
@@ -470,6 +473,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(asset_metadata.asset_id.course_key)
         return store.save_asset_metadata(asset_metadata, user_id, import_only)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def save_asset_metadata_list(self, asset_metadata_list, user_id, import_only=False):
         """
         Saves the asset metadata for each asset in a list of asset metadata.
@@ -488,6 +492,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(asset_metadata_list[0].asset_id.course_key)
         return store.save_asset_metadata_list(asset_metadata_list, user_id, import_only)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     @strip_key
     def find_asset_metadata(self, asset_key, **kwargs):
         """
@@ -502,6 +507,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(asset_key.course_key)
         return store.find_asset_metadata(asset_key, **kwargs)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     @strip_key
     def get_all_asset_metadata(self, course_key, asset_type, start=0, maxresults=-1, sort=None, **kwargs):
         """
@@ -524,6 +530,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(course_key)
         return store.get_all_asset_metadata(course_key, asset_type, start, maxresults, sort, **kwargs)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def delete_asset_metadata(self, asset_key, user_id):
         """
         Deletes a single asset's metadata.
@@ -538,6 +545,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(asset_key.course_key)
         return store.delete_asset_metadata(asset_key, user_id)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def copy_all_asset_metadata(self, source_course_key, dest_course_key, user_id):
         """
         Copy all the course assets from source_course_key to dest_course_key.
@@ -563,6 +571,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
             # Courses in the same modulestore can be handled by the modulestore itself.
             source_store.copy_all_asset_metadata(source_course_key, dest_course_key, user_id)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def set_asset_metadata_attr(self, asset_key, attr, value, user_id):
         """
         Add/set the given attr on the asset at the given location. Value can be any type which pymongo accepts.
@@ -580,7 +589,8 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         store = self._get_modulestore_for_courselike(asset_key.course_key)
         return store.set_asset_metadata_attrs(asset_key, {attr: value}, user_id)
 
-    def set_asset_metadata_attrs(self, asset_key, attr_dict, user_id):  # lint-amnesty, pylint: disable=arguments-differ
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
+    def set_asset_metadata_attrs(self, asset_key, attr_dict, user_id):  # pylint: disable=arguments-differ
         """
         Add/set the given dict of attrs on the asset at the given location. Value can be any type which pymongo accepts.
 
@@ -597,7 +607,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return store.set_asset_metadata_attrs(asset_key, attr_dict, user_id)
 
     @strip_key
-    def get_parent_location(self, location, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def get_parent_location(self, location, **kwargs):  # pylint: disable=arguments-differ
         """
         returns the parent locations for a given location
         """
@@ -647,7 +657,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return errs
 
     @strip_key
-    def create_course(self, org, course, run, user_id, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def create_course(self, org, course, run, user_id, **kwargs):  # pylint: disable=arguments-differ
         """
         Creates and returns the course.
 
@@ -680,7 +690,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         # .. event_implemented_name: COURSE_CREATED
         # .. event_type: org.openedx.content_authoring.course.created.v1
         COURSE_CREATED.send_event(
-            time=datetime.now(timezone.utc),
+            time=datetime.now(timezone.utc),  # noqa: UP017
             course=CourseData(
                 course_key=course_key,
             )
@@ -735,7 +745,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         if source_modulestore == dest_modulestore:
             return source_modulestore.clone_course(source_course_id, dest_course_id, user_id, fields, **kwargs)
 
-        raise NotImplementedError("No code for cloning from {} to {}".format(
+        raise NotImplementedError("No code for cloning from {} to {}".format(  # noqa: UP032
             source_modulestore, dest_modulestore
         ))
 
@@ -764,7 +774,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
             # .. event_implemented_name: XBLOCK_CREATED
             # .. event_type: org.openedx.content_authoring.xblock.created.v1
             XBLOCK_CREATED.send_event(
-                time=datetime.now(timezone.utc),
+                time=datetime.now(timezone.utc),  # noqa: UP017
                 xblock_info=XBlockData(
                     usage_key=xblock.location.for_branch(None),
                     block_type=block_type,
@@ -803,7 +813,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
             # .. event_implemented_name: XBLOCK_CREATED
             # .. event_type: org.openedx.content_authoring.xblock.created.v1
             XBLOCK_CREATED.send_event(
-                time=datetime.now(timezone.utc),
+                time=datetime.now(timezone.utc),  # noqa: UP017
                 xblock_info=XBlockData(
                     usage_key=xblock.location.for_branch(None),
                     block_type=block_type,
@@ -826,7 +836,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return store.import_xblock(user_id, course_key, block_type, block_id, fields, runtime, **kwargs)
 
     @strip_key
-    def copy_from_template(self, source_keys, dest_key, user_id, **kwargs):  # lint-amnesty, pylint: disable=unused-argument
+    def copy_from_template(self, source_keys, dest_key, user_id, **kwargs):  # pylint: disable=unused-argument
         """
         See :py:meth `SplitMongoModuleStore.copy_from_template`
         """
@@ -835,7 +845,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
 
     @strip_key
     @prepare_asides
-    def update_item(self, xblock, user_id, allow_not_found=False, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def update_item(self, xblock, user_id, allow_not_found=False, **kwargs):  # pylint: disable=arguments-differ
         """
         Update the xblock persisted to be the same as the given for all types of fields
         (content, children, and metadata) attribute the change to the given user.
@@ -848,7 +858,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
             # .. event_implemented_name: XBLOCK_UPDATED
             # .. event_type: org.openedx.content_authoring.xblock.updated.v1
             XBLOCK_UPDATED.send_event(
-                time=datetime.now(timezone.utc),
+                time=datetime.now(timezone.utc),  # noqa: UP017
                 xblock_info=XBlockData(
                     usage_key=xblock.location.for_branch(None),
                     block_type=xblock.location.block_type,
@@ -860,7 +870,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         return xblock
 
     @strip_key
-    def delete_item(self, location, user_id, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def delete_item(self, location, user_id, **kwargs):  # pylint: disable=arguments-differ
         """
         Delete the given item from persistence. kwargs allow modulestore specific parameters.
         """
@@ -872,7 +882,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
             # .. event_implemented_name: XBLOCK_DELETED
             # .. event_type: org.openedx.content_authoring.xblock.deleted.v1
             XBLOCK_DELETED.send_event(
-                time=datetime.now(timezone.utc),
+                time=datetime.now(timezone.utc),  # noqa: UP017
                 xblock_info=XBlockData(
                     usage_key=location,
                     block_type=location.block_type,
@@ -998,7 +1008,7 @@ class MixedModuleStore(ModuleStoreDraftAndPublished, ModuleStoreWriteBase):
         # .. event_implemented_name: XBLOCK_PUBLISHED
         # .. event_type: org.openedx.content_authoring.xblock.published.v1
         XBLOCK_PUBLISHED.send_event(
-            time=datetime.now(timezone.utc),
+            time=datetime.now(timezone.utc),  # noqa: UP017
             xblock_info=XBlockData(
                 usage_key=location,
                 block_type=location.block_type,

@@ -1,29 +1,29 @@
 """
 Public rest API endpoints for contentstore API video assets (outside authoring API)
 """
-import edx_api_doc_tools as apidocs
 import logging
+
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from opaque_keys.edx.keys import CourseKey
+from openedx_authz.authz import COURSES_VIEW_FILES
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, view_auth_classes, verify_course_exists
-from common.djangoapps.student.auth import has_studio_read_access
-
-from ....utils import get_course_videos_context
-
-from cms.djangoapps.contentstore.video_storage_handlers import (
-    get_video_usage_path,
-    create_video_zip,
-)
+import cms.djangoapps.contentstore.toggles as contentstore_toggles
+from cms.djangoapps.contentstore.rest_api.throttles import VideoDownloadThrottle
 from cms.djangoapps.contentstore.rest_api.v1.serializers import (
     CourseVideosSerializer,
+    VideoDownloadSerializer,
     VideoUsageSerializer,
-    VideoDownloadSerializer
 )
-import cms.djangoapps.contentstore.toggles as contentstore_toggles
+from cms.djangoapps.contentstore.video_storage_handlers import create_video_zip, get_video_usage_path
+from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
+from openedx.core.djangoapps.authz.decorators import user_has_course_permission
+from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, verify_course_exists, view_auth_classes
 
+from ....utils import get_course_videos_context
 
 log = logging.getLogger(__name__)
 toggles = contentstore_toggles
@@ -34,15 +34,15 @@ class CourseVideosView(DeveloperErrorViewMixin, APIView):
     """
     View for course videos.
     """
-    @apidocs.schema(
+    @extend_schema(
         parameters=[
-            apidocs.string_parameter("course_id", apidocs.ParameterLocation.PATH, description="Course ID"),
+            OpenApiParameter("course_id", OpenApiTypes.STR, OpenApiParameter.PATH, description="Course ID"),
         ],
         responses={
             200: CourseVideosSerializer,
-            401: "The requester is not authenticated",
-            403: "The requester cannot access the specified course",
-            404: "The requested course does not exist",
+            401: OpenApiResponse(description="The requester is not authenticated"),
+            403: OpenApiResponse(description="The requester cannot access the specified course"),
+            404: OpenApiResponse(description="The requested course does not exist"),
         },
     )
     @verify_course_exists()
@@ -128,7 +128,9 @@ class CourseVideosView(DeveloperErrorViewMixin, APIView):
         """
         course_key = CourseKey.from_string(course_id)
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
             self.permission_denied(request)
 
         course_videos_context = get_course_videos_context(
@@ -144,17 +146,20 @@ class CourseVideosView(DeveloperErrorViewMixin, APIView):
 class VideoUsageView(DeveloperErrorViewMixin, APIView):
     """
     View for course video usage locations.
+
+    Deprecated: use ``GET /api/authoring/v2/courses/{course_key}/video_usages/{edx_video_id}/``
+    instead. See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833.
     """
-    @apidocs.schema(
+    @extend_schema(
         parameters=[
-            apidocs.string_parameter("course_id", apidocs.ParameterLocation.PATH, description="Course ID"),
-            apidocs.string_parameter("edx_video_id", apidocs.ParameterLocation.PATH, description="edX Video ID"),
+            OpenApiParameter("course_id", OpenApiTypes.STR, OpenApiParameter.PATH, description="Course ID"),
+            OpenApiParameter("edx_video_id", OpenApiTypes.STR, OpenApiParameter.PATH, description="edX Video ID"),
         ],
         responses={
             200: VideoUsageSerializer,
-            401: "The requester is not authenticated",
-            403: "The requester cannot access the specified course",
-            404: "The requested course does not exist",
+            401: OpenApiResponse(description="The requester is not authenticated"),
+            403: OpenApiResponse(description="The requester cannot access the specified course"),
+            404: OpenApiResponse(description="The requested course does not exist"),
         },
     )
     @verify_course_exists()
@@ -176,7 +181,9 @@ class VideoUsageView(DeveloperErrorViewMixin, APIView):
         """
         course_key = CourseKey.from_string(course_id)
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
             self.permission_denied(request)
 
         usage_locations = get_video_usage_path(course_key, edx_video_id)
@@ -188,17 +195,23 @@ class VideoUsageView(DeveloperErrorViewMixin, APIView):
 class VideoDownloadView(DeveloperErrorViewMixin, APIView):
     """
     View for course video downloads.
+
+    Deprecated: use ``POST /api/authoring/v2/courses/{course_key}/videos_archive/``
+    instead. See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-5983792833.
     """
-    @apidocs.schema(
-        body=VideoDownloadSerializer,
+    throttle_classes = (VideoDownloadThrottle,)
+
+    @extend_schema(
+        request=VideoDownloadSerializer,
         parameters=[
-            apidocs.string_parameter("course_id", apidocs.ParameterLocation.PATH, description="Course ID"),
+            OpenApiParameter("course_id", OpenApiTypes.STR, OpenApiParameter.PATH, description="Course ID"),
         ],
         responses={
-            200: "In case of success, a 200.",
-            401: "The requester is not authenticated",
-            403: "The requester cannot access the specified course",
-            404: "The requested course does not exist",
+            200: OpenApiResponse(description="In case of success, a 200."),
+            401: OpenApiResponse(description="The requester is not authenticated"),
+            403: OpenApiResponse(description="The requester cannot access the specified course"),
+            404: OpenApiResponse(description="The requested course does not exist"),
+            429: OpenApiResponse(description="The requester has exceeded the per-user rate limit"),
         },
     )
     @verify_course_exists()
@@ -218,7 +231,9 @@ class VideoDownloadView(DeveloperErrorViewMixin, APIView):
         """
         course_key = CourseKey.from_string(course_id)
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
             self.permission_denied(request)
         files = request.data['files']
         return create_video_zip(course_id, files)

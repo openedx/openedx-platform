@@ -10,7 +10,7 @@ import re
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from urllib.parse import quote_plus, urlencode, urlparse, urlunparse
+from urllib.parse import quote_plus, unquote, urlencode, urlparse, urlunparse
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
@@ -27,7 +27,6 @@ from milestones import api as milestones_api
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey, UsageKeyV2
 from opaque_keys.edx.locator import BlockUsageLocator, LibraryContainerLocator, LibraryLocator
-from openedx.core.djangoapps.video_config.services import VideoConfigService
 from openedx_events.content_authoring.data import DuplicatedXBlockData
 from openedx_events.content_authoring.signals import XBLOCK_DUPLICATED
 from openedx_events.learning.data import CourseNotificationData
@@ -35,6 +34,7 @@ from openedx_events.learning.signals import COURSE_NOTIFICATION_REQUESTED
 from pytz import UTC
 from rest_framework.fields import BooleanField
 from xblock.fields import Scope
+from xblock.utils.studio_editable import StudioContainerWithNestedXBlocksMixin
 
 from cms.djangoapps.contentstore.toggles import (
     enable_course_optimizer,
@@ -42,16 +42,6 @@ from cms.djangoapps.contentstore.toggles import (
     libraries_v1_enabled,
     libraries_v2_enabled,
     split_library_view_on_dashboard,
-    use_new_advanced_settings_page,
-    use_new_certificates_page,
-    use_new_course_team_page,
-    use_new_export_page,
-    use_new_grading_page,
-    use_new_group_configurations_page,
-    use_new_import_page,
-    use_new_schedule_details_page,
-    use_new_unit_page,
-    use_new_video_uploads_page,
 )
 from cms.djangoapps.models.settings.course_grading import CourseGradingModel
 from cms.djangoapps.models.settings.course_metadata import CourseMetadata
@@ -62,13 +52,9 @@ from common.djangoapps.course_action_state.models import CourseRerunState, Cours
 from common.djangoapps.course_modes.models import CourseMode
 from common.djangoapps.edxmako.services import MakoService
 from common.djangoapps.student import auth
-from common.djangoapps.student.auth import STUDIO_EDIT_ROLES, has_studio_read_access, has_studio_write_access
+from common.djangoapps.student.auth import STUDIO_EDIT_ROLES, has_studio_write_access
 from common.djangoapps.student.models import CourseEnrollment
-from common.djangoapps.student.roles import (
-    CourseInstructorRole,
-    CourseStaffRole,
-    GlobalStaff,
-)
+from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole, GlobalStaff
 from common.djangoapps.track import contexts
 from common.djangoapps.util.course import get_link_for_about_page
 from common.djangoapps.util.date_utils import get_default_time_display
@@ -84,6 +70,7 @@ from common.djangoapps.xblock_django.api import deprecated_xblocks
 from common.djangoapps.xblock_django.user_service import DjangoXBlockUserService
 from openedx.core import toggles as core_toggles
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
+from openedx.core.djangoapps.content.services import StudioPermissionsService
 from openedx.core.djangoapps.content_libraries.api import get_container
 from openedx.core.djangoapps.content_tagging.toggles import is_tagging_feature_disabled
 from openedx.core.djangoapps.credit.api import get_credit_requirements, is_credit_course
@@ -94,6 +81,7 @@ from openedx.core.djangoapps.django_comment_common.utils import seed_permissions
 from openedx.core.djangoapps.models.course_details import CourseDetails
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.site_configuration.models import SiteConfiguration
+from openedx.core.djangoapps.video_config.services import VideoConfigService
 from openedx.core.djangoapps.xblock.api import get_component_from_usage_key
 from openedx.core.lib.courses import course_image_url
 from openedx.core.lib.html_to_text import html_to_text
@@ -101,14 +89,17 @@ from openedx.core.lib.teams_config import CONTENT_GROUPS_FOR_TEAMS, TEAM_SCHEME
 from openedx.features.content_type_gating.models import ContentTypeGatingConfig
 from openedx.features.content_type_gating.partitions import CONTENT_TYPE_GATING_SCHEME
 from openedx.features.course_experience.waffle import ENABLE_COURSE_ABOUT_SIDEBAR_HTML
-from xmodule.course_block import DEFAULT_START_DATE  # lint-amnesty, pylint: disable=wrong-import-order
+from xmodule.contentstore.django import contentstore
+from xmodule.course_block import DEFAULT_START_DATE  # pylint: disable=wrong-import-order
 from xmodule.data import CertificatesDisplayBehaviors
 from xmodule.library_tools import LegacyLibraryToolsService
-from xmodule.modulestore import ModuleStoreEnum  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.modulestore.django import modulestore  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.modulestore.exceptions import ItemNotFoundError  # lint-amnesty, pylint: disable=wrong-import-order
+from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
+from xmodule.modulestore.draft_and_published import DIRECT_ONLY_CATEGORIES  # pylint: disable=wrong-import-order
+from xmodule.modulestore.exceptions import ItemNotFoundError  # pylint: disable=wrong-import-order
+from xmodule.modulestore.store_utilities import rewrite_nonportable_content_links  # pylint: disable=wrong-import-order
 from xmodule.partitions.partitions_service import (
-    get_all_partitions_for_course,  # lint-amnesty, pylint: disable=wrong-import-order
+    get_all_partitions_for_course,  # pylint: disable=wrong-import-order
 )
 from xmodule.services import ConfigurationService, SettingsService, TeamsConfigurationService
 from xmodule.util.keys import BlockKey
@@ -184,7 +175,7 @@ def _remove_instructors(course_key):
 
     try:
         remove_all_instructors(course_key)
-    except Exception as err:  # lint-amnesty, pylint: disable=broad-except
+    except Exception as err:  # pylint: disable=broad-except
         log.error(f"Error in deleting course groups for {course_key}: {err}")
 
 
@@ -214,7 +205,7 @@ def get_lms_link_for_item(location, preview=False):
         query_string = urlencode(params)
 
     url_parts = list(urlparse(lms_base))
-    url_parts[2] = '/courses/{course_key}/jump_to/{location}'.format(
+    url_parts[2] = '/courses/{course_key}/jump_to/{location}'.format(  # noqa: UP032
         course_key=str(location.course_key),
         location=str(location),
     )
@@ -235,7 +226,7 @@ def get_lms_link_for_certificate_web_view(course_key, mode):
     if lms_base is None:
         return None
 
-    return "//{certificate_web_base}/certificates/course/{course_id}?preview={mode}".format(
+    return "//{certificate_web_base}/certificates/course/{course_id}?preview={mode}".format(  # noqa: UP032
         certificate_web_base=lms_base,
         course_id=str(course_key),
         mode=mode
@@ -267,15 +258,14 @@ def get_pages_and_resources_url(course_locator):
 
 def get_proctored_exam_settings_url(course_locator) -> str:
     """
-    Gets course authoring microfrontend URL for links to proctored exam settings page
+    Gets the relative path for links to proctored exam settings page.
+    Returns a path without the MFE base URL, since React Router prepends the base path.
     """
-    proctored_exam_settings_url = ''
     if exam_setting_view_enabled(course_locator):
         mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}'
         if mfe_base_url:
-            proctored_exam_settings_url = f'{course_mfe_url}/pages-and-resources/proctoring/settings'
-    return proctored_exam_settings_url
+            return f'/course/{course_locator}/pages-and-resources/proctoring/settings'
+    return ''
 
 
 def get_editor_page_base_url(course_locator) -> str:
@@ -309,52 +299,36 @@ def get_schedule_details_url(course_locator) -> str:
     """
     Gets course authoring microfrontend URL for schedule and details pages view.
     """
-    schedule_details_url = None
-    if use_new_schedule_details_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/settings/details'
-        if mfe_base_url:
-            schedule_details_url = course_mfe_url
-    return schedule_details_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/settings/details'
+    return course_mfe_url if mfe_base_url else None
 
 
-def get_advanced_settings_url(course_locator) -> str:
+def get_advanced_settings_url(course_locator) -> str | None:
     """
     Gets course authoring microfrontend URL for advanced settings page view.
     """
-    advanced_settings_url = None
-    if use_new_advanced_settings_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/settings/advanced'
-        if mfe_base_url:
-            advanced_settings_url = course_mfe_url
-    return advanced_settings_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/settings/advanced'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_grading_url(course_locator) -> str:
     """
     Gets course authoring microfrontend URL for grading page view.
     """
-    grading_url = None
-    if use_new_grading_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/settings/grading'
-        if mfe_base_url:
-            grading_url = course_mfe_url
-    return grading_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/settings/grading'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_course_team_url(course_locator) -> str:
     """
     Gets course authoring microfrontend URL for course team page view.
     """
-    course_team_url = None
-    if use_new_course_team_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/course_team'
-        if mfe_base_url:
-            course_team_url = course_mfe_url
-    return course_team_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/course_team'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_updates_url(course_locator) -> str:
@@ -369,30 +343,22 @@ def get_updates_url(course_locator) -> str:
     return updates_url
 
 
-def get_import_url(course_locator) -> str:
+def get_import_url(course_locator) -> str | None:
     """
     Gets course authoring microfrontend URL for import page view.
     """
-    import_url = None
-    if use_new_import_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/import'
-        if mfe_base_url:
-            import_url = course_mfe_url
-    return import_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/import'
+    return course_mfe_url if mfe_base_url else None
 
 
-def get_export_url(course_locator) -> str:
+def get_export_url(course_locator) -> str | None:
     """
     Gets course authoring microfrontend URL for export page view.
     """
-    export_url = None
-    if use_new_export_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/export'
-        if mfe_base_url:
-            export_url = course_mfe_url
-    return export_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/export'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_optimizer_url(course_locator) -> str:
@@ -425,11 +391,10 @@ def get_video_uploads_url(course_locator) -> str:
     Gets course authoring microfrontend URL for files and uploads page view.
     """
     video_uploads_url = None
-    if use_new_video_uploads_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/videos/'
-        if mfe_base_url:
-            video_uploads_url = course_mfe_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/videos/'
+    if mfe_base_url:
+        video_uploads_url = course_mfe_url
     return video_uploads_url
 
 
@@ -463,26 +428,19 @@ def get_unit_url(course_locator, unit_locator) -> str:
     """
     Gets course authoring microfrontend URL for unit page view.
     """
-    unit_url = None
-    if use_new_unit_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/container/{unit_locator}'
-        if mfe_base_url:
-            unit_url = course_mfe_url
-    return unit_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    if mfe_base_url:
+        return f'{mfe_base_url}/course/{course_locator}/container/{unit_locator}'
+    return None
 
 
 def get_certificates_url(course_locator) -> str:
     """
     Gets course authoring microfrontend URL for certificates page view.
     """
-    certificates_url = None
-    if use_new_certificates_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/certificates'
-        if mfe_base_url:
-            certificates_url = course_mfe_url
-    return certificates_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/certificates'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_textbooks_url(course_locator) -> str:
@@ -501,13 +459,9 @@ def get_group_configurations_url(course_locator) -> str:
     """
     Gets course authoring microfrontend URL for group configurations page view.
     """
-    group_configurations_url = None
-    if use_new_group_configurations_page(course_locator):
-        mfe_base_url = get_course_authoring_url(course_locator)
-        course_mfe_url = f'{mfe_base_url}/course/{course_locator}/group_configurations'
-        if mfe_base_url:
-            group_configurations_url = course_mfe_url
-    return group_configurations_url
+    mfe_base_url = get_course_authoring_url(course_locator)
+    course_mfe_url = f'{mfe_base_url}/course/{course_locator}/group_configurations'
+    return course_mfe_url if mfe_base_url else None
 
 
 def get_custom_pages_url(course_locator) -> str:
@@ -549,6 +503,17 @@ def get_taxonomy_list_url() -> str | None:
     return f'{mfe_base_url}/taxonomies'
 
 
+def get_libraries_list_url() -> str | None:
+    """
+    Gets course authoring microfrontend URL for libraries list view.
+    """
+    mfe_base_url = settings.COURSE_AUTHORING_MICROFRONTEND_URL
+    if not mfe_base_url:
+        return None
+
+    return f'{mfe_base_url}/libraries'
+
+
 def get_taxonomy_tags_widget_url(course_locator=None) -> str | None:
     """
     Gets course authoring microfrontend URL for taxonomy tags drawer widget view.
@@ -573,7 +538,7 @@ def course_import_olx_validation_is_enabled():
     """
     Check if course olx validation is enabled on course import.
     """
-    return settings.FEATURES.get('ENABLE_COURSE_OLX_VALIDATION', False)
+    return settings.ENABLE_COURSE_OLX_VALIDATION
 
 
 # pylint: disable=invalid-name
@@ -594,7 +559,7 @@ def is_currently_visible_to_students(xblock):
         return False
 
     # Check start date
-    if 'detached' not in published._class_tags and published.start is not None:  # lint-amnesty, pylint: disable=protected-access
+    if 'detached' not in published._class_tags and published.start is not None:  # pylint: disable=protected-access
         return datetime.now(UTC) > published.start
 
     # No start date, so it's always visible
@@ -991,7 +956,7 @@ def get_sibling_urls(subsection, unit_location):    # pylint: disable=too-many-s
             section_subsections = section.get_children()
             return section_subsections
         except AttributeError:
-            log.error("URL Retrieval Error: subsection {subsection} included in section {section}".format(
+            log.error("URL Retrieval Error: subsection {subsection} included in section {section}".format(  # noqa: UP032  # pylint: disable=line-too-long
                 section=section.location,
                 subsection=subsection.location
             ))
@@ -1005,7 +970,7 @@ def get_sibling_urls(subsection, unit_location):    # pylint: disable=too-many-s
             section_subsections = section.get_parent().get_children()
             return section_subsections
         except AttributeError:
-            log.error("URL Retrieval Error: In section {section} in course".format(
+            log.error("URL Retrieval Error: In section {section} in course".format(  # noqa: UP032
                 section=section.location,
             ))
             return None
@@ -1159,11 +1124,17 @@ def duplicate_block(
     blocks.
     """
     store = modulestore()
-    with store.bulk_operations(duplicate_source_usage_key.course_key):
+
+    source_course_key = duplicate_source_usage_key.course_key
+    dest_course_key = dest_usage_key.course_key if dest_usage_key else parent_usage_key.course_key
+
+    with store.bulk_operations(source_course_key), store.bulk_operations(dest_course_key):
         source_item = store.get_item(duplicate_source_usage_key)
         if not dest_usage_key:
-            # Change the blockID to be unique.
-            dest_usage_key = source_item.location.replace(name=uuid4().hex)
+            # Create the copy in the same course (or library) as its parent, with a unique block ID. Building the key
+            # from the source location would create the block in the source course and then attach it to a parent
+            # living somewhere else, leaving a child that does not exist in the parent's structure.
+            dest_usage_key = dest_course_key.make_usage_key(source_item.location.block_type, uuid4().hex)
 
         category = dest_usage_key.block_type
 
@@ -1216,7 +1187,7 @@ def duplicate_block(
         # .. event_implemented_name: XBLOCK_DUPLICATED
         # .. event_type: org.openedx.content_authoring.xblock.duplicated.v1
         XBLOCK_DUPLICATED.send_event(
-            time=datetime.now(timezone.utc),
+            time=datetime.now(timezone.utc),  # noqa: UP017
             xblock_info=DuplicatedXBlockData(
                 usage_key=dest_block.location,
                 block_type=dest_block.location.block_type,
@@ -1319,7 +1290,7 @@ def load_services_for_studio(runtime, user):
         "video_config": VideoConfigService(),
     }
 
-    runtime._services.update(services)  # lint-amnesty, pylint: disable=protected-access
+    runtime._services.update(services)  # pylint: disable=protected-access
 
 
 def update_course_details(request, course_key, payload, course_block):
@@ -1409,9 +1380,9 @@ def get_course_settings(request, course_key, course_block):
     It is used for both DRF and django views.
     """
 
-    from .views.course import get_courses_accessible_to_user, _process_courses_list
+    from .views.course import _process_courses_list, get_courses_accessible_to_user
 
-    credit_eligibility_enabled = settings.FEATURES.get('ENABLE_CREDIT_ELIGIBILITY', False)
+    credit_eligibility_enabled = settings.ENABLE_CREDIT_ELIGIBILITY
     upload_asset_url = reverse_course_url('assets_handler', course_key)
 
     # see if the ORG of this course can be attributed to a defined configuration . In that case, the
@@ -1419,17 +1390,13 @@ def get_course_settings(request, course_key, course_block):
     publisher_enabled = configuration_helpers.get_value_for_org(
         course_block.location.org,
         'ENABLE_PUBLISHER',
-        settings.FEATURES.get('ENABLE_PUBLISHER', False)
+        settings.ENABLE_PUBLISHER
     )
-    marketing_enabled = configuration_helpers.get_value_for_org(
-        course_block.location.org,
-        'ENABLE_MKTG_SITE',
-        settings.FEATURES.get('ENABLE_MKTG_SITE', False)
-    )
+    marketing_enabled = True
     enable_extended_course_details = configuration_helpers.get_value_for_org(
         course_block.location.org,
         'ENABLE_EXTENDED_COURSE_DETAILS',
-        settings.FEATURES.get('ENABLE_EXTENDED_COURSE_DETAILS', False)
+        settings.ENABLE_EXTENDED_COURSE_DETAILS
     )
 
     about_page_editable = not publisher_enabled
@@ -1437,7 +1404,7 @@ def get_course_settings(request, course_key, course_block):
     short_description_editable = configuration_helpers.get_value_for_org(
         course_block.location.org,
         'EDITABLE_SHORT_DESCRIPTION',
-        settings.FEATURES.get('EDITABLE_SHORT_DESCRIPTION', True)
+        settings.EDITABLE_SHORT_DESCRIPTION
     )
     sidebar_html_enabled = ENABLE_COURSE_ABOUT_SIDEBAR_HTML.is_enabled()
 
@@ -1489,7 +1456,7 @@ def get_course_settings(request, course_key, course_block):
 
             # if 'minimum_grade_credit' of a course is not set or 0 then
             # show warning message to course author.
-            show_min_grade_warning = False if course_block.minimum_grade_credit > 0 else True  # lint-amnesty, pylint: disable=simplifiable-if-expression
+            show_min_grade_warning = False if course_block.minimum_grade_credit > 0 else True  # pylint: disable=simplifiable-if-expression
             settings_context.update(
                 {
                     'is_credit_course': True,
@@ -1557,12 +1524,12 @@ def get_help_urls():
     """
     Utils is used to get help tokens urls.
     """
-    ini = HelpUrlExpert.the_one()
-    ini.config = configparser.ConfigParser()
-    ini.config.read(ini.ini_file_name)
-    tokens = list(ini.config['pages'].keys())
-    help_tokens = {token: HelpUrlExpert.the_one().url_for_token(token) for token in tokens}
-    return help_tokens
+    # Read the file into a private expert. The shared HelpUrlExpert.the_one() serves every help
+    # lookup in the process, so replacing its config here broke lookups on other request threads.
+    expert = HelpUrlExpert(settings.HELP_TOKENS_INI_FILE)
+    expert.config = configparser.ConfigParser()
+    expert.config.read(expert.ini_file_name)
+    return {token: expert.url_for_token(token) for token in expert.config['pages']}
 
 
 def get_response_format(request):
@@ -1585,12 +1552,8 @@ def get_library_context(request, request_is_json=False):
         get_allowed_organizations_for_libraries,
         user_can_create_organizations,
     )
-    from cms.djangoapps.contentstore.views.library import (
-        user_can_view_create_library_button,
-    )
-    from openedx.core.djangoapps.content_libraries.api import (
-        user_can_create_library,
-    )
+    from cms.djangoapps.contentstore.views.library import user_can_view_create_library_button
+    from openedx.core.djangoapps.content_libraries.api import user_can_create_library
 
     is_migrated: bool | None  # None means: do not filter on is_migrated
     if (is_migrated_param := request.GET.get('is_migrated')) is not None:
@@ -1625,9 +1588,9 @@ def get_library_context(request, request_is_json=False):
             'user': request.user,
             'request_course_creator_url': reverse('request_course_creator'),
             'course_creator_status': _get_course_creator_status(request.user),
-            'allow_unicode_course_id': settings.FEATURES.get('ALLOW_UNICODE_COURSE_ID', False),
+            'allow_unicode_course_id': settings.ALLOW_UNICODE_COURSE_ID,
             'archived_courses': True,
-            'allow_course_reruns': settings.FEATURES.get('ALLOW_COURSE_RERUNS', True),
+            'allow_course_reruns': settings.ALLOW_COURSE_RERUNS,
             'rerun_creator_status': GlobalStaff().has_user(request.user),
             'split_studio_home': split_library_view_on_dashboard(),
             'active_tab': 'libraries',
@@ -1645,10 +1608,7 @@ def get_course_context(request):
     It is used for both DRF and django views.
     """
 
-    from cms.djangoapps.contentstore.views.course import (
-        get_courses_accessible_to_user,
-        _process_courses_list,
-    )
+    from cms.djangoapps.contentstore.views.course import _process_courses_list, get_courses_accessible_to_user
 
     def format_in_process_course_view(uca):
         """
@@ -1672,7 +1632,7 @@ def get_course_context(request):
         }
 
     courses_iter, in_process_course_actions = get_courses_accessible_to_user(request)
-    split_archived = settings.FEATURES.get('ENABLE_SEPARATE_ARCHIVED_COURSES', False)
+    split_archived = settings.ENABLE_SEPARATE_ARCHIVED_COURSES
     active_courses, archived_courses = _process_courses_list(courses_iter, in_process_course_actions, split_archived)
     in_process_course_actions = [format_in_process_course_view(uca) for uca in in_process_course_actions]
     return active_courses, archived_courses, in_process_course_actions
@@ -1684,9 +1644,7 @@ def get_course_context_v2(request):
     # Importing here to avoid circular imports:
     # ImportError: cannot import name 'reverse_course_url' from partially initialized module
     # 'cms.djangoapps.contentstore.utils' (most likely due to a circular import)
-    from cms.djangoapps.contentstore.views.course import (
-        get_courses_accessible_to_user,
-    )
+    from cms.djangoapps.contentstore.views.course import get_courses_accessible_to_user
 
     def format_in_process_course_view(uca):
         """
@@ -1723,17 +1681,13 @@ def get_home_context(request, no_course=False):
     """
 
     from cms.djangoapps.contentstore.views.course import (
+        _get_course_creator_status,
         get_allowed_organizations,
         get_allowed_organizations_for_libraries,
         user_can_create_organizations,
-        _get_course_creator_status,
     )
-    from cms.djangoapps.contentstore.views.library import (
-        user_can_view_create_library_button,
-    )
-    from openedx.core.djangoapps.content_libraries.api import (
-        user_can_create_library,
-    )
+    from cms.djangoapps.contentstore.views.library import user_can_view_create_library_button
+    from openedx.core.djangoapps.content_libraries.api import user_can_create_library
 
     active_courses = []
     archived_courses = []
@@ -1765,8 +1719,8 @@ def get_home_context(request, no_course=False):
         'request_course_creator_url': reverse('request_course_creator'),
         'course_creator_status': _get_course_creator_status(user),
         'rerun_creator_status': GlobalStaff().has_user(user),
-        'allow_unicode_course_id': settings.FEATURES.get('ALLOW_UNICODE_COURSE_ID', False),
-        'allow_course_reruns': settings.FEATURES.get('ALLOW_COURSE_RERUNS', True),
+        'allow_unicode_course_id': settings.ALLOW_UNICODE_COURSE_ID,
+        'allow_course_reruns': settings.ALLOW_COURSE_RERUNS,
         'active_tab': 'courses',
         'allowed_organizations': get_allowed_organizations(user),
         'allowed_organizations_for_libraries': get_allowed_organizations_for_libraries(user),
@@ -1790,7 +1744,7 @@ def get_course_rerun_context(course_key, course_block, user):
         'display_name': course_block.display_name,
         'user': user,
         'course_creator_status': _get_course_creator_status(user),
-        'allow_unicode_course_id': settings.FEATURES.get('ALLOW_UNICODE_COURSE_ID', False)
+        'allow_unicode_course_id': settings.ALLOW_UNICODE_COURSE_ID
     }
 
     return course_rerun_context
@@ -1802,21 +1756,46 @@ def get_course_videos_context(course_block, pagination_conf, course_key=None):
     It is used for both DRF and django views.
     """
 
+    from .video_storage_handlers import _get_index_videos
+
+    course = course_block
+    if not course:
+        with modulestore().bulk_operations(course_key):
+            course = modulestore().get_course(course_key)
+
+    video_settings_context = get_course_video_settings_context(course)
+    previous_uploads, pagination_context = _get_index_videos(course, pagination_conf)
+    course_video_context = {
+        'context_course': course,
+        **video_settings_context,
+        'previous_uploads': previous_uploads,
+        'pagination_context': pagination_context,
+    }
+    return course_video_context
+
+
+def get_course_video_settings_context(course):
+    """
+    Return the video upload and transcript settings of ``course``.
+
+    This is the context of ``get_course_videos_context`` without the course
+    itself and without the course's previous uploads.
+    """
+
     from edx_toggles.toggles import WaffleSwitch
     from edxval.api import (
         get_3rd_party_transcription_plans,
         get_transcript_credentials_state_for_org,
         get_transcript_preferences,
     )
+
     from openedx.core.djangoapps.video_config.models import VideoTranscriptEnabledFlag
     from openedx.core.djangoapps.video_config.toggles import use_xpert_translations_component
-    from openedx.core.djangoapps.video_config.transcripts_utils import Transcript  # lint-amnesty, pylint: disable=wrong-import-order
-
-    from .video_storage_handlers import (
-        get_all_transcript_languages,
-        _get_index_videos,
-        _get_default_video_image_url
+    from openedx.core.djangoapps.video_config.transcripts_utils import (
+        Transcript,  # pylint: disable=wrong-import-order
     )
+
+    from .video_storage_handlers import _get_default_video_image_url, get_all_transcript_languages
 
     VIDEO_SUPPORTED_FILE_FORMATS = {
         '.mp4': 'video/mp4',
@@ -1824,25 +1803,17 @@ def get_course_videos_context(course_block, pagination_conf, course_key=None):
     }
     VIDEO_UPLOAD_MAX_FILE_SIZE_GB = 5
     # Waffle switch for enabling/disabling video image upload feature
-    VIDEO_IMAGE_UPLOAD_ENABLED = WaffleSwitch(  # lint-amnesty, pylint: disable=toggle-missing-annotation
+    VIDEO_IMAGE_UPLOAD_ENABLED = WaffleSwitch(  # pylint: disable=toggle-missing-annotation
         'videos.video_image_upload_enabled', __name__
     )
 
-    course = course_block
-    if not course:
-        with modulestore().bulk_operations(course_key):
-            course = modulestore().get_course(course_key)
-
     is_video_transcript_enabled = VideoTranscriptEnabledFlag.feature_enabled(course.id)
     is_ai_translations_enabled = use_xpert_translations_component(course.id)
-    previous_uploads, pagination_context = _get_index_videos(course, pagination_conf)
-    course_video_context = {
-        'context_course': course,
+    course_video_settings_context = {
         'image_upload_url': reverse_course_url('video_images_handler', str(course.id)),
         'video_handler_url': reverse_course_url('videos_handler', str(course.id)),
         'encodings_download_url': reverse_course_url('video_encodings_download', str(course.id)),
         'default_video_image_url': _get_default_video_image_url(),
-        'previous_uploads': previous_uploads,
         'concurrent_upload_limit': settings.VIDEO_UPLOAD_PIPELINE.get('CONCURRENT_UPLOAD_LIMIT', 0),
         'video_supported_file_formats': list(VIDEO_SUPPORTED_FILE_FORMATS.keys()),
         'video_upload_max_file_size': VIDEO_UPLOAD_MAX_FILE_SIZE_GB,
@@ -1865,10 +1836,9 @@ def get_course_videos_context(course_block, pagination_conf, course_key=None):
             'transcript_delete_handler_url': reverse_course_url('transcript_delete_handler', str(course.id)),
             'trancript_download_file_format': Transcript.SRT
         },
-        'pagination_context': pagination_context
     }
     if is_video_transcript_enabled:
-        course_video_context['video_transcript_settings'].update({
+        course_video_settings_context['video_transcript_settings'].update({
             'transcript_preferences_handler_url': reverse_course_url(
                 'transcript_preferences_handler',
                 str(course.id)
@@ -1879,10 +1849,12 @@ def get_course_videos_context(course_block, pagination_conf, course_key=None):
             ),
             'transcription_plans': get_3rd_party_transcription_plans(),
         })
-        course_video_context['active_transcript_preferences'] = get_transcript_preferences(str(course.id))
+        course_video_settings_context['active_transcript_preferences'] = get_transcript_preferences(str(course.id))
         # Cached state for transcript providers' credentials (org-specific)
-        course_video_context['transcript_credentials'] = get_transcript_credentials_state_for_org(course.id.org)
-    return course_video_context
+        course_video_settings_context['transcript_credentials'] = get_transcript_credentials_state_for_org(
+            course.id.org
+        )
+    return course_video_settings_context
 
 
 def get_course_index_context(request, course_key, course_block=None):
@@ -1904,17 +1876,17 @@ def _get_course_index_context(request, course_key, course_block):
     """
 
     from cms.djangoapps.contentstore.views.course import (
-        course_outline_initial_state,
         _course_outline_json,
-        _deprecated_blocks_info,
+        course_outline_initial_state,
+        deprecated_blocks_info,
+        user_can_reindex_course,
     )
     from openedx.core.djangoapps.content_staging import api as content_staging_api
 
     lms_link = get_lms_link_for_item(course_block.location)
     reindex_link = None
-    if settings.FEATURES.get('ENABLE_COURSEWARE_INDEX', False):
-        if GlobalStaff().has_user(request.user):
-            reindex_link = f"/course/{str(course_key)}/search_reindex"
+    if settings.ENABLE_COURSEWARE_INDEX and user_can_reindex_course(course_key, request.user):
+        reindex_link = f"/course/{str(course_key)}/search_reindex"
     sections = course_block.get_children()
     course_structure = _course_outline_json(request, course_block)
     locator_to_show = request.GET.get('show', None)
@@ -1933,12 +1905,12 @@ def _get_course_index_context(request, course_key, course_block):
         current_action = None
 
     deprecated_block_names = [block.name for block in deprecated_xblocks()]
-    deprecated_blocks_info = _deprecated_blocks_info(course_block, deprecated_block_names)
+    deprecated_info = deprecated_blocks_info(course_block, deprecated_block_names)
 
     frontend_app_publisher_url = configuration_helpers.get_value_for_org(
         course_block.location.org,
         'FRONTEND_APP_PUBLISHER_URL',
-        settings.FEATURES.get('FRONTEND_APP_PUBLISHER_URL', False)
+        settings.FRONTEND_APP_PUBLISHER_URL
     )
     # gather any errors in the currently stored proctoring settings.
     advanced_dict = CourseMetadata.fetch(course_block)
@@ -1959,13 +1931,13 @@ def _get_course_index_context(request, course_key, course_block):
         'lms_link': lms_link,
         'sections': sections,
         'course_structure': course_structure,
-        'initial_state': course_outline_initial_state(locator_to_show, course_structure) if locator_to_show else None,  # lint-amnesty, pylint: disable=line-too-long
+        'initial_state': course_outline_initial_state(locator_to_show, course_structure) if locator_to_show else None,  # pylint: disable=line-too-long
         'initial_user_clipboard': user_clipboard,
         'rerun_notification_id': current_action.id if current_action else None,
         'course_release_date': course_release_date,
         'settings_url': settings_url,
         'reindex_link': reindex_link,
-        'deprecated_blocks_info': deprecated_blocks_info,
+        'deprecated_blocks_info': deprecated_info,
         'notification_dismiss_url': reverse_course_url(
             'course_notifications_handler',
             current_action.course_key,
@@ -1983,19 +1955,60 @@ def _get_course_index_context(request, course_key, course_block):
     return course_index_context
 
 
+def _get_component_templates_for_xblock(component_templates, xblock):
+    """
+    Return the component templates to display for the given XBlock container.
+
+    If the XBlock implements ``StudioContainerWithNestedXBlocksMixin``, ``component_templates``
+    is ignored entirely and the list is built from ``get_nested_blocks_spec()`` alone.
+    This is necessary because the spec may contain custom child types (e.g. Problem Builder's
+    "Ranged Value Slider" or "Long Answer Recap") that are not part of the standard
+    course-wide ``component_templates``, so intersecting the two lists would silently drop them.
+
+    If the XBlock does not implement the mixin, ``component_templates`` is returned unchanged.
+    """
+    if not isinstance(xblock, StudioContainerWithNestedXBlocksMixin):
+        return component_templates
+
+    groups = []
+    for spec in xblock.get_nested_blocks_spec():
+        template = {
+            "display_name": spec.label,
+            "category": spec.category,
+            "boilerplate_name": spec.boilerplate,
+            "hinted": False,
+            "tab": "common",
+            "support_level": True,
+        }
+        if spec.single_instance:
+            template["single_instance"] = True
+        if spec.disabled:
+            template["disabled"] = True
+        if spec.disabled_reason:
+            template["disabled_reason"] = spec.disabled_reason
+        groups.append({
+            "type": spec.category,
+            "display_name": spec.label or spec.category,
+            "templates": [template],
+            "support_legend": {"show_legend": False},
+        })
+
+    return groups
+
+
 def get_container_handler_context(request, usage_key, course, xblock):  # pylint: disable=too-many-statements
     """
     Utils is used to get context for container xblock requests.
     It is used for both DRF and django views.
     """
 
+    from cms.djangoapps.contentstore.helpers import get_parent_xblock, is_unit
     from cms.djangoapps.contentstore.views.component import (
-        get_component_templates,
-        get_unit_tags,
         CONTAINER_TEMPLATES,
         LIBRARY_BLOCK_TYPES,
+        get_component_templates,
+        get_unit_tags,
     )
-    from cms.djangoapps.contentstore.helpers import get_parent_xblock, is_unit
     from cms.djangoapps.contentstore.xblock_storage_handlers.view_handlers import (
         add_container_page_publishing_info,
         create_xblock_info,
@@ -2004,6 +2017,9 @@ def get_container_handler_context(request, usage_key, course, xblock):  # pylint
 
     course_sequence_ids = get_sequence_usage_keys(course)
     component_templates = get_component_templates(course)
+
+    component_templates = _get_component_templates_for_xblock(component_templates, xblock)
+
     ancestor_xblocks = []
     parent = get_parent_xblock(xblock)
     action = request.GET.get('action', 'view')
@@ -2179,12 +2195,13 @@ def get_group_configurations_context(course, store):
     """
 
     from cms.djangoapps.contentstore.course_group_config import (
-        COHORT_SCHEME, ENROLLMENT_SCHEME, GroupConfiguration, RANDOM_SCHEME
+        COHORT_SCHEME,
+        ENROLLMENT_SCHEME,
+        RANDOM_SCHEME,
+        GroupConfiguration,
     )
-    from cms.djangoapps.contentstore.views.course import (
-        are_content_experiments_enabled
-    )
-    from xmodule.partitions.partitions import UserPartition  # lint-amnesty, pylint: disable=wrong-import-order
+    from cms.djangoapps.contentstore.views.course import are_content_experiments_enabled
+    from xmodule.partitions.partitions import UserPartition  # pylint: disable=wrong-import-order
 
     course_key = course.id
     group_configuration_url = reverse_course_url('group_configurations_list_handler', course_key)
@@ -2249,27 +2266,6 @@ def get_group_configurations_context(course, store):
     }
 
     return context
-
-
-class StudioPermissionsService:
-    """
-    Service that can provide information about a user's permissions.
-
-    Deprecated. To be replaced by a more general authorization service.
-
-    Only used by LegacyLibraryContentBlock (and library_tools.py).
-    """
-
-    def __init__(self, user):
-        self._user = user
-
-    def can_read(self, course_key):
-        """ Does the user have read access to the given course/library? """
-        return has_studio_read_access(self._user, course_key)
-
-    def can_write(self, course_key):
-        """ Does the user have read access to the given course/library? """
-        return has_studio_write_access(self._user, course_key)
 
 
 def track_course_update_event(course_key, user, course_update_content=None):
@@ -2433,7 +2429,7 @@ def _create_or_update_container_link(created: datetime | None, xblock):
     """
     upstream_container_key = LibraryContainerLocator.from_string(xblock.upstream)
     try:
-        lib_component = get_container(upstream_container_key).container_pk
+        lib_component = get_container(upstream_container_key).container_id
     except ObjectDoesNotExist:
         log.error(f"Library component not found for {upstream_container_key}")
         lib_component = None
@@ -2489,10 +2485,27 @@ def get_previous_run_course_key(course_key):
     return rerun_state.source_course_key
 
 
+def _course_reference_patterns(course_key):
+    """
+    Returns (regex, key prefix) pairs matching exact references to the course: its course key and, for
+    course-v1 keys, its block and asset keys (block-v1:<course>+type@..., asset-v1:<course>+type@...).
+    Other courses, including runs whose key starts with this one's, do not match.
+    """
+    key = str(course_key)
+    if not key.startswith('course-v1:'):
+        return [(re.compile(re.escape(key) + r'(?=/|$)', re.IGNORECASE), None)]
+    course_id = re.escape(key[len('course-v1:'):])
+    return [
+        (re.compile(r'course-v1:' + course_id + r'(?![\w\-~.:+%])', re.IGNORECASE), 'course-v1:'),
+        (re.compile(r'block-v1:' + course_id + r'(?=\+type@)', re.IGNORECASE), 'block-v1:'),
+        (re.compile(r'asset-v1:' + course_id + r'(?=\+type@)', re.IGNORECASE), 'asset-v1:'),
+    ]
+
+
 def contains_course_reference(url, course_key):
     """
-    Checks if a URL contains an exact reference to the specified course key.
-    Uses specific delimiter matching to ensure exact matching and avoid partial matches.
+    Checks if a URL contains an exact reference to the specified course key, or, for course-v1 keys, to one
+    of its blocks or files.
 
     Args:
         url: The URL to check
@@ -2503,10 +2516,202 @@ def contains_course_reference(url, course_key):
     """
     if not course_key or not url:
         return False
+    return any(pattern.search(url) for pattern, _prefix in _course_reference_patterns(course_key))
 
-    course_key_pattern = re.escape(str(course_key))
 
-    # Ensure the course key is followed by '/' or end of string
-    pattern = course_key_pattern + r'(?=/|$)'
+def replace_course_references(text, old_course_key, new_course_key):
+    """
+    Points exact references to the old course's pages, blocks and files at the new course:
+    course-v1:<old>, block-v1:<old>+type@... and asset-v1:<old>+type@... become the new course's keys.
+    For an old-style old key, only the key itself is replaced; a course-v1 old key is replaced only when the
+    new key is course-v1 too.
+    """
+    if not text or not old_course_key or not new_course_key:
+        return text
+    new_key = str(new_course_key)
+    new_course_id = new_key[len('course-v1:'):] if new_key.startswith('course-v1:') else None
+    for pattern, prefix in _course_reference_patterns(old_course_key):
+        if prefix is None:
+            replacement = new_key
+        elif new_course_id is None:
+            continue
+        else:
+            replacement = prefix + new_course_id
+        text = pattern.sub(lambda _match, replacement=replacement: replacement, text)
+    return text
 
-    return bool(re.search(pattern, url, re.IGNORECASE))
+
+def can_publish_alone(store, block, parent_location=None):
+    """
+    Returns whether publishing the block would publish nothing else: the block has no unpublished changes,
+    it is already a child of its published parent, and the draft parent has the published children in the
+    same order (it may have extra, unpublished children).
+
+    Publishing a block also syncs its published parent's children with the draft parent's (split's copy):
+    children the draft no longer has are dropped, the order follows the draft, and the block is added if
+    missing. That would publish a sibling's unpublished delete, a reorder, or a move of this block.
+    New unpublished siblings are not added, so they are allowed.
+
+    `parent_location` is the block's draft parent; it is looked up when not given.
+    """
+    if store.has_changes(block):
+        return False
+    parent_location = parent_location or store.get_parent_location(block.location)
+    if parent_location is None:
+        return True
+
+    def children(parent):
+        return [BlockKey.from_usage_key(child) for child in parent.children]
+
+    draft_children = children(store.get_item(parent_location))
+    with store.branch_setting(ModuleStoreEnum.Branch.published_only, block.location.course_key):
+        try:
+            published_children = children(store.get_item(parent_location))
+        except ItemNotFoundError:
+            return False
+    published = set(published_children)
+    return (
+        BlockKey.from_usage_key(block.location) in published
+        and [child for child in draft_children if child in published] == published_children
+    )
+
+
+def _point_other_run_files_at_source(text, source_course_key, file_names):
+    """
+    Points links to files of any other run of the source course at the source course, so that the rerun
+    treats them as links to the source course's own files.
+
+    Courses rerun before links were rewritten still link to the runs they were copied from. Only files in
+    `file_names`, the files the rerun has, are repointed: the other run may hold the only copy of the rest.
+    Links to another site are left alone too, because it does not have the rerun.
+    """
+    if source_course_key.deprecated:
+        return text
+    course_prefix = re.escape(f'{source_course_key.org}+{source_course_key.course}+')
+    pattern = re.compile(
+        r'((?://(?P<host>[^/\s"\'<>]+)(?:/assets/courseware/v1/[0-9a-f]+)?/)?'
+        rf'asset-v1:{course_prefix})'
+        r'[^+\s"\'<>]+'
+        # The name can't end in "." or ":", which would be punctuation after the link.
+        r'(\+type@asset\+block[@/])([\w\-~.:%]*[\w\-~%])'
+    )
+    own_hosts = (None, settings.LMS_BASE, settings.CMS_BASE)
+
+    def replace(match):
+        prefix, host, block_prefix, name = match.groups()
+        if host not in own_hosts or unquote(name) not in file_names:
+            return match.group(0)
+        return prefix + source_course_key.run + block_prefix + name
+
+    return pattern.sub(replace, text)
+
+
+def _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, file_names):
+    """
+    Points the block's links to the source course at the rerun, and returns whether any changed. Links to
+    files of other runs of the source course are included when the rerun has the file (`file_names`).
+
+    In the `data` field (HTML and problem content), quoted links to the source course's files first become
+    portable, as on course import, except in about pages. Then, in every content and settings field, including
+    nested values such as course update content or PDF textbook chapter URLs, the remaining references to
+    the source course's keys become the rerun's keys.
+    """
+    def rewrite_value(value):
+        if isinstance(value, str):
+            value = _point_other_run_files_at_source(value, source_course_key, file_names)
+            return replace_course_references(value, source_course_key, dest_course_key)
+        if isinstance(value, list):
+            return [rewrite_value(item) for item in value]
+        if isinstance(value, dict):
+            return {key: rewrite_value(item) for key, item in value.items()}
+        return value
+
+    changed = False
+    for name, field in block.fields.items():
+        if field.scope not in (Scope.content, Scope.settings) or not field.is_set_on(block):
+            continue
+        value = getattr(block, name)
+        new_value = value
+        # About pages are served raw by the courses API, where a /static/ link would not resolve.
+        if name == 'data' and isinstance(value, str) and block.location.block_type != 'about':
+            new_value = _point_other_run_files_at_source(value, source_course_key, file_names)
+            new_value = rewrite_nonportable_content_links(source_course_key, dest_course_key, new_value)
+        new_value = rewrite_value(new_value)
+        if new_value != value:
+            setattr(block, name, new_value)
+            changed = True
+    return changed
+
+
+def _rewrite_rerun_block_links(
+    store, block, parent_location, source_course_key, dest_course_key, file_names, user_id
+):
+    """
+    Points one rerun block's links to the source course at the rerun, in its draft and published versions.
+    """
+    changed = _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, file_names)
+    # These categories have no draft: updating one publishes it.
+    if block.location.block_type in DIRECT_ONLY_CATEGORIES:
+        if changed:
+            store.update_item(block, user_id)
+        return
+    # Check before updating: updating the draft makes it differ from the published version.
+    publish_alone = changed and can_publish_alone(store, block, parent_location)
+    update_published = not publish_alone and (changed or store.has_changes(block))
+    if changed:
+        store.update_item(block, user_id)
+        if publish_alone:
+            store.publish(block.location, user_id)
+    if update_published:
+        # Update the published version on its own, so unpublished edits stay unpublished.
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only, dest_course_key):
+            try:
+                published = store.get_item(block.location)
+            except ItemNotFoundError:
+                return
+            if _rewrite_block_links_for_rerun(published, source_course_key, dest_course_key, file_names):
+                store.update_item(published, user_id)
+
+
+def rewrite_rerun_course_links(source_course_key, dest_course_key, user_id):
+    """
+    Points a new rerun's links to the source course at the rerun itself, in both the draft and published
+    versions, so they keep working when the source course's files are deleted or locked. Links to files of
+    the course's other runs, left by reruns made before this rewrite existed, are included when the rerun has
+    the file.
+
+    A block is updated and published again only when that publishes nothing else, so it still shows no
+    changes. Otherwise its draft and its published version are updated separately, so the author's
+    unpublished edits, deletes and moves stay unpublished. Blocks deleted in the draft only are updated in
+    the published version. A failure on one block is logged and the others are still updated.
+    """
+    store = modulestore()
+    assets, __ = contentstore().get_all_content_for_course(dest_course_key)
+    file_names = {asset['asset_key'].block_id for asset in assets}
+    with store.bulk_operations(dest_course_key):
+        with store.branch_setting(ModuleStoreEnum.Branch.draft_preferred, dest_course_key):
+            draft_blocks = store.get_items(dest_course_key)
+            # Looking parents up one by one scans the whole course each time.
+            parents = {
+                BlockKey.from_usage_key(child): block.location
+                for block in draft_blocks for child in getattr(block, 'children', [])
+            }
+            for block in draft_blocks:
+                try:
+                    parent_location = parents.get(BlockKey.from_usage_key(block.location))
+                    _rewrite_rerun_block_links(
+                        store, block, parent_location, source_course_key, dest_course_key, file_names, user_id
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    log.exception(f'Could not point the links in {block.location} at rerun {dest_course_key}')
+        # Blocks deleted in the draft only are still published.
+        draft_keys = {BlockKey.from_usage_key(block.location) for block in draft_blocks}
+        with store.branch_setting(ModuleStoreEnum.Branch.published_only, dest_course_key):
+            for block in store.get_items(dest_course_key):
+                if BlockKey.from_usage_key(block.location) in draft_keys:
+                    continue
+                try:
+                    if _rewrite_block_links_for_rerun(block, source_course_key, dest_course_key, file_names):
+                        store.update_item(block, user_id)
+                except Exception:  # pylint: disable=broad-except
+                    log.exception(f'Could not point the links in {block.location} at rerun {dest_course_key}')

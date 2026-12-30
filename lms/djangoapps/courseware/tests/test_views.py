@@ -2,11 +2,11 @@
 Tests courseware views.py
 """
 
-from contextlib import contextmanager
 import html
 import itertools
 import json
 import re
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 from urllib.parse import quote, urlencode
@@ -14,32 +14,28 @@ from uuid import uuid4
 
 import ddt
 from completion.test_utils import CompletionWaffleTestMixin
+from completion.waffle import ENABLE_COMPLETION_TRACKING_SWITCH
 from crum import set_current_request
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.http.request import QueryDict
-from django.test import override_settings, RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from django.test.client import Client
 from django.urls import reverse, reverse_lazy
 from edx_django_utils.cache.utils import RequestCache
 from edx_toggles.toggles.testutils import override_waffle_flag, override_waffle_switch
 from freezegun import freeze_time
 from opaque_keys.edx.keys import CourseKey, UsageKey
+from openedx_filters.learning.filters import CourseStartDateValidationFailed, CoursewareViewStarted
 from pytz import UTC
-from openedx.core.djangoapps.waffle_utils.models import WaffleFlagCourseOverrideModel
 from rest_framework import status
 from rest_framework.test import APIClient
 from web_fragments.fragment import Fragment
 from xblock.core import XBlock
 from xblock.fields import Scope, String
 from xblock.scorable import ShowCorrectness
-from xmodule.capa.tests.response_xml_factory import MultipleChoiceResponseXMLFactory
-from xmodule.data import CertificatesDisplayBehaviors
-from xmodule.modulestore import ModuleStoreEnum
-from xmodule.modulestore.django import modulestore
-from xmodule.modulestore.tests.django_utils import CourseUserType, ModuleStoreTestCase, SharedModuleStoreTestCase
-from xmodule.modulestore.tests.factories import CourseFactory, BlockFactory, check_mongo_calls
+from xblock_problem.capa.testing.response_xml_factory import MultipleChoiceResponseXMLFactory
 
 import lms.djangoapps.courseware.views.views as views
 from common.djangoapps.course_modes.models import CourseMode
@@ -51,37 +47,36 @@ from common.djangoapps.student.tests.factories import (
     CourseEnrollmentFactory,
     GlobalStaffFactory,
     RequestFactoryNoCsrf,
-    UserFactory
+    UserFactory,
 )
 from common.djangoapps.util.tests.test_date_utils import fake_pgettext, fake_ugettext
 from common.djangoapps.util.url import reload_django_url_config
 from common.djangoapps.util.views import ensure_valid_course_key
 from lms.djangoapps.certificates import api as certs_api
 from lms.djangoapps.certificates.data import CertificateStatuses
+from lms.djangoapps.certificates.generation_handler import CertificateGenerationNotAllowed
 from lms.djangoapps.certificates.tests.factories import (
     CertificateAllowlistFactory,
     CertificateInvalidationFactory,
-    GeneratedCertificateFactory
+    GeneratedCertificateFactory,
 )
 from lms.djangoapps.commerce.models import CommerceConfiguration
 from lms.djangoapps.commerce.utils import EcommerceService
 from lms.djangoapps.courseware.access_utils import check_course_open_for_learner
-from lms.djangoapps.courseware.model_data import FieldDataCache, set_score
 from lms.djangoapps.courseware.block_render import get_block, handle_xblock_callback
+from lms.djangoapps.courseware.model_data import FieldDataCache, set_score
+from lms.djangoapps.courseware.models import BaseStudentModuleHistory
 from lms.djangoapps.courseware.tests.helpers import MasqueradeMixin, get_expiration_banner_text
 from lms.djangoapps.courseware.testutils import RenderXBlockTestMixin
 from lms.djangoapps.courseware.toggles import (
-    COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR,
-    COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR,
     COURSEWARE_MICROFRONTEND_SEARCH_ENABLED,
     COURSEWARE_OPTIMIZED_RENDER_XBLOCK,
 )
-from completion.waffle import ENABLE_COMPLETION_TRACKING_SWITCH
 from lms.djangoapps.courseware.user_state_client import DjangoXBlockUserStateClient
 from lms.djangoapps.courseware.views.views import (
     BasePublicVideoXBlockView,
-    PublicVideoXBlockView,
     PublicVideoXBlockEmbedView,
+    PublicVideoXBlockView,
 )
 from lms.djangoapps.instructor.access import allow_access
 from lms.djangoapps.verify_student.services import IDVerificationService
@@ -90,30 +85,22 @@ from openedx.core.djangoapps.catalog.tests.factories import CourseRunFactory, Pr
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangoapps.credit.api import set_credit_requirements
 from openedx.core.djangoapps.credit.models import CreditCourse, CreditProvider
-from openedx.core.djangoapps.waffle_utils.testutils import WAFFLE_TABLES
-from openedx.core.djangolib.testing.utils import get_mock_request
 from openedx.core.djangoapps.video_config.toggles import PUBLIC_VIDEO_SHARE
+from openedx.core.djangoapps.waffle_utils.models import WaffleFlagCourseOverrideModel
+from openedx.core.djangoapps.waffle_utils.testutils import WAFFLE_TABLES
+from openedx.core.djangolib.testing.utils import AUTHZ_TABLES, get_mock_request
 from openedx.core.lib.url_utils import quote_slashes
 from openedx.features.content_type_gating.models import ContentTypeGatingConfig
 from openedx.features.course_duration_limits.models import CourseDurationLimitConfig
 from openedx.features.course_experience.tests.views.helpers import add_course_mode
-from openedx.features.course_experience.url_helpers import (
-    get_learning_mfe_home_url,
-    make_learning_mfe_courseware_url
-)
-from openedx.features.enterprise_support.tests.factories import (
-    EnterpriseCourseEnrollmentFactory,
-    EnterpriseCustomerUserFactory,
-    EnterpriseCustomerFactory
-)
-from openedx.features.enterprise_support.tests.mixins.enterprise import EnterpriseTestConsentRequired
-from openedx.features.enterprise_support.api import add_enterprise_customer_to_session
-from enterprise.api.v1.serializers import EnterpriseCustomerSerializer
+from openedx.features.course_experience.url_helpers import get_learning_mfe_home_url, make_learning_mfe_courseware_url
+from xmodule.data import CertificatesDisplayBehaviors
+from xmodule.modulestore import ModuleStoreEnum
+from xmodule.modulestore.django import modulestore
+from xmodule.modulestore.tests.django_utils import CourseUserType, ModuleStoreTestCase, SharedModuleStoreTestCase
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, check_mongo_calls
 
-QUERY_COUNT_TABLE_IGNORELIST = WAFFLE_TABLES
-
-FEATURES_WITH_DISABLE_HONOR_CERTIFICATE = settings.FEATURES.copy()
-FEATURES_WITH_DISABLE_HONOR_CERTIFICATE['DISABLE_HONOR_CERTIFICATES'] = True
+QUERY_COUNT_TABLE_IGNORELIST = WAFFLE_TABLES + AUTHZ_TABLES
 
 
 @ddt.ddt
@@ -449,7 +436,7 @@ class ViewsTestCase(BaseViewsTestCase):
         # Construct the link according the following scenarios and verify its presence in the response:
         #      (1) shopping cart is enabled and the user is not logged in
         #      (2) shopping cart is enabled and the user is logged in
-        href = '<a href="{uri_stem}?sku={sku}" class="add-to-cart">'.format(
+        href = '<a href="{uri_stem}?sku={sku}" class="add-to-cart">'.format(  # noqa: UP032
             uri_stem=configuration.basket_checkout_page,
             sku=sku,
         )
@@ -592,6 +579,159 @@ class ViewsTestCase(BaseViewsTestCase):
         assert '#2' in response_content
         assert '#3' not in response_content
 
+    def _submit_attempts(self, user, usage_key, attempts):
+        """
+        Save one history entry per attempt, with state ``{'attempt': n}`` and a score of ``n / attempts``.
+        """
+        state_client = DjangoXBlockUserStateClient(user)
+        for attempt in range(1, attempts + 1):
+            # Only one history entry is written per request: clear the cache to simulate a request per attempt.
+            RequestCache('studentmodulehistory').clear()
+            state_client.set(username=user.username, block_key=usage_key, state={'attempt': attempt})
+            set_score(user.id, usage_key, attempt, attempts)
+
+    def _get_submission_history(self, url):
+        """
+        Return the unescaped submission history page at ``url``, the ``(number, state, score)`` of each
+        entry on it, and its page links by text.
+        """
+        response = self.client.get(url)
+        assert response.status_code == 200
+        content = html.unescape(response.content.decode('utf-8'))
+        entry_pattern = r'<b>#(\d+)</b>.*?Score: (.*?)\n<pre>\n(.*?)\n</pre>'
+        entries = [
+            (int(number), json.loads(state), score)
+            for number, score, state in re.findall(entry_pattern, content, re.S)
+        ]
+        link_pattern = r'<a class="submission-history-page" href="(.*?)">(.*?)</a>'
+        links = {text: href for href, text in re.findall(link_pattern, content)}
+        return content, entries, links
+
+    def _submission_history_url(self, user, usage_key):
+        """
+        Return the URL of the submission history of ``user`` for ``usage_key``.
+        """
+        return reverse('submission_history', kwargs={
+            'course_id': str(self.course_key),
+            'learner_identifier': user.username,
+            'location': str(usage_key),
+        })
+
+    def _login_with_history(self, attempts):
+        """
+        Log in as an admin who has submitted a problem ``attempts`` times, and return the admin and the problem.
+        """
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+        self._submit_attempts(admin, usage_key, attempts=attempts)
+        return admin, usage_key
+
+    @override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=2)
+    def test_submission_history_pages(self):
+        admin, usage_key = self._login_with_history(attempts=5)
+
+        content, entries, links = self._get_submission_history(self._submission_history_url(admin, usage_key))
+        assert entries == [(5, {'attempt': 5}, '5.0 / 5.0'), (4, {'attempt': 4}, '4.0 / 5.0')]
+        assert 'Showing submissions 5 to 4 of 5.' in content
+        assert set(links) == {'Older submissions'}
+
+        content, entries, links = self._get_submission_history(links['Older submissions'])
+        assert entries == [(3, {'attempt': 3}, '3.0 / 5.0'), (2, {'attempt': 2}, '2.0 / 5.0')]
+        assert 'Showing submissions 3 to 2 of 5.' in content
+        assert set(links) == {'Most recent submissions', 'Older submissions'}
+
+        content, entries, links = self._get_submission_history(links['Older submissions'])
+        assert entries == [(1, {'attempt': 1}, '1.0 / 5.0')]
+        assert 'Showing submissions 1 to 1 of 5.' in content
+        assert set(links) == {'Most recent submissions'}
+
+        _, entries, _ = self._get_submission_history(links['Most recent submissions'])
+        assert [number for number, _, _ in entries] == [5, 4]
+
+    def test_submission_history_on_one_page(self):
+        admin, usage_key = self._login_with_history(attempts=3)
+
+        content, entries, links = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [number for number, _, _ in entries] == [3, 2, 1]
+        assert 'Showing submissions' not in content
+        assert not links
+
+    @ddt.data(
+        # (states that fit in the size limit, entries shown): the latest entry is shown even if it doesn't fit.
+        (0, 1),
+        (2, 2),
+        (4, 4),
+    )
+    @ddt.unpack
+    def test_submission_history_state_size_is_limited(self, states_in_limit, expected_entries):
+        admin, usage_key = self._login_with_history(attempts=4)
+        state_size = len(json.dumps({'attempt': 1}))
+
+        with override_settings(SUBMISSION_HISTORY_MAX_STATE_SIZE=states_in_limit * state_size):
+            content, entries, links = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [number for number, _, _ in entries] == [4, 3, 2, 1][:expected_entries]
+        if expected_entries < 4:
+            assert f'Showing submissions 4 to {5 - expected_entries} of 4.' in content
+            assert set(links) == {'Older submissions'}
+        else:
+            assert not links
+
+    @ddt.data(
+        # (SUBMISSION_HISTORY_MAX_ENTRIES, entries shown): at least the latest entry is shown, and None means no limit.
+        (0, [3]),
+        (-1, [3]),
+        (None, [3, 2, 1]),
+    )
+    @ddt.unpack
+    def test_submission_history_max_entries_edge_values(self, max_entries, expected_numbers):
+        admin, usage_key = self._login_with_history(attempts=3)
+
+        with override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=max_entries):
+            _, entries, _ = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [number for number, _, _ in entries] == expected_numbers
+
+    @override_settings(SUBMISSION_HISTORY_MAX_ENTRIES=2)
+    def test_submission_history_numbers_with_concurrent_submission(self):
+        """
+        A submission saved while the page is being built doesn't shift the numbers of the entries on it.
+        """
+        admin, usage_key = self._login_with_history(attempts=3)
+        load_states = BaseStudentModuleHistory.load_states
+
+        def submit_then_load_states(history_entries):
+            self._submit_attempts(admin, usage_key, attempts=1)
+            load_states(history_entries)
+
+        with patch.object(BaseStudentModuleHistory, 'load_states', side_effect=submit_then_load_states):
+            content, entries, _ = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert [(number, state) for number, state, _ in entries] == [(3, {'attempt': 3}), (2, {'attempt': 2})]
+        assert 'Showing submissions 3 to 2 of 4.' in content
+
+    @ddt.data('nonsense', 'studentmodulehistoryextended-nonsense', 'unknownmodel-1')
+    def test_submission_history_invalid_page(self, before):
+        admin, usage_key = self._login_with_history(attempts=2)
+
+        content, entries, _ = self._get_submission_history(
+            self._submission_history_url(admin, usage_key) + '?' + urlencode({'before': before})
+        )
+
+        assert 'Invalid page.' in content
+        assert not entries
+
+    def test_submission_history_never_accessed(self):
+        admin = AdminFactory.create()
+        assert self.client.login(username=admin.username, password=TEST_PASSWORD)
+        usage_key = self.course_key.make_usage_key('problem', 'test-history')
+
+        content, _, _ = self._get_submission_history(self._submission_history_url(admin, usage_key))
+
+        assert f'User {admin.username} has never accessed problem {usage_key}' in content
+
     @ddt.data(('America/New_York', -5),  # UTC - 5
               ('Asia/Pyongyang', 9),  # UTC + 9
               ('Europe/London', 0),  # UTC
@@ -600,7 +740,7 @@ class ViewsTestCase(BaseViewsTestCase):
     @ddt.unpack
     def test_submission_history_timezone(self, timezone, hour_diff):
         with freeze_time('2012-01-01'):
-            with (override_settings(TIME_ZONE=timezone)):  # lint-amnesty, pylint: disable=superfluous-parens
+            with (override_settings(TIME_ZONE=timezone)):  # pylint: disable=superfluous-parens
                 course = CourseFactory.create()
                 course_key = course.id
                 client = Client()
@@ -626,7 +766,7 @@ class ViewsTestCase(BaseViewsTestCase):
 
     def _email_opt_in_checkbox(self, response, org_name_string=None):
         """Check if the email opt-in checkbox appears in the response content."""
-        checkbox_html = '<input id="email-opt-in" type="checkbox" name="opt-in" class="email-opt-in" value="true" checked>'  # lint-amnesty, pylint: disable=line-too-long
+        checkbox_html = '<input id="email-opt-in" type="checkbox" name="opt-in" class="email-opt-in" value="true" checked>'  # pylint: disable=line-too-long
         if org_name_string:
             # Verify that the email opt-in checkbox appears, and that the expected
             # organization name is displayed.
@@ -754,12 +894,37 @@ class ViewsTestCase(BaseViewsTestCase):
         assert additional_info['Certify abide by the honor code'] == 'No'
 
         assert ticket_subject == f'Financial assistance request for learner {username} in course {self.course.display_name}'  # pylint: disable=line-too-long
-        self.assertEqual([{'id': 'custom_123', 'value': course}], custom_fields)
+        self.assertEqual([{'id': 'custom_123', 'value': course}], custom_fields)  # noqa: PT009
         assert 'Client IP' in additional_info
         assert group_name == 'Financial Assistance'
 
+    @ddt.data(
+        ('submit_financial_assistance_request', 'FA_v1', True),
+        ('submit_financial_assistance_request', 'FA_v1', False),
+        ('submit_financial_assistance_request_v2', 'FA_v2', True),
+        ('submit_financial_assistance_request_v2', 'FA_v2', False),
+    )
+    @ddt.unpack
+    @patch('lms.djangoapps.courseware.views.views.logging')
+    def test_financial_assistance_inactive_user_log_squelches_pii(self, submit_url, prefix, squelch_pii, mock_logging):
+        """
+        The inactive-account warning identifies the user by id when SQUELCH_PII_IN_LOGS is enabled.
+        """
+        self.user.is_active = False
+        self.user.save()
+        with self.settings(SQUELCH_PII_IN_LOGS=squelch_pii):
+            response = self._submit_financial_assistance_form(
+                {'username': self.user.username, 'course': str(self.course.id)}, submit_url=submit_url
+            )
+
+        assert response.status_code == 403
+        mock_logging.warning.assert_called_once_with(
+            f'{prefix}: User %s tried to submit app without activating their account.',
+            str(self.user.id) if squelch_pii else self.user.username,
+        )
+
     @patch.object(views, 'create_zendesk_ticket', return_value=500)
-    def test_zendesk_submission_failed(self, _mock_create_zendesk_ticket):
+    def test_zendesk_submission_failed(self, _mock_create_zendesk_ticket):  # noqa: PT019
         response = self._submit_financial_assistance_form({
             'username': self.user.username,
             'course': str(self.course.id),
@@ -820,6 +985,56 @@ class ViewsTestCase(BaseViewsTestCase):
             response = self.client.get(url)
             self.assertRedirects(response, reverse('signin_user') + '?next=' + url)
 
+    def test_financial_assistance_form_uses_site_config_account_mfe_url(self):
+        """
+        When site configuration defines ACCOUNT_MICROFRONTEND_URL, the view should
+        pass that URL in the render context as 'account_settings_url'.
+        """
+        siteconf_url = "https://accounts.siteconf.example"
+        captured = {}
+
+        def fake_render(template_name, context, *args, **kwargs):
+            captured['context'] = context
+            return HttpResponse("ok")
+
+        with patch.object(views, 'render_to_response', new=fake_render):
+            with patch.object(
+                views.configuration_helpers,
+                'get_value',
+                side_effect=lambda key, default=None, *a, **k:
+                    siteconf_url if key == "ACCOUNT_MICROFRONTEND_URL" else default,
+            ):
+                resp = self.client.get(reverse('financial_assistance_form'))
+
+        assert resp.status_code == 200
+        assert 'context' in captured
+        assert captured['context']['account_settings_url'] == siteconf_url
+
+    def test_financial_assistance_form_falls_back_to_settings_for_account_mfe(self):
+        """
+        If site configuration doesn't override, fall back to settings.ACCOUNT_MICROFRONTEND_URL.
+        """
+        fallback = "https://accounts.settings.example"
+        captured = {}
+
+        def fake_render(template_name, context, *args, **kwargs):
+            captured['context'] = context
+            return HttpResponse("ok")
+
+        with override_settings(ACCOUNT_MICROFRONTEND_URL=fallback):
+            with patch.object(views, 'render_to_response', new=fake_render):
+                with patch.object(
+                    views.configuration_helpers,
+                    'get_value',
+                    side_effect=lambda key, default=None, *a, **k: default,
+                ):
+                    resp = self.client.get(reverse('financial_assistance_form'))
+
+                    assert resp.status_code == 200
+                    assert 'context' in captured
+                    assert captured['context']['account_settings_url'] == fallback
+                    assert captured['context']['account_settings_url'] == settings.ACCOUNT_MICROFRONTEND_URL
+
 
 # Patching 'lms.djangoapps.courseware.views.views.get_programs' would be ideal,
 # but for some unknown reason that patch doesn't seem to be applied.
@@ -834,7 +1049,7 @@ class TestProgramMarketingView(SharedModuleStoreTestCase):
         super().setUpClass()
 
         modulestore_course = CourseFactory()
-        course_run = CourseRunFactory(key=str(modulestore_course.id))  # lint-amnesty, pylint: disable=no-member
+        course_run = CourseRunFactory(key=str(modulestore_course.id))  # pylint: disable=no-member
         course = CatalogCourseFactory(course_runs=[course_run])
 
         cls.data = ProgramFactory(
@@ -1073,7 +1288,7 @@ class ProgressPageTests(ProgressPageBaseTests):
 
         # Create new course
         # Enroll student into course
-        self.course = CourseFactory.create()  # lint-amnesty, pylint: disable=attribute-defined-outside-init
+        self.course = CourseFactory.create()  # pylint: disable=attribute-defined-outside-init
         CourseEnrollmentFactory(user=self.user, course_id=self.course.id, mode=CourseMode.HONOR)
 
         # Invalid Student Ids (Integer and Non-int)
@@ -1126,6 +1341,15 @@ class ProgressPageTests(ProgressPageBaseTests):
     def test_non_ascii_grade_cutoffs(self):
         self._get_progress_page()
 
+    def test_full_chrome_page_includes_nav_skip_link(self):
+        """
+        Positive control for the chromeless render_xblock skip-link test: a
+        full-chrome page must still render the "Skip to main content" link, so a
+        future change that drops it everywhere is caught rather than passing silently.
+        """
+        resp = self._get_progress_page()
+        self.assertContains(resp, 'class="nav-skip')
+
     def test_generate_cert_config(self):
 
         resp = self._get_progress_page()
@@ -1143,7 +1367,7 @@ class ProgressPageTests(ProgressPageBaseTests):
         resp = self._get_progress_page()
         self.assertNotContains(resp, 'Request Certificate')
 
-    @patch.dict('django.conf.settings.FEATURES', {'CERTIFICATES_HTML_VIEW': True})
+    @override_settings(CERTIFICATES_HTML_VIEW=True)
     def test_view_certificate_for_unverified_student(self):
         """
         If user has already generated a certificate, it should be visible in case of user being
@@ -1174,7 +1398,7 @@ class ProgressPageTests(ProgressPageBaseTests):
             self.assertNotContains(resp, "Certificate unavailable")
             self.assertContains(resp, "Your certificate is available")
 
-    @patch.dict('django.conf.settings.FEATURES', {'CERTIFICATES_HTML_VIEW': True})
+    @override_settings(CERTIFICATES_HTML_VIEW=True)
     def test_view_certificate_link(self):
         """
         If certificate web view is enabled then certificate web view button should appear for user who certificate is
@@ -1235,8 +1459,8 @@ class ProgressPageTests(ProgressPageBaseTests):
             self.assertContains(resp, "earned a certificate for this course.")
 
     @ddt.data(
-        (True, 54),
-        (False, 54),
+        (True, 56),
+        (False, 56),
     )
     @ddt.unpack
     def test_progress_queries_paced_courses(self, self_paced, query_count):
@@ -1251,7 +1475,7 @@ class ProgressPageTests(ProgressPageBaseTests):
         ContentTypeGatingConfig.objects.create(enabled=True, enabled_as_of=datetime(2018, 1, 1))
         self.setup_course()
         with self.assertNumQueries(
-            54, table_ignorelist=QUERY_COUNT_TABLE_IGNORELIST
+            56, table_ignorelist=QUERY_COUNT_TABLE_IGNORELIST
         ), check_mongo_calls(2):
             self._get_progress_page()
 
@@ -1261,7 +1485,7 @@ class ProgressPageTests(ProgressPageBaseTests):
             ), check_mongo_calls(2):
                 self._get_progress_page()
 
-    @patch.dict(settings.FEATURES, {'ENABLE_CERTIFICATES_IDV_REQUIREMENT': True})
+    @override_settings(ENABLE_CERTIFICATES_IDV_REQUIREMENT=True)
     @ddt.data(
         *itertools.product(
             (
@@ -1299,7 +1523,7 @@ class ProgressPageTests(ProgressPageBaseTests):
 
                 assert cert_button_hidden == ('Request Certificate' not in resp.content.decode('utf-8'))
 
-    @patch.dict('django.conf.settings.FEATURES', {'CERTIFICATES_HTML_VIEW': True})
+    @override_settings(CERTIFICATES_HTML_VIEW=True)
     def test_page_with_invalidated_certificate_with_html_view(self):
         """
         Verify that for html certs if certificate is marked as invalidated than
@@ -1335,7 +1559,7 @@ class ProgressPageTests(ProgressPageBaseTests):
             self.assertContains(resp, "View Certificate")
             self.assert_invalidate_certificate(generated_certificate)
 
-    @patch.dict('django.conf.settings.FEATURES', {'CERTIFICATES_HTML_VIEW': True})
+    @override_settings(CERTIFICATES_HTML_VIEW=True)
     def test_page_with_allowlisted_certificate_with_html_view(self):
         """
         Verify that view certificate appears for an allowlisted user
@@ -1439,7 +1663,7 @@ class ProgressPageTests(ProgressPageBaseTests):
         self.assertNotContains(response, bannerText, html=True)
 
     @patch('lms.djangoapps.courseware.views.views.is_course_passed', PropertyMock(return_value=True))
-    @override_settings(FEATURES=FEATURES_WITH_DISABLE_HONOR_CERTIFICATE)
+    @override_settings(DISABLE_HONOR_CERTIFICATES=True)
     @ddt.data(CourseMode.AUDIT, CourseMode.HONOR)
     def test_message_for_ineligible_mode(self, course_mode):
         """ Verify that message appears on progress page, if learner is enrolled
@@ -1456,7 +1680,7 @@ class ProgressPageTests(ProgressPageBaseTests):
 
             response = self._get_progress_page()
 
-            expected_message = ('You are enrolled in the {mode} track for this course. '
+            expected_message = ('You are enrolled in the {mode} track for this course. '  # noqa: UP032
                                 'The {mode} track does not include a certificate.').format(mode=course_mode)
             self.assertContains(response, expected_message)
 
@@ -1476,7 +1700,7 @@ class ProgressPageTests(ProgressPageBaseTests):
         assert response.cert_status == 'invalidated'
         assert response.title == 'Your certificate has been invalidated'
 
-    @override_settings(FEATURES=FEATURES_WITH_DISABLE_HONOR_CERTIFICATE)
+    @override_settings(DISABLE_HONOR_CERTIFICATES=True)
     def test_downloadable_get_cert_data(self):
         """
         Verify that downloadable cert data is returned if cert is downloadable even
@@ -1546,7 +1770,7 @@ class ProgressPageTests(ProgressPageBaseTests):
         """
         certs_api.set_certificate_generation_config(enabled=True)
         certs_api.set_cert_generation_enabled(self.course.id, True)
-        with patch.dict(settings.FEATURES, ENABLE_CERTIFICATES_IDV_REQUIREMENT=enable_cert_idv_requirement):
+        with override_settings(ENABLE_CERTIFICATES_IDV_REQUIREMENT=enable_cert_idv_requirement):
             with patch(
                 'lms.djangoapps.certificates.api.certificate_downloadable_status',
                 return_value=self.mock_certificate_downloadable_status()
@@ -1601,6 +1825,19 @@ class ProgressPageTests(ProgressPageBaseTests):
             'earned_but_not_available': earned_but_not_available,
         }
 
+    @patch('openedx_filters.learning.filters.CoursewareViewStarted.run_filter')
+    def test_redirects_when_courseware_view_filter_raises(self, mock_run_filter):
+        """
+        Redirects to the URL raised by the CoursewareViewStarted filter on progress page URLs.
+        """
+        redirect_url = 'http://example.com/redirect'
+        mock_run_filter.side_effect = CoursewareViewStarted.RedirectToUrl(message="redirect", redirect_to=redirect_url)
+
+        resp = self._get_progress_page(expected_status_code=302)
+        assert resp['Location'] == redirect_url
+        resp = self._get_student_progress_page(expected_status_code=302)
+        assert resp['Location'] == redirect_url
+
 
 @ddt.ddt
 class ProgressPageShowCorrectnessTests(ProgressPageBaseTests):
@@ -1625,7 +1862,7 @@ class ProgressPageShowCorrectnessTests(ProgressPageBaseTests):
         super().setUp()
         self.staff_user = UserFactory.create(is_staff=True)
 
-    def setup_course(self, show_correctness='', due_date=None, graded=False, **course_options):  # lint-amnesty, pylint: disable=arguments-differ
+    def setup_course(self, show_correctness='', due_date=None, graded=False, **course_options):  # pylint: disable=arguments-differ
         """
         Set up course with a subsection with the given show_correctness, due_date, and graded settings.
         """
@@ -1672,10 +1909,10 @@ class ProgressPageShowCorrectnessTests(ProgressPageBaseTests):
             choices=[True, False],
             choice_names=['choice_0', 'choice_1']
         )
-        self.problem = BlockFactory.create(category='problem', parent_location=self.vertical.location,  # lint-amnesty, pylint: disable=attribute-defined-outside-init
+        self.problem = BlockFactory.create(category='problem', parent_location=self.vertical.location,  # pylint: disable=attribute-defined-outside-init
                                            data=problem_xml, display_name='Problem 1')
         # Re-fetch the course from the database
-        self.course = self.store.get_course(self.course.id)  # lint-amnesty, pylint: disable=attribute-defined-outside-init
+        self.course = self.store.get_course(self.course.id)  # pylint: disable=attribute-defined-outside-init
 
     def answer_problem(self, value=1, max_value=1):
         """
@@ -1701,7 +1938,7 @@ class ProgressPageShowCorrectnessTests(ProgressPageBaseTests):
         block.runtime.publish(self.problem, 'grade', grade_dict)
 
     def assert_progress_page_show_grades(self, response, show_correctness, due_date, graded,
-                                         show_grades, score, max_score, avg):  # lint-amnesty, pylint: disable=unused-argument
+                                         show_grades, score, max_score, avg):  # pylint: disable=unused-argument
         """
         Ensures that grades and scores are shown or not shown on the progress page as required.
         """
@@ -1940,10 +2177,11 @@ class VerifyCourseKeyDecoratorTests(TestCase):
     def test_decorator_with_invalid_course_id(self):
         mocked_view = create_autospec(views.course_about)
         view_function = ensure_valid_course_key(mocked_view)
-        self.assertRaises(Http404, view_function, self.request, course_id=self.invalid_course_id)
+        self.assertRaises(Http404, view_function, self.request, course_id=self.invalid_course_id)  # noqa: PT027
         assert not mocked_view.called
 
 
+@ddt.ddt
 class GenerateUserCertTests(ModuleStoreTestCase):
     """
     Tests for the view function Generated User Certs
@@ -1965,6 +2203,24 @@ class GenerateUserCertTests(ModuleStoreTestCase):
         assert self.client.login(username=self.student, password=TEST_PASSWORD)
         self.url = reverse('generate_user_cert', kwargs={'course_id': str(self.course.id)})
 
+    @ddt.data(True, False)
+    @patch('lms.djangoapps.courseware.views.views.log')
+    @patch('lms.djangoapps.courseware.views.views.certs_api.generate_certificate_task')
+    def test_generation_not_allowed_log_squelches_pii(self, squelch_pii, mock_generate, mock_log):
+        """
+        The generation-not-allowed log identifies the user by id when SQUELCH_PII_IN_LOGS is enabled.
+        """
+        mock_generate.side_effect = CertificateGenerationNotAllowed('not allowed')
+        with self.settings(SQUELCH_PII_IN_LOGS=squelch_pii):
+            resp = self.client.post(self.url)
+
+        assert resp.status_code == HttpResponseBadRequest.status_code
+        mock_log.exception.assert_called_once_with(
+            "Certificate generation not allowed for user %s in course %s",
+            str(self.student.id) if squelch_pii else self.student.username,
+            self.course.id,
+        )
+
     def test_user_with_out_passing_grades(self):
         # If user has no grading then json will return failed message and badrequest code
         resp = self.client.post(self.url)
@@ -1976,10 +2232,10 @@ class GenerateUserCertTests(ModuleStoreTestCase):
 
     @patch('lms.djangoapps.courseware.views.views.is_course_passed', return_value=True)
     @override_settings(CERT_QUEUE='certificates')
-    def test_user_with_passing_grade(self, mock_is_course_passed):  # lint-amnesty, pylint: disable=unused-argument
+    def test_user_with_passing_grade(self, mock_is_course_passed):  # pylint: disable=unused-argument
         # If user has above passing grading then json will return cert generating message and
         # status valid code
-        with patch('xmodule.capa.xqueue_interface.XQueueInterface.send_to_queue') as mock_send_to_queue:
+        with patch('xblock_problem.capa.xqueue_interface.XQueueInterface.send_to_queue') as mock_send_to_queue:
             mock_send_to_queue.return_value = (0, "Successfully queued")
 
             resp = self.client.post(self.url)
@@ -2043,7 +2299,7 @@ class GenerateUserCertTests(ModuleStoreTestCase):
         resp = self.client.post(self.url)
         self.assertContains(
             resp,
-            "You must be signed in to {platform_name} to create a certificate.".format(
+            "You must be signed in to {platform_name} to create a certificate.".format(  # noqa: UP032
                 platform_name=settings.PLATFORM_NAME
             ),
             status_code=HttpResponseBadRequest.status_code,
@@ -2256,6 +2512,21 @@ class TestRenderXBlock(RenderXBlockTestMixin, ModuleStoreTestCase, CompletionWaf
         response = self.get_response(usage_key='some_invalid_usage_key')
         self.assertContains(response, 'Page not found', status_code=404)
 
+    def test_render_xblock_with_uninstalled_block_type(self):
+        """
+        Test that a block whose XBlock type isn't installed renders with the
+        modulestore's fallback class, instead of raising PluginMissingError.
+        """
+        self.setup_course(ModuleStoreEnum.Type.split)
+        uninstalled_block = BlockFactory.create(
+            parent=self.vertical_block,
+            category='uninstalled_xblock_type',
+        )
+        self.setup_user(admin=False, enroll=True, login=True)
+
+        response = self.get_response(usage_key=uninstalled_block.location)
+        assert response.status_code == 200
+
     def get_response(self, usage_key, url_encoded_params=None):
         """
         Overridable method to get the response from the endpoint that is being tested.
@@ -2276,6 +2547,20 @@ class TestRenderXBlock(RenderXBlockTestMixin, ModuleStoreTestCase, CompletionWaf
         assert response.status_code == 200
         self.assertContains(response, 'data-enable-completion-on-view-service="false"')
         self.assertNotContains(response, 'data-mark-completed-on-view-after-delay')
+
+    def test_render_xblock_omits_nav_skip_link(self):
+        """
+        The chromeless render_xblock view is embedded inside the learning MFE
+        iframe. The MFE already exposes a "Skip to main content" link, so the
+        embedded page must not render its own to avoid announcing duplicate
+        skip links to screen readers.
+        """
+        self.setup_course(ModuleStoreEnum.Type.split)
+        self.setup_user(admin=True, enroll=True, login=True)
+
+        response = self.get_response(usage_key=self.html_block.location)
+        assert response.status_code == 200
+        self.assertNotContains(response, 'class="nav-skip')
 
     def test_render_xblock_with_completion_service_enabled(self):
         """
@@ -2454,10 +2739,10 @@ class TestRenderXBlock(RenderXBlockTestMixin, ModuleStoreTestCase, CompletionWaf
         }
     )
     @ddt.unpack
-    @patch.dict('django.conf.settings.FEATURES', {'ENABLE_PROCTORED_EXAMS': True})
+    @override_settings(ENABLE_PROCTORED_EXAMS=True)
     @patch('lms.djangoapps.courseware.views.views.unpack_jwt')
     def test_render_descendant_of_exam_gated_by_access_token(self, exam_access_token,
-                                                             expected_response, _mock_unpack_jwt):
+                                                             expected_response, _mock_unpack_jwt):  # noqa: PT019
         """
         Verify blocks inside an exam that requires token access are gated by
         a valid exam access JWT issued for that exam sequence.
@@ -2603,52 +2888,23 @@ class TestRenderPublicVideoXBlock(TestBasePublicVideoXBlock):
         response = self.get_response(usage_key=target_video.location, is_embed=False)
         embed_response = self.get_response(usage_key=target_video.location, is_embed=True)
 
-        self.assertEqual(expected_status_code, response.status_code)
-        self.assertEqual(expected_status_code, embed_response.status_code)
+        self.assertEqual(expected_status_code, response.status_code)  # noqa: PT009
+        self.assertEqual(expected_status_code, embed_response.status_code)  # noqa: PT009
 
 
-class TestRenderXBlockSelfPaced(TestRenderXBlock):  # lint-amnesty, pylint: disable=test-inherits-tests
+class TestRenderXBlockSelfPaced(TestRenderXBlock):  # pylint: disable=test-inherits-tests
     """
     Test rendering XBlocks for a self-paced course. Relies on the query
     count assertions in the tests defined by RenderXBlockMixin.
     """
 
-    def setUp(self):  # lint-amnesty, pylint: disable=useless-super-delegation
+    def setUp(self):  # pylint: disable=useless-super-delegation
         super().setUp()
 
     def course_options(self):
         options = super().course_options()
         options['self_paced'] = True
         return options
-
-
-class EnterpriseConsentTestCase(EnterpriseTestConsentRequired, ModuleStoreTestCase):
-    """
-    Ensure that the Enterprise Data Consent redirects are in place only when consent is required.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.user = UserFactory.create()
-        assert self.client.login(username=self.user.username, password=TEST_PASSWORD)
-        self.course = CourseFactory.create()
-        CourseOverview.load_from_module_store(self.course.id)
-        CourseEnrollmentFactory(user=self.user, course_id=self.course.id)
-
-    @patch('openedx.features.enterprise_support.api.enterprise_customer_for_request')
-    def test_consent_required(self, mock_enterprise_customer_for_request):
-        """
-        Test that enterprise data sharing consent is required when enabled for the various courseware views.
-        """
-        # ENT-924: Temporary solution to replace sensitive SSO usernames.
-        mock_enterprise_customer_for_request.return_value = None
-
-        course_id = str(self.course.id)
-        for url in (
-                reverse("progress", kwargs=dict(course_id=course_id)),
-                reverse("student_progress", kwargs=dict(course_id=course_id, student_id=str(self.user.id))),
-        ):
-            self.verify_consent_required(self.client, url)  # lint-amnesty, pylint: disable=no-value-for-parameter
 
 
 @ddt.ddt
@@ -2659,66 +2915,55 @@ class AccessUtilsTestCase(ModuleStoreTestCase):
     @ddt.data(
         {
             'start_date_modifier': 1,  # course starts in future
-            'setup_enterprise_enrollment': False,
+            'filter_raises_override': False,
             'expected_has_access': False,
             'expected_error_code': 'course_not_started',
         },
         {
             'start_date_modifier': -1,  # course already started
-            'setup_enterprise_enrollment': False,
+            'filter_raises_override': False,
             'expected_has_access': True,
             'expected_error_code': None,
         },
         {
-            'start_date_modifier': 1,  # course starts in future
-            'setup_enterprise_enrollment': True,
+            'start_date_modifier': 1,  # course starts in future, filter overrides error
+            'filter_raises_override': True,
             'expected_has_access': False,
             'expected_error_code': 'course_not_started_enterprise_learner',
         },
-        {
-            'start_date_modifier': -1,  # course already started
-            'setup_enterprise_enrollment': True,
-            'expected_has_access': True,
-            'expected_error_code': None,
-        },
     )
     @ddt.unpack
-    @patch.dict('django.conf.settings.FEATURES', {'DISABLE_START_DATES': False, 'ENABLE_ENTERPRISE_INTEGRATION': True})
+    @override_settings(DISABLE_START_DATES=False, ENABLE_ENTERPRISE_INTEGRATION=True)
     def test_is_course_open_for_learner(
         self,
         start_date_modifier,
-        setup_enterprise_enrollment,
+        filter_raises_override,
         expected_has_access,
         expected_error_code,
     ):
-        """
-        Test is_course_open_for_learner().
-
-        When setup_enterprise_enrollment == True, make an enterprise-subsidized enrollment, setting up one of each:
-        * CourseEnrollment
-        * EnterpriseCustomer
-        * EnterpriseCustomerUser
-        * EnterpriseCourseEnrollment
-        * A mock request session to pre-cache the enterprise customer data.
-        """
+        """Test is_course_open_for_learner()."""
         staff_user = AdminFactory()
         start_date = datetime.now(UTC) + timedelta(days=start_date_modifier)
         course = CourseFactory.create(start=start_date)
         request = RequestFactory().get('/')
         request.user = staff_user
         request.session = {}
-        if setup_enterprise_enrollment:
-            course_enrollment = CourseEnrollmentFactory(mode=CourseMode.VERIFIED, user=staff_user, course_id=course.id)
-            enterprise_customer = EnterpriseCustomerFactory(enable_learner_portal=True)
-            add_enterprise_customer_to_session(request, EnterpriseCustomerSerializer(enterprise_customer).data)
-            enterprise_customer_user = EnterpriseCustomerUserFactory(
-                user_id=staff_user.id,
-                enterprise_customer=enterprise_customer,
-            )
-            EnterpriseCourseEnrollmentFactory(enterprise_customer_user=enterprise_customer_user, course_id=course.id)
         set_current_request(request)
 
-        access_response = check_course_open_for_learner(staff_user, course)
+        if filter_raises_override:
+            # Mock the filter to simulate a plugin substituting the start-date error payload.
+            with patch(
+                'openedx_filters.learning.filters.CourseStartDateValidationFailed.run_filter'
+            ) as mock_filter:
+                mock_filter.side_effect = CourseStartDateValidationFailed.OverrideStartDateError(
+                    message='message',
+                    error_code='course_not_started_enterprise_learner',
+                    developer_message='developer message',
+                    user_message='user message',
+                )
+                access_response = check_course_open_for_learner(staff_user, course)
+        else:
+            access_response = check_course_open_for_learner(staff_user, course)
         assert bool(access_response) == expected_has_access
         assert access_response.error_code == expected_error_code
 
@@ -2840,7 +3085,7 @@ class ContentOptimizationTestCase(ModuleStoreTestCase):
             url = reverse("render_xblock", kwargs={'usage_key_string': str(usage_key)})
             response = self.client.get(url)
             assert response.status_code == 200
-            assert b"MathJax.Hub.Config" in response.content
+            assert b"window.MathJax" in response.content
 
         # Check the one without Math...
         url = reverse("render_xblock", kwargs={
@@ -2848,7 +3093,7 @@ class ContentOptimizationTestCase(ModuleStoreTestCase):
         })
         response = self.client.get(url)
         assert response.status_code == 200
-        assert b"MathJax.Hub.Config" not in response.content
+        assert b"window.MathJax" not in response.content
 
         # The containing vertical should still return MathJax (for now)
         url = reverse("render_xblock", kwargs={
@@ -2856,7 +3101,7 @@ class ContentOptimizationTestCase(ModuleStoreTestCase):
         })
         response = self.client.get(url)
         assert response.status_code == 200
-        assert b"MathJax.Hub.Config" in response.content
+        assert b"window.MathJax" in response.content
 
     @override_waffle_flag(COURSEWARE_OPTIMIZED_RENDER_XBLOCK, False)
     def test_mathjax_detection_disabled(self):
@@ -2867,7 +3112,7 @@ class ContentOptimizationTestCase(ModuleStoreTestCase):
         })
         response = self.client.get(url)
         assert response.status_code == 200
-        assert b"MathJax.Hub.Config" in response.content
+        assert b"window.MathJax" in response.content
 
 
 @ddt.ddt
@@ -2958,7 +3203,7 @@ class TestBasePublicVideoXBlockView(TestBasePublicVideoXBlock):
             assert course.id == self.course.id
             assert video_block.location == target_video.location
         else:
-            with self.assertRaisesRegex(Http404, "Video not found"):
+            with self.assertRaisesRegex(Http404, "Video not found"):  # noqa: PT027
                 course, video_block = self.base_block.get_course_and_video_block(str(target_video.location))
 
 
@@ -3172,7 +3417,7 @@ class TestCoursewareMFESearchAPI(SharedModuleStoreTestCase):
         (CourseMode.MASTERS, True),
     )
     @ddt.unpack
-    @patch.dict('django.conf.settings.FEATURES', {'ENABLE_COURSEWARE_SEARCH_VERIFIED_ENROLLMENT_REQUIRED': True})
+    @override_settings(ENABLE_COURSEWARE_SEARCH_VERIFIED_ENROLLMENT_REQUIRED=True)
     def test_courseware_mfe_search_verified_only(self, mode, expected_enabled):
         """
         Only verified enrollees may use Courseware Search if ENABLE_COURSEWARE_SEARCH_VERIFIED_ENROLLMENT_REQUIRED
@@ -3185,10 +3430,10 @@ class TestCoursewareMFESearchAPI(SharedModuleStoreTestCase):
         response = self.client.get(self.apiUrl, content_type='application/json')
         body = json.loads(response.content.decode('utf-8'))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(body, {'enabled': expected_enabled})
+        self.assertEqual(response.status_code, 200)  # noqa: PT009
+        self.assertEqual(body, {'enabled': expected_enabled})  # noqa: PT009
 
-    @patch.dict('django.conf.settings.FEATURES', {'ENABLE_COURSEWARE_SEARCH_VERIFIED_ENROLLMENT_REQUIRED': True})
+    @override_settings(ENABLE_COURSEWARE_SEARCH_VERIFIED_ENROLLMENT_REQUIRED=True)
     def test_courseware_mfe_search_staff_access(self):
         """
         Staff users may use Courseware Search regardless of their enrollment status.
@@ -3199,8 +3444,8 @@ class TestCoursewareMFESearchAPI(SharedModuleStoreTestCase):
         response = self.client.get(self.apiUrl, content_type='application/json')
         body = json.loads(response.content.decode('utf-8'))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(body, {'enabled': True})
+        self.assertEqual(response.status_code, 200)  # noqa: PT009
+        self.assertEqual(body, {'enabled': True})  # noqa: PT009
 
     @override_waffle_flag(COURSEWARE_MICROFRONTEND_SEARCH_ENABLED, active=False)
     def test_is_mfe_search_waffle_disabled(self):
@@ -3213,10 +3458,10 @@ class TestCoursewareMFESearchAPI(SharedModuleStoreTestCase):
         response = self.client.get(self.apiUrl, content_type='application/json')
         body = json.loads(response.content.decode('utf-8'))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(body, {'enabled': False})
+        self.assertEqual(response.status_code, 200)  # noqa: PT009
+        self.assertEqual(body, {'enabled': False})  # noqa: PT009
 
-    @patch.dict('django.conf.settings.FEATURES', {'COURSEWARE_SEARCH_INCLUSION_DATE': '2020'})
+    @override_settings(COURSEWARE_SEARCH_INCLUSION_DATE='2020')
     @override_waffle_flag(COURSEWARE_MICROFRONTEND_SEARCH_ENABLED, active=False)
     @ddt.data(
         (datetime(2013, 9, 18, 11, 30, 00), False),
@@ -3234,8 +3479,8 @@ class TestCoursewareMFESearchAPI(SharedModuleStoreTestCase):
         response = self.client.get(api_url, content_type='application/json')
         body = json.loads(response.content.decode('utf-8'))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(body, {'enabled': expected_enabled})
+        self.assertEqual(response.status_code, 200)  # noqa: PT009
+        self.assertEqual(body, {'enabled': expected_enabled})  # noqa: PT009
 
 
 class TestCoursewareMFENavigationSidebarTogglesAPI(SharedModuleStoreTestCase):
@@ -3251,168 +3496,34 @@ class TestCoursewareMFENavigationSidebarTogglesAPI(SharedModuleStoreTestCase):
         self.client = APIClient()
         self.apiUrl = reverse('courseware_navigation_sidebar_toggles_view', kwargs={'course_id': str(self.course.id)})
 
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=True)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=False)
     @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=False)
-    def test_courseware_mfe_navigation_sidebar_enabled_aux_disabled_completion_track_disabled(self):
+    def test_courseware_mfe_navigation_sidebar_completion_track_disabled(self):
         """
-        Getter to check if it is allowed to show the Courseware navigation sidebar to a user
-        and auxiliary sidebar doesn't open.
+        Getter to check if completion tracking is disabled.
         """
         response = self.client.get(self.apiUrl, content_type='application/json')
         body = json.loads(response.content.decode('utf-8'))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
+        self.assertEqual(response.status_code, 200)  # noqa: PT009
+        self.assertEqual(  # noqa: PT009
             body,
             {
-                "enable_navigation_sidebar": True,
-                "always_open_auxiliary_sidebar": False,
                 "enable_completion_tracking": False,
             },
         )
 
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=True)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=False)
     @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=True)
-    def test_courseware_mfe_navigation_sidebar_enabled_aux_disabled_completion_track_enabled(self):
+    def test_courseware_mfe_navigation_sidebar_completion_track_enabled(self):
         """
-        Getter to check if it is allowed to show the Courseware navigation sidebar to a user
-        and auxiliary sidebar doesn't open.
-        """
-        response = self.client.get(self.apiUrl, content_type='application/json')
-        body = json.loads(response.content.decode('utf-8'))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            body,
-            {
-                "enable_navigation_sidebar": True,
-                "always_open_auxiliary_sidebar": False,
-                "enable_completion_tracking": True,
-            },
-        )
-
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=True)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=True)
-    @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=False)
-    def test_courseware_mfe_navigation_sidebar_enabled_aux_enabled_completion_track_disabled(self):
-        """
-        Getter to check if it is allowed to show the Courseware navigation sidebar to a user
-        and auxiliary sidebar should always open.
+        Getter to check if completion tracking is enabled.
         """
         response = self.client.get(self.apiUrl, content_type='application/json')
         body = json.loads(response.content.decode('utf-8'))
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
+        self.assertEqual(response.status_code, 200)  # noqa: PT009
+        self.assertEqual(  # noqa: PT009
             body,
             {
-                "enable_navigation_sidebar": True,
-                "always_open_auxiliary_sidebar": True,
-                "enable_completion_tracking": False,
-            },
-        )
-
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=True)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=True)
-    @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=True)
-    def test_courseware_mfe_navigation_sidebar_enabled_aux_enabled_completion_track_enabled(self):
-        """
-        Getter to check if it is allowed to show the Courseware navigation sidebar to a user
-        and auxiliary sidebar should always open.
-        """
-        response = self.client.get(self.apiUrl, content_type='application/json')
-        body = json.loads(response.content.decode('utf-8'))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            body,
-            {
-                "enable_navigation_sidebar": True,
-                "always_open_auxiliary_sidebar": True,
-                "enable_completion_tracking": True,
-            },
-        )
-
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=False)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=True)
-    @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=False)
-    def test_courseware_mfe_navigation_sidebar_disabled_aux_enabled_completion_track_disabled(self):
-        """
-        Getter to check if the Courseware navigation sidebar shouldn't be shown to a user
-        and auxiliary sidebar should always open.
-        """
-        response = self.client.get(self.apiUrl, content_type='application/json')
-        body = json.loads(response.content.decode('utf-8'))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            body,
-            {
-                "enable_navigation_sidebar": False,
-                "always_open_auxiliary_sidebar": True,
-                "enable_completion_tracking": False,
-            },
-        )
-
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=False)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=True)
-    @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=True)
-    def test_courseware_mfe_navigation_sidebar_disabled_aux_enabled_completion_track_enabled(self):
-        """
-        Getter to check if the Courseware navigation sidebar shouldn't be shown to a user
-        and auxiliary sidebar should always open.
-        """
-        response = self.client.get(self.apiUrl, content_type='application/json')
-        body = json.loads(response.content.decode('utf-8'))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            body,
-            {
-                "enable_navigation_sidebar": False,
-                "always_open_auxiliary_sidebar": True,
-                "enable_completion_tracking": True,
-            },
-        )
-
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=False)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=False)
-    @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=False)
-    def test_courseware_mfe_navigation_sidebar_toggles_disabled_completion_track_disabled(self):
-        """
-        Getter to check if neither navigation sidebar nor auxiliary sidebar is shown.
-        """
-        response = self.client.get(self.apiUrl, content_type='application/json')
-        body = json.loads(response.content.decode('utf-8'))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            body,
-            {
-                "enable_navigation_sidebar": False,
-                "always_open_auxiliary_sidebar": False,
-                "enable_completion_tracking": False,
-            },
-        )
-
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ENABLE_NAVIGATION_SIDEBAR, active=False)
-    @override_waffle_flag(COURSEWARE_MICROFRONTEND_ALWAYS_OPEN_AUXILIARY_SIDEBAR, active=False)
-    @override_waffle_switch(ENABLE_COMPLETION_TRACKING_SWITCH, active=True)
-    def test_courseware_mfe_navigation_sidebar_toggles_disabled_completion_track_enabled(self):
-        """
-        Getter to check if neither navigation sidebar nor auxiliary sidebar is shown.
-        """
-        response = self.client.get(self.apiUrl, content_type='application/json')
-        body = json.loads(response.content.decode('utf-8'))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            body,
-            {
-                "enable_navigation_sidebar": False,
-                "always_open_auxiliary_sidebar": False,
                 "enable_completion_tracking": True,
             },
         )
@@ -3445,6 +3556,6 @@ class CourseAboutViewTests(ModuleStoreTestCase):
             response = self.client.get(reverse('about_course', args=[str(self.course.id)]))
             if expected_redirect:
                 assert response.status_code == 301
-                assert response.url == "http://example.com/catalog/courses/{}/about".format(self.course.id)
+                assert response.url == "http://example.com/catalog/courses/{}/about".format(self.course.id)  # noqa: UP032  # pylint: disable=line-too-long
             else:
                 assert response.status_code == 200

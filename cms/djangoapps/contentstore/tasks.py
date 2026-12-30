@@ -26,16 +26,14 @@ from django.core.files import File
 from django.test import RequestFactory
 from django.utils.text import get_valid_filename
 from edx_django_utils.monitoring import (
-    set_code_owner_attribute,
-    set_code_owner_attribute_from_module,
     set_custom_attribute,
-    set_custom_attributes_for_course_key
+    set_custom_attributes_for_course_key,
 )
 from olxcleaner.exceptions import ErrorLevel
 from olxcleaner.reporting import report_error_summary, report_errors
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocator, BlockUsageLocator
+from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocator
 from openedx_events.content_authoring.data import CourseData
 from openedx_events.content_authoring.signals import COURSE_RERUN_COMPLETED
 from organizations.api import add_organization_course, ensure_organization
@@ -49,21 +47,23 @@ from user_tasks.tasks import UserTask
 import cms.djangoapps.contentstore.errors as UserErrors
 from cms.djangoapps.contentstore.courseware_index import (
     CoursewareSearchIndexer,
-    LibrarySearchIndexer,
-    SearchIndexingError
+    SearchIndexingError,
 )
 from cms.djangoapps.contentstore.storage import course_import_export_storage
 from cms.djangoapps.contentstore.toggles import enable_course_optimizer_check_prev_run_links
 from cms.djangoapps.contentstore.utils import (
     IMPORTABLE_FILE_TYPES,
+    can_publish_alone,
     contains_course_reference,
     create_course_info_usage_key,
     create_or_update_xblock_upstream_link,
     delete_course,
     get_previous_run_course_key,
     initialize_permissions,
+    replace_course_references,
     reverse_usage_url,
-    translation_language
+    rewrite_rerun_course_links,
+    translation_language,
 )
 from cms.djangoapps.contentstore.xblock_storage_handlers.view_handlers import get_block_info
 from cms.djangoapps.models.settings.course_metadata import CourseMetadata
@@ -94,12 +94,12 @@ from xmodule.modulestore.xml_importer import CourseImportException, import_cours
 from xmodule.tabs import StaticTab
 from xmodule.util.keys import BlockKey
 
+from .api import get_ready_to_migrate_legacy_library_content_blocks
 from .models import ComponentLink, ContainerLink, LearningContextLinksStatus, LearningContextLinksStatusChoices
 from .outlines import update_outline_from_modulestore
 from .outlines_regenerate import CourseOutlineRegenerate
 from .toggles import bypass_olx_failure_enabled
 from .utils import course_import_olx_validation_is_enabled
-from .api import get_ready_to_migrate_legacy_library_content_blocks
 
 User = get_user_model()
 
@@ -165,7 +165,6 @@ def clone_instance(instance, field_values):
 
 
 @shared_task
-@set_code_owner_attribute
 def rerun_course(source_course_key_string, destination_course_key_string, user_id, fields=None):
     """
     Reruns a course in a new celery task.
@@ -185,6 +184,12 @@ def rerun_course(source_course_key_string, destination_course_key_string, user_i
         with store.default_store('split'):
             store.clone_course(source_course_key, destination_course_key, user_id, fields=fields)
 
+        try:
+            rewrite_rerun_course_links(source_course_key, destination_course_key, user_id)
+        except Exception:  # pylint: disable=broad-except
+            # Keep the rerun: its links still work while the source course has the files.
+            LOGGER.exception(f'Could not point links in rerun {destination_course_key} at the rerun')
+
         update_unit_discussion_state_from_discussion_blocks(destination_course_key, user_id)
 
         # set initial permissions for the user to access the course.
@@ -194,7 +199,7 @@ def rerun_course(source_course_key_string, destination_course_key_string, user_i
         CourseRerunState.objects.succeeded(course_key=destination_course_key)
 
         COURSE_RERUN_COMPLETED.send_event(
-            time=datetime.now(timezone.utc),
+            time=datetime.now(timezone.utc),  # noqa: UP017
             course=CourseData(
                 course_key=destination_course_key
             )
@@ -254,7 +259,6 @@ def _parse_time(time_isoformat):
 
 
 @shared_task
-@set_code_owner_attribute
 def update_search_index(course_id, triggered_time_isoformat):
     """ Updates course search index. """
     try:
@@ -285,21 +289,6 @@ def update_search_index(course_id, triggered_time_isoformat):
 
 
 @shared_task
-@set_code_owner_attribute
-def update_library_index(library_id, triggered_time_isoformat):
-    """ Updates course search index. """
-    try:
-        library_key = CourseKey.from_string(library_id)
-        LibrarySearchIndexer.index(modulestore(), library_key, triggered_at=(_parse_time(triggered_time_isoformat)))
-
-    except SearchIndexingError as exc:
-        LOGGER.error('Search indexing error for library %s - %s', library_id, str(exc))
-    else:
-        LOGGER.debug('Search indexing successful for library %s', library_id)
-
-
-@shared_task
-@set_code_owner_attribute
 def update_special_exams_and_publish(course_key_str):
     """
     Registers special exams for a given course and calls publishing flow.
@@ -360,13 +349,10 @@ class CourseExportTask(UserTask):  # pylint: disable=abstract-method
 
 
 @shared_task(base=CourseExportTask, bind=True)
-# Note: The decorator @set_code_owner_attribute cannot be used here because the UserTaskMixin
-#   does stack inspection and can't handle additional decorators.
 def export_olx(self, user_id, course_key_string, language):
     """
     Export a course or library to an OLX .tar.gz archive and prepare it for download.
     """
-    set_code_owner_attribute_from_module(__name__)
     courselike_key = CourseKey.from_string(course_key_string)
 
     try:
@@ -409,7 +395,7 @@ def create_export_tarball(course_block, course_key, context, status=None):
     """
     name = course_block.url_name
     export_file = NamedTemporaryFile(prefix=name + '.',
-                                     suffix=".tar.gz")  # lint-amnesty, pylint: disable=consider-using-with
+                                     suffix=".tar.gz")  # pylint: disable=consider-using-with
     root_dir = path(mkdtemp())
 
     try:
@@ -523,23 +509,54 @@ def sync_discussion_settings(course_key, user):
 
             discussion_config.provider_type = Provider.OPEN_EDX
 
-        discussion_config.enable_graded_units = discussion_settings['enable_graded_units']
-        discussion_config.unit_level_visibility = discussion_settings['unit_level_visibility']
+        fields = ["enable_graded_units", "unit_level_visibility", "enable_in_context", "posting_restrictions"]
+        # Plugin configuration is stored in the course settings under the provider name.
+        field_mappings = dict(zip(fields, fields)) | {"plugin_configuration": discussion_config.provider_type}  # noqa: B905  # pylint: disable=line-too-long
+
+        for attr_name, settings_key in field_mappings.items():
+            if settings_key in discussion_settings:
+                setattr(discussion_config, attr_name, discussion_settings[settings_key])
+
         discussion_config.save()
         LOGGER.info(f'Course import {course.id}: DiscussionsConfiguration synced as per course')
     except Exception as exc:  # pylint: disable=broad-except
         LOGGER.info(f'Course import {course.id}: DiscussionsConfiguration sync failed: {exc}')
 
 
+def course_import_working_dir(courselike_key, unique_id):
+    """
+    Return a private scratch directory for one course import.
+
+    ``unique_id`` must be unique per import (a task id, an upload id, ...). Every
+    import needs its own directory: they used to share a single directory derived
+    from the course key alone, so two imports of the same course would overwrite
+    each other's archive, and whichever import finished first deleted the other's
+    extracted OLX mid-run.
+
+    The directory sits directly under ``GITHUB_REPO_ROOT`` rather than under a
+    per-course parent, so that no import's cleanup ever removes a directory
+    another import is about to create its own inside.
+    """
+    subdir = base64.urlsafe_b64encode(repr(courselike_key).encode('utf-8')).decode('utf-8')
+    return path(settings.GITHUB_REPO_ROOT) / f'{subdir}-{unique_id}'
+
+
+def remove_course_import_working_dir(course_dir):
+    """
+    Delete a working directory created by :func:`course_import_working_dir`.
+
+    Tolerates the directory already being missing, so that cleanup never masks
+    the error that triggered it.
+    """
+    shutil.rmtree(course_dir, ignore_errors=True)
+
+
 @shared_task(base=CourseImportTask, bind=True)
-# Note: The decorator @set_code_owner_attribute cannot be used here because the UserTaskMixin
-#   does stack inspection and can't handle additional decorators.
-# lint-amnesty, pylint: disable=too-many-statements
+# pylint: disable=too-many-statements
 def import_olx(self, user_id, course_key_string, archive_path, archive_name, language):
     """
     Import a course or library from a provided OLX .tar.gz or .zip archive.
     """
-    set_code_owner_attribute_from_module(__name__)
     current_step = 'Unpacking'
     courselike_key = CourseKey.from_string(course_key_string)
     set_custom_attributes_for_course_key(courselike_key)
@@ -547,8 +564,7 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
     self.status.set_state(current_step)
 
     data_root = path(settings.GITHUB_REPO_ROOT)
-    subdir = base64.urlsafe_b64encode(repr(courselike_key).encode('utf-8')).decode('utf-8')
-    course_dir = data_root / subdir
+    course_dir = course_import_working_dir(courselike_key, self.request.id)
 
     def validate_user():
         """Validate if the user exists otherwise log error. """
@@ -656,8 +672,7 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
         LOGGER.info(f'{log_prefix}: unpacking step started')
 
         temp_filepath = course_dir / get_valid_filename(archive_name)
-        if not course_dir.isdir():
-            os.mkdir(course_dir)
+        os.makedirs(course_dir, exist_ok=True)
 
         LOGGER.info(f'{log_prefix}: importing course to {temp_filepath}')
 
@@ -693,9 +708,8 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
                 LOGGER.info(f'{log_prefix}: entrance exam milestone content reference has been removed')
     # Send errors to client with stage at which error occurred.
     except Exception as exception:  # pylint: disable=broad-except
-        if course_dir.isdir():
-            shutil.rmtree(course_dir)
-            LOGGER.info(f'{log_prefix}: Temp data cleared')
+        remove_course_import_working_dir(course_dir)
+        LOGGER.info(f'{log_prefix}: Temp data cleared')
 
         self.status.fail(UserErrors.UNKNOWN_ERROR_IN_UNPACKING)
         LOGGER.exception(f'{log_prefix}: Unknown error while unpacking', exc_info=True)
@@ -751,9 +765,8 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
     except Exception as exception:  # pylint: disable=broad-except
         handle_course_import_exception(courselike_key, exception, self.status, known=False)
     finally:
-        if course_dir.isdir():
-            shutil.rmtree(course_dir)
-            LOGGER.info(f'{log_prefix}: Temp data cleared')
+        remove_course_import_working_dir(course_dir)
+        LOGGER.info(f'{log_prefix}: Temp data cleared')
 
         if self.status.state == 'Updating' and is_course:
             # Reload the course so we have the latest state
@@ -775,7 +788,6 @@ def import_olx(self, user_id, course_key_string, archive_path, archive_name, lan
 
 
 @shared_task
-@set_code_owner_attribute
 def update_all_outlines_from_modulestore_task():
     """
     Celery task that creates multiple celery tasks - one per learning_sequence course outline
@@ -802,7 +814,6 @@ def update_all_outlines_from_modulestore_task():
 
 
 @shared_task
-@set_code_owner_attribute
 def update_outline_from_modulestore_task(course_key_str: str):
     """
     Celery task that creates a learning_sequence course outline.
@@ -941,13 +952,12 @@ def copy_v1_user_roles_into_v2_library(v2_library_key, v1_library_key):
         return permissions
 
     permissions = _get_users_by_access_level(v1_library_key)
-    for access_level in permissions.keys():  # lint-amnesty, pylint: disable=consider-iterating-dictionary
+    for access_level in permissions.keys():  # pylint: disable=consider-iterating-dictionary
         for user in permissions[access_level]:
             v2contentlib_api.set_library_user_permissions(v2_library_key, user, access_level)
 
 
 @shared_task(time_limit=30)
-@set_code_owner_attribute
 def delete_v1_library(v1_library_key_string):
     """
     Delete a v1 library index by key string.
@@ -958,7 +968,7 @@ def delete_v1_library(v1_library_key_string):
     try:
         delete_course(v1_library_key, ModuleStoreEnum.UserID.mgmt_command, True)
         LOGGER.info(f"Deleted course {v1_library_key}")
-    except Exception as error:  # lint-amnesty, pylint: disable=broad-except
+    except Exception as error:  # pylint: disable=broad-except
         return {
             "v1_library_id": v1_library_key_string,
             "status": "FAILED",
@@ -971,149 +981,6 @@ def delete_v1_library(v1_library_key_string):
         "status": "SUCCESS",
         "msg": "SUCCESS"
     }
-
-
-@shared_task(time_limit=30)
-@set_code_owner_attribute
-def validate_all_library_source_blocks_ids_for_course(course_key_string, v1_to_v2_lib_map):
-    """Search a Modulestore for all library source blocks in a course by querying mongo.
-        replace all source_library_ids with the corresponding v2 value from the map
-    """
-    course_id = CourseKey.from_string(course_key_string)
-    store = modulestore()
-    with store.bulk_operations(course_id):
-        visited = []
-        for branch in [ModuleStoreEnum.BranchName.draft, ModuleStoreEnum.BranchName.published]:
-            blocks = store.get_items(
-                course_id.for_branch(branch),
-                settings={'source_library_id': {'$exists': True}}
-            )
-            for xblock in blocks:
-                if xblock.source_library_id not in v1_to_v2_lib_map.values():
-                    # lint-amnesty, pylint: disable=broad-except
-                    raise Exception(
-                        f'{xblock.source_library_id} in {course_id} is not found in mapping. Validation failed'
-                    )
-                visited.append(xblock.source_library_id)
-    # return sucess
-    return visited
-
-
-@shared_task(time_limit=30)
-@set_code_owner_attribute
-def replace_all_library_source_blocks_ids_for_course(course_key_string, v1_to_v2_lib_map):  # lint-amnesty, pylint: disable=useless-return
-    """Search a Modulestore for all library source blocks in a course by querying mongo.
-        replace all source_library_ids with the corresponding v2 value from the map.
-
-        This will trigger a publish on the course for every published library source block.
-    """
-    store = modulestore()
-    course_id = CourseKey.from_string(course_key_string)
-
-    with store.bulk_operations(course_id):
-        #for branch in [ModuleStoreEnum.BranchName.draft, ModuleStoreEnum.BranchName.published]:
-        draft_blocks, published_blocks = [
-            store.get_items(
-                course_id.for_branch(branch),
-                settings={'source_library_id': {'$exists': True}}
-            )
-            for branch in [ModuleStoreEnum.BranchName.draft, ModuleStoreEnum.BranchName.published]
-        ]
-
-        published_dict = {block.location: block for block in published_blocks}
-
-        for draft_library_source_block in draft_blocks:
-            try:
-                new_source_id = str(v1_to_v2_lib_map[draft_library_source_block.source_library_id])
-            except KeyError:
-                #skip invalid keys
-                LOGGER.error(
-                    'Key %s not found in mapping. Skipping block for course %s',
-                    str({draft_library_source_block.source_library_id}),
-                    str(course_id)
-                )
-                continue
-
-            # The publsihed branch should be updated as well as the draft branch
-            # This way, if authors "discard changes," they won't be reverted back to the V1 lib.
-            # However, we also don't want to publish the draft branch.
-            try:
-                if published_dict[draft_library_source_block.location] is not None:
-                    #temporarily set the published version to be the draft & publish it.
-                    temp = published_dict[draft_library_source_block.location]
-                    temp.source_library_id = new_source_id
-                    store.update_item(temp, None)
-                    store.publish(temp.location, None)
-                    draft_library_source_block.source_library_id = new_source_id
-                    store.update_item(draft_library_source_block, None)
-            except KeyError:
-                #Warn, but just update the draft block if no published block for draft block.
-                LOGGER.warning(
-                    'No matching published block for draft block %s',
-                    str(draft_library_source_block.location)
-                )
-                draft_library_source_block.source_library_id = new_source_id
-                store.update_item(draft_library_source_block, None)
-    # return success
-    return
-
-
-@shared_task(time_limit=30)
-@set_code_owner_attribute
-def undo_all_library_source_blocks_ids_for_course(course_key_string, v1_to_v2_lib_map):  # lint-amnesty, pylint: disable=useless-return
-    """Search a Modulestore for all library source blocks in a course by querying mongo.
-        replace all source_library_ids with the corresponding v1 value from the inverted map.
-        This is exists to undo changes made previously.
-    """
-    course_id = CourseKey.from_string(course_key_string)
-
-    v2_to_v1_lib_map = {v: k for k, v in v1_to_v2_lib_map.items()}
-
-    store = modulestore()
-    draft_blocks, published_blocks = [
-        store.get_items(
-            course_id.for_branch(branch),
-            settings={'source_library_id': {'$exists': True}}
-        )
-        for branch in [ModuleStoreEnum.BranchName.draft, ModuleStoreEnum.BranchName.published]
-    ]
-
-    published_dict = {block.location: block for block in published_blocks}
-
-    for draft_library_source_block in draft_blocks:
-        try:
-            new_source_id = str(v2_to_v1_lib_map[draft_library_source_block.source_library_id])
-        except KeyError:
-            #skip invalid keys
-            LOGGER.error(
-                'Key %s not found in mapping. Skipping block for course %s',
-                str({draft_library_source_block.source_library_id}),
-                str(course_id)
-            )
-            continue
-
-        # The publsihed branch should be updated as well as the draft branch
-        # This way, if authors "discard changes," they won't be reverted back to the V1 lib.
-        # However, we also don't want to publish the draft branch.
-        try:
-            if published_dict[draft_library_source_block.location] is not None:
-                #temporarily set the published version to be the draft & publish it.
-                temp = published_dict[draft_library_source_block.location]
-                temp.source_library_id = new_source_id
-                store.update_item(temp, None)
-                store.publish(temp.location, None)
-                draft_library_source_block.source_library_id = new_source_id
-                store.update_item(draft_library_source_block, None)
-        except KeyError:
-            #Warn, but just update the draft block if no published block for draft block.
-            LOGGER.warning(
-                'No matching published block for draft block %s',
-                str(draft_library_source_block.location)
-            )
-            draft_library_source_block.source_library_id = new_source_id
-            store.update_item(draft_library_source_block, None)
-    # return success
-    return
 
 
 class CourseLinkCheckTask(UserTask):  # pylint: disable=abstract-method
@@ -1150,13 +1017,10 @@ class CourseLinkCheckTask(UserTask):  # pylint: disable=abstract-method
 
 
 @shared_task(base=CourseLinkCheckTask, bind=True)
-# Note: The decorator @set_code_owner_attribute cannot be used here because the UserTaskMixin
-#   does stack inspection and can't handle additional decorators.
 def check_broken_links(self, user_id, course_key_string, language):
     """
     Checks for broken links in a course and store the results in a file.
     """
-    set_code_owner_attribute_from_module(__name__)
     return _check_broken_links(self, user_id, course_key_string, language)
 
 
@@ -1165,7 +1029,7 @@ def _check_broken_links(task_instance, user_id, course_key_string, language):
     Checks for broken links in a course and stores the results in a file.
     Also checks for previous run links if the feature is enabled.
     """
-    user = _validate_user(task_instance, user_id, language)
+    user = _validate_user(task_instance, user_id, language)  # noqa: F841
 
     task_instance.status.set_state(UserTaskStatus.IN_PROGRESS)
     course_key = CourseKey.from_string(course_key_string)
@@ -1220,7 +1084,7 @@ def _validate_user(task, user_id, language):
     """Validate if the user exists. Otherwise log an unknown user id error."""
     try:
         return User.objects.get(pk=user_id)
-    except User.DoesNotExist as exc:
+    except User.DoesNotExist as exc:  # noqa: F841
         with translation_language(language):
             task.status.fail(UserErrors.UNKNOWN_USER_ID.format(user_id))
         return
@@ -1263,6 +1127,10 @@ def _scan_course_for_links(course_key):
         block_data = block_info['data']
         url_list = extract_content_URLs_from_course(block_data)
         urls_to_validate += [[block_id, url] for url in url_list]
+        # Video handouts are a separate field, not part of the block data.
+        handout = getattr(block, 'handout', None)
+        if handout:
+            urls_to_validate.append([block_id, handout])
 
     course_updates_data = _scan_course_updates_for_links(course)
     handouts_data = _scan_course_handouts_for_links(course)
@@ -1477,14 +1345,14 @@ async def _validate_url_access(session, url_data, course_key):
         parsed = urlparse(url)
         domain = parsed.netloc.lower()
         headers = DOMAIN_HEADERS.get(domain, DEFAULT_HEADERS)
-    except Exception as e:  # lint-amnesty, pylint: disable=broad-except
+    except Exception as e:  # pylint: disable=broad-except
         LOGGER.debug(f'[Link Check] Error parsing URL {url}: {str(e)}')
         headers = DEFAULT_HEADERS
 
     try:
         async with session.get(standardized_url, headers=headers, timeout=5) as response:
             result.update({'status': response.status})
-    except Exception as e:  # lint-amnesty, pylint: disable=broad-except
+    except Exception as e:  # pylint: disable=broad-except
         result.update({'status': None})
         LOGGER.debug(f'[Link Check] Request error when validating {url}: {str(e)}')
     return result
@@ -1624,7 +1492,6 @@ def _write_broken_links_to_file(broken_or_locked_urls, broken_links_file):
 
 
 @shared_task
-@set_code_owner_attribute
 def handle_create_xblock_upstream_link(usage_key):
     """
     Create upstream link for a single xblock.
@@ -1641,11 +1508,7 @@ def handle_create_xblock_upstream_link(usage_key):
         return
     if xblock.top_level_downstream_parent_key is not None:
         block_key = BlockKey.from_string(xblock.top_level_downstream_parent_key)
-        top_level_parent_usage_key = BlockUsageLocator(
-            xblock.course_id,
-            block_key.type,
-            block_key.id,
-        )
+        top_level_parent_usage_key = block_key.to_usage_key(xblock.course_id)
         try:
             ContainerLink.get_by_downstream_usage_key(top_level_parent_usage_key)
         except ContainerLink.DoesNotExist:
@@ -1656,7 +1519,6 @@ def handle_create_xblock_upstream_link(usage_key):
 
 
 @shared_task
-@set_code_owner_attribute
 def handle_update_xblock_upstream_link(usage_key):
     """
     Update upstream link for a single xblock.
@@ -1673,7 +1535,6 @@ def handle_update_xblock_upstream_link(usage_key):
 
 
 @shared_task
-@set_code_owner_attribute
 def create_or_update_upstream_links(
     course_key_str: str,
     force: bool = False,
@@ -1686,7 +1547,7 @@ def create_or_update_upstream_links(
     ensure_cms("create_or_update_upstream_links may only be executed in a CMS context")
 
     if not created:
-        created = datetime.now(timezone.utc)
+        created = datetime.now(timezone.utc)  # noqa: UP017
     course_status = LearningContextLinksStatus.get_or_create(course_key_str, created)
     if course_status.status in [
         LearningContextLinksStatusChoices.COMPLETED,
@@ -1714,7 +1575,6 @@ def create_or_update_upstream_links(
 
 
 @shared_task
-@set_code_owner_attribute
 def handle_unlink_upstream_block(upstream_usage_key_string: str) -> None:
     """
     Handle updates needed to downstream blocks when the upstream link is severed.
@@ -1734,7 +1594,6 @@ def handle_unlink_upstream_block(upstream_usage_key_string: str) -> None:
 
 
 @shared_task
-@set_code_owner_attribute
 def handle_unlink_upstream_container(upstream_container_key_string: str) -> None:
     """
     Handle updates needed to downstream blocks when the upstream link is severed.
@@ -1791,7 +1650,6 @@ def update_course_rerun_links(
     """
     Updates course links to point to the latest re-run.
     """
-    set_code_owner_attribute_from_module(__name__)
     return _update_course_rerun_links(
         self, user_id, course_id, action, data, language
     )
@@ -1925,29 +1783,6 @@ def _course_link_update_required(url, course_key, prev_run_course_key):
     return False
 
 
-def _replace_exact_course_reference(url, old_course_key, new_course_key):
-    """
-    Replaces exact course key references in a URL, avoiding partial matches.
-
-    Args:
-        url: The URL to update
-        old_course_key: The course key to replace
-        new_course_key: The course key to replace with
-
-    Returns:
-        str: Updated URL with exact course key replacements
-    """
-    if not old_course_key or not new_course_key or not url:
-        return url
-
-    old_course_pattern = re.escape(str(old_course_key))
-
-    # Ensure the course key is followed by '/' or end of string
-    pattern = old_course_pattern + r'(?=/|$)'
-
-    return re.sub(pattern, str(new_course_key), url, flags=re.IGNORECASE)
-
-
 def _determine_link_type(block_id):
     """
     Determines the type of link based on block_id and URL.
@@ -1999,7 +1834,7 @@ def _update_link_to_latest_rerun(link_data, course_key, prev_run_course_key, use
     if prev_run_course_key == course_key:
         return original_url
 
-    new_url = _replace_exact_course_reference(original_url, prev_run_course_key, course_key)
+    new_url = replace_course_references(original_url, prev_run_course_key, course_key)
 
     if new_url == original_url:
         return original_url
@@ -2070,6 +1905,8 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
     """
     Updates custom pages (static tabs) with the new URL.
 
+    Raises ValueError when the block is not in the course, so the link is reported as not updated.
+
     Args:
         block_id: The ID of the block containing the link (usage key string)
         old_url: The original URL to replace
@@ -2080,6 +1917,8 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
     store = modulestore()
     try:
         usage_key = UsageKey.from_string(block_id)
+        if usage_key.context_key != course_key:
+            raise ValueError(f"{block_id} is not in course {course_key}")
         static_tab = store.get_item(usage_key)
         if hasattr(static_tab, "data") and old_url in static_tab.data:
             static_tab.data = static_tab.data.replace(old_url, new_url)
@@ -2091,9 +1930,29 @@ def _update_custom_pages_link(block_id, old_url, new_url, course_key, user):
         LOGGER.warning(f"Invalid usage key for static tab: {block_id}")
 
 
+def _replace_link_in_block(block, old_url, new_url):
+    """
+    Replaces old_url with new_url in the block's data and video handout, and returns whether either changed.
+    """
+    updated = False
+    if hasattr(block, "data") and old_url in block.data:
+        block.data = block.data.replace(old_url, new_url)
+        updated = True
+    if getattr(block, "handout", None) == old_url:
+        block.handout = new_url
+        updated = True
+    return updated
+
+
 def _update_course_content_link(block_id, old_url, new_url, course_key, user):
     """
-    Updates course content blocks with the new URL.
+    Updates the URL in a course content block's data or video handout, in its draft and published versions.
+
+    The block is published afterwards only when that publishes nothing else (see `can_publish_alone`).
+    Otherwise its published version is updated on its own, so learners get the new link while the author's
+    unpublished edits, deletes and moves stay unpublished. Raises ValueError when the block is not in the
+    course, or when neither version holds the old URL and the draft doesn't hold the new one, so the link is
+    reported as not updated.
 
     Args:
         block_id: The ID of the block containing the link (usage key string)
@@ -2105,14 +1964,32 @@ def _update_course_content_link(block_id, old_url, new_url, course_key, user):
     store = modulestore()
     try:
         usage_key = UsageKey.from_string(block_id)
+        if usage_key.context_key != course_key:
+            raise ValueError(f"{block_id} is not in course {course_key}")
         block = store.get_item(usage_key)
-        if hasattr(block, "data") and old_url in block.data:
-            block.data = block.data.replace(old_url, new_url)
+        updated = _replace_link_in_block(block, old_url, new_url)
+        # Check before updating: updating the draft makes it differ from the published version.
+        publish_alone = updated and can_publish_alone(store, block)
+        if updated:
             store.update_item(block, user.id)
-            store.publish(block.location, user.id)
+            if publish_alone:
+                store.publish(block.location, user.id)
+        if not publish_alone:
+            with store.branch_setting(ModuleStoreEnum.Branch.published_only, course_key):
+                try:
+                    published = store.get_item(usage_key)
+                except ItemNotFoundError:
+                    published = None
+                if published is not None and _replace_link_in_block(published, old_url, new_url):
+                    store.update_item(published, user.id)
+                    updated = True
+        if updated:
             LOGGER.info(
-                f"Updated block {block_id} data with new URL: {old_url} -> {new_url}"
+                f"Updated block {block_id} with new URL: {old_url} -> {new_url}"
             )
+        elif not (hasattr(block, "data") and new_url in block.data) and getattr(block, "handout", None) != new_url:
+            # Neither version holds this link any more, so report it as not updated.
+            raise ValueError(f"Link {old_url} was not found in block {block_id}")
 
     except InvalidKeyError:
         LOGGER.warning(f"Invalid usage key for block: {block_id}")
@@ -2165,7 +2042,7 @@ def _update_broken_links_file_with_updated_links(course_key, updated_links):
         try:
             with latest_artifact.file.open("r") as file:
                 existing_broken_links = json.load(file)
-        except (json.JSONDecodeError, IOError) as e:
+        except (json.JSONDecodeError, IOError) as e:  # noqa: UP024
             LOGGER.error(
                 f"Failed to read broken links file for course {course_key}: {e}"
             )
@@ -2330,15 +2207,23 @@ def _cancel_old_tasks(course_key: str, user: User, ignore_task_ids: list[str]):
 
 
 @shared_task(base=LegacyLibraryContentToItemBank, bind=True)
-def migrate_course_legacy_library_blocks_to_item_bank(self, user_id: int, course_key: str):
+def migrate_course_legacy_library_blocks_to_item_bank(
+    self, user_id: int, course_key: str, persist_publish_state: bool = False,
+):
     """
     Migrate legacy course library blocks to Item Bank.
 
     Depending on the number of blocks and its children blocks this operation can take a significant
     amount of time and this is why it is run as a celery task.
+
+    Arguments:
+        user_id: id of the user performing the migration.
+        course_key: the course whose legacy library content blocks should be migrated.
+        persist_publish_state: if True, blocks that were published before the migration
+            (and had no unpublished changes) are re-published afterward. Defaults to False,
+            leaving migrated blocks as drafts.
     """
     ensure_cms("Legacy library content references may only be executed in CMS")
-    set_code_owner_attribute_from_module(__name__)
     _cancel_old_tasks(course_key, self.status.user, [self.status.task_id])
     try:
         key = CourseKey.from_string(course_key)
@@ -2353,7 +2238,9 @@ def migrate_course_legacy_library_blocks_to_item_bank(self, user_id: int, course
         with store.bulk_operations(key):
             for block in blocks:
                 self.status.set_state(f'Migrating block: {block.usage_key}')
-                block.v2_update_children_upstream_version(user_id)
+                block.v2_update_children_upstream_version(
+                    user_id, persist_publish_state=persist_publish_state
+                )
     except Exception as exc:  # pylint: disable=broad-except
         LOGGER.exception(f'Error while migrating blocks: {exc}')
         self.status.fail(str(exc))

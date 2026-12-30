@@ -7,7 +7,7 @@ import logging
 import re
 
 from django.contrib.auth.decorators import login_required
-from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imported-auth-user
+from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.core.exceptions import ValidationError
 from django.core.paginator import EmptyPage, Paginator
 from django.http import Http404, HttpResponseBadRequest
@@ -19,23 +19,27 @@ from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthenticat
 from edx_rest_framework_extensions.auth.session.authentication import SessionAuthenticationAllowInactiveUser
 from edx_rest_framework_extensions.paginators import NamespacedPageNumberPagination
 from opaque_keys.edx.keys import CourseKey
+from openedx_authz.authz import COURSES_MANAGE_COHORTS, COURSES_VIEW_COHORTS
 from rest_framework import permissions, status
 from rest_framework.generics import GenericAPIView
 from rest_framework.response import Response
 from rest_framework.serializers import Serializer
 
-from lms.djangoapps.courseware.courses import get_course, get_course_with_access
 from common.djangoapps.edxmako.shortcuts import render_to_response
+from common.djangoapps.student.auth import has_course_author_access
+from common.djangoapps.student.roles import enable_authz_course_authoring
+from common.djangoapps.util.json_request import JsonResponse, expect_json
+from lms.djangoapps.courseware.courses import get_course, get_course_by_id, get_course_with_access
+from lms.djangoapps.instructor.authz.api import user_has_instructor_permission
+from lms.djangoapps.instructor.authz.legacy import has_cohort_manage_access
+from lms.djangoapps.instructor.authz.permissions import InstructorAuthzPermission
 from openedx.core.djangoapps.course_groups.models import (
     CohortAssignmentNotAllowed,
     CohortChangeNotAllowed,
     CohortMembership,
 )
-from openedx.core.djangoapps.course_groups.permissions import IsStaffOrAdmin
 from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiveUser
 from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin
-from common.djangoapps.student.auth import has_course_author_access
-from common.djangoapps.util.json_request import JsonResponse, expect_json
 
 from . import api, cohorts
 from .models import CourseUserGroup, CourseUserGroupPartitionGroup
@@ -117,6 +121,18 @@ def _get_cohort_representation(cohort, course):
     }
 
 
+def _legacy_cohort_staff_access(user, course_key):
+    """
+    Reproduce this view's pre-AuthZ access check (course staff, for both GET and PATCH),
+    used as the fallback when ``authz.enable_course_authoring`` is disabled for the course.
+    """
+    try:
+        get_course_with_access(user, 'staff', course_key)
+    except Http404:
+        return False
+    return True
+
+
 @require_http_methods(("GET", "PATCH"))
 @ensure_csrf_cookie
 @expect_json
@@ -131,8 +147,12 @@ def course_cohort_settings_handler(request, course_key_string):
         Updates the cohort settings for the course. Returns the JSON representation of updated settings.
     """
     course_key = CourseKey.from_string(course_key_string)
-    # Although this course data is not used this method will return 404 is user is not staff
-    get_course_with_access(request.user, 'staff', course_key)
+    authz_permission = (
+        COURSES_MANAGE_COHORTS.identifier if request.method == 'PATCH'
+        else COURSES_VIEW_COHORTS.identifier
+    )
+    if not user_has_instructor_permission(request.user, authz_permission, course_key, _legacy_cohort_staff_access):
+        raise Http404('The requesting user does not have course staff permissions.')
 
     if request.method == 'PATCH':
         if 'is_cohorted' not in request.json:
@@ -313,7 +333,7 @@ def add_users_to_cohort(request, course_key_string, cohort_id):
     try:
         cohort = cohorts.get_cohort_by_id(course_key, cohort_id)
     except CourseUserGroup.DoesNotExist:
-        raise Http404("Cohort (ID {cohort_id}) not found for {course_key_string}".format(  # lint-amnesty, pylint: disable=raise-missing-from
+        raise Http404("Cohort (ID {cohort_id}) not found for {course_key_string}".format(  # pylint: disable=raise-missing-from  # noqa: B904, UP032
             cohort_id=cohort_id,
             course_key_string=course_key_string
         ))
@@ -366,7 +386,7 @@ def add_users_to_cohort(request, course_key_string, cohort_id):
 
 @ensure_csrf_cookie
 @require_POST
-def remove_user_from_cohort(request, course_key_string, cohort_id):  # lint-amnesty, pylint: disable=unused-argument
+def remove_user_from_cohort(request, course_key_string, cohort_id):  # pylint: disable=unused-argument
     """
     Expects 'username': username in POST data.
 
@@ -411,9 +431,26 @@ def debug_cohort_mgmt(request, course_key_string):
 
 def _get_course_with_access(request, course_key_string, action='staff'):
     """
-    Fetching a course with expected permission level
+    Fetch the course the cohorts API view is operating on.
+
+    The permission itself is enforced by ``InstructorAuthzPermission`` before the view runs.
+
+    With ``authz.enable_course_authoring`` enabled for the course, that class is the only
+    permission check: a ``staff`` action just loads the course, because the legacy
+    ``get_course_with_access(..., 'staff')`` only recognizes legacy roles (or AuthZ roles that
+    have a legacy equivalent) and would reject users that AuthZ already allowed. Any other
+    action (``load``) keeps going through ``get_course_with_access`` so the course visibility,
+    start/end dates and prerequisites checks still apply.
+
+    With the flag disabled the legacy behavior is kept as is.
+
+    The legacy roles of ``compat.py`` are evaluated with the legacy check while the flag is
+    enabled, and a ``staff`` action does not check course staff access for them either. So the
+    legacy check of an endpoint that requires course staff must not admit anyone else.
     """
     course_key = CourseKey.from_string(course_key_string)
+    if action == 'staff' and enable_authz_course_authoring(course_key):
+        return course_key, get_course_by_id(course_key)
     return course_key, get_course_with_access(request.user, action, course_key)
 
 
@@ -422,6 +459,44 @@ def _get_cohort_response(cohort, course):
     Helper method that returns APIView Response of a cohort representation
     """
     return Response(_get_cohort_representation(cohort, course), status=status.HTTP_200_OK)
+
+
+def _update_cohort_partition_group(cohort, group_id, user_partition_id, api_error_func):
+    """
+    Helper method to update the partition group association for a cohort.
+
+    Note: This logic is duplicated from the legacy cohort_handler function (lines 218-234).
+    We chose not to refactor cohort_handler to use this helper because:
+    1. cohort_handler returns JsonResponse for errors, while this helper uses DRF's api_error pattern
+    2. Unifying the error handling would require changing cohort_handler's interface or adding
+       try/except blocks, which could have downstream effects on existing callers
+    3. The legacy endpoint may be deprecated in favor of the v1 API in the future
+
+    Args:
+        cohort: The cohort to update
+        group_id: The group_id from the request (can be None to unlink, or an integer to link)
+        user_partition_id: The user_partition_id from the request
+        api_error_func: Function to call to raise API errors (e.g., self.api_error)
+
+    Raises:
+        API error if group_id is provided without user_partition_id
+    """
+    if group_id is not None:
+        if user_partition_id is None:
+            raise api_error_func(
+                status.HTTP_400_BAD_REQUEST,
+                'If group_id is specified, user_partition_id must also be specified.',
+                'missing-user-partition-id'
+            )
+        existing_group_id, existing_partition_id = cohorts.get_group_info_for_cohort(cohort)
+        if group_id != existing_group_id or user_partition_id != existing_partition_id:
+            unlink_cohort_partition_group(cohort)
+            link_cohort_to_partition_group(cohort, user_partition_id, group_id)
+    else:
+        # If group_id was explicitly set to None, unlink the cohort from any partition group
+        existing_group_id, _ = cohorts.get_group_info_for_cohort(cohort)
+        if existing_group_id is not None:
+            unlink_cohort_partition_group(cohort)
 
 
 def _get_cohort_settings_response(course_key):
@@ -440,12 +515,19 @@ class APIPermissions(GenericAPIView):
         BearerAuthenticationAllowInactiveUser,
         SessionAuthenticationAllowInactiveUser,
     )
-    permission_classes = (permissions.IsAuthenticated, IsStaffOrAdmin)
+    permission_classes = (permissions.IsAuthenticated, InstructorAuthzPermission)
+    # The cohorts API uses course_key_string, not the course_id every other
+    # Instructor Dashboard v2 view uses.
+    course_id_url_kwarg = "course_key_string"
     serializer_class = Serializer
 
 
 class CohortSettings(DeveloperErrorViewMixin, APIPermissions):
     """
+    Deprecated: use ``GET /api/cohorts/v2/courses/{course_key}/cohort_settings/`` and
+    ``PUT /api/cohorts/v2/courses/{course_key}/cohort_settings/``.
+    See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-6769149285.
+
     **Use Cases**
 
         Get the cohort setting for a course.
@@ -460,6 +542,13 @@ class CohortSettings(DeveloperErrorViewMixin, APIPermissions):
 
         * is_cohorted: current status of the cohort setting
     """
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COHORTS.identifier,),
+        "PUT": (COURSES_MANAGE_COHORTS.identifier,),
+    }
+    # Excludes forum roles from GET: the default view check admits them, and the ``compat.py``
+    # fallback has no later course staff check to stop them.
+    legacy_permission_check = staticmethod(has_cohort_manage_access)
 
     def get(self, request, course_key_string):
         """
@@ -480,12 +569,18 @@ class CohortSettings(DeveloperErrorViewMixin, APIPermissions):
         try:
             cohorts.set_course_cohorted(course_key, request.data.get('is_cohorted'))
         except ValueError as err:
-            raise self.api_error(status.HTTP_400_BAD_REQUEST, err)
+            raise self.api_error(status.HTTP_400_BAD_REQUEST, err)  # noqa: B904
         return _get_cohort_settings_response(course_key)
 
 
 class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
     """
+    Deprecated: use ``GET /api/cohorts/v2/courses/{course_key}/cohorts/`` and
+    ``POST /api/cohorts/v2/courses/{course_key}/cohorts/`` for the list and creation, and
+    ``GET /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/`` and
+    ``PATCH /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/`` for one cohort.
+    See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-6769149285.
+
     **Use Cases**
 
         Get the current cohorts in a course.
@@ -494,10 +589,36 @@ class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
 
     **Example Requests**:
 
-        GET /api/cohorts/v1/courses/{course_id}/cohorts
-        POST /api/cohorts/v1/courses/{course_id}/cohorts
+        GET /api/cohorts/v1/courses/{course_id}/cohorts/
+        GET /api/cohorts/v1/courses/{course_id}/cohorts/?ordering=asc
+        GET /api/cohorts/v1/courses/{course_id}/cohorts/?ordering=desc
+        POST /api/cohorts/v1/courses/{course_id}/cohorts/
         GET /api/cohorts/v1/courses/{course_id}/cohorts/{cohort_id}
         PATCH /api/cohorts/v1/courses/{course_id}/cohorts/{cohort_id}
+
+    **GET Query Parameters**
+
+        * ordering (optional): Sort direction for the cohort list by name. Accepted values are
+          "asc" (ascending, default) and "desc" (descending). Returns HTTP 400 for invalid values.
+
+    **POST Request Values**
+
+        * name (required): The string identifier for a cohort.
+        * assignment_type (required): The string representing the assignment type ("manual" or "random").
+        * user_partition_id (optional): The integer identifier of the UserPartition (content group configuration).
+        * group_id (optional): The integer identifier of the specific group in the partition.
+          If group_id is specified, user_partition_id must also be specified.
+
+    **PATCH Request Values**
+
+        * name (optional): The string identifier for a cohort.
+        * assignment_type (optional): The string representing the assignment type ("manual" or "random").
+        * user_partition_id (optional): The integer identifier of the UserPartition (content group configuration).
+        * group_id (optional): The integer identifier of the specific group in the partition.
+          Set group_id to null to remove the content group association.
+          If group_id is specified (non-null), user_partition_id must also be specified.
+
+        At least one of name, assignment_type, or group_id must be provided.
 
     **Response Values**
 
@@ -507,10 +628,15 @@ class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
             * id: The integer identifier for a cohort.
             * user_count: The number of students in the cohort.
             * assignment_type: The string representing the assignment type.
-            * user_partition_id: The integer identified of the UserPartition.
-            * group_id: The integer identified of the specific group in the partition.
+            * user_partition_id: The integer identifier of the UserPartition.
+            * group_id: The integer identifier of the specific group in the partition.
     """
     queryset = []
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COHORTS.identifier,),
+        "POST": (COURSES_MANAGE_COHORTS.identifier,),
+        "PATCH": (COURSES_MANAGE_COHORTS.identifier,),
+    }
 
     def get(self, request, course_key_string, cohort_id=None):
         """
@@ -518,7 +644,14 @@ class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
         """
         course_key, course = _get_course_with_access(request, course_key_string, 'load')
         if not cohort_id:
-            all_cohorts = cohorts.get_course_cohorts(course)
+            ordering = request.query_params.get('ordering', 'asc').lower()
+            if ordering not in ('asc', 'desc'):
+                raise self.api_error(
+                    status.HTTP_400_BAD_REQUEST,
+                    'Invalid ordering value. Must be "asc" or "desc".',
+                    'invalid-ordering-value'
+                )
+            all_cohorts = cohorts.get_course_cohorts(course, ordering=ordering)
             paginator = NamespacedPageNumberPagination()
             paginator.max_page_size = MAX_PAGE_SIZE
             page = paginator.paginate_queryset(all_cohorts, request)
@@ -547,12 +680,20 @@ class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
             raise self.api_error(status.HTTP_400_BAD_REQUEST,
                                  '"assignment_type" must be specified to create cohort.',
                                  'missing-assignment-type')
-        return _get_cohort_response(
-            cohorts.add_cohort(course_key, name, assignment_type), course)
+
+        cohort = cohorts.add_cohort(course_key, name, assignment_type)
+
+        # Handle optional group_id and user_partition_id for content group association
+        group_id = request.data.get('group_id')
+        user_partition_id = request.data.get('user_partition_id')
+        if group_id is not None or user_partition_id is not None:
+            _update_cohort_partition_group(cohort, group_id, user_partition_id, self.api_error)
+
+        return _get_cohort_response(cohort, course)
 
     def patch(self, request, course_key_string, cohort_id=None):
         """
-        Endpoint to update a cohort name and/or assignment type.
+        Endpoint to update a cohort name, assignment type, and/or content group association.
         """
         if cohort_id is None:
             raise self.api_error(status.HTTP_405_METHOD_NOT_ALLOWED,
@@ -560,9 +701,16 @@ class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
                                  'missing-cohort-id')
         name = request.data.get('name')
         assignment_type = request.data.get('assignment_type')
-        if not any((name, assignment_type)):
+        # has_group_id checks key presence rather than truthiness because
+        # group_id=null is a valid request to unlink the content group association,
+        # which is distinct from group_id not being sent at all (no change).
+        has_group_id = 'group_id' in request.data
+        group_id = request.data.get('group_id')
+        user_partition_id = request.data.get('user_partition_id')
+
+        if not any((name, assignment_type, has_group_id)):
             raise self.api_error(status.HTTP_400_BAD_REQUEST,
-                                 'Request must include name and/or assignment type.',
+                                 'Request must include name, assignment_type, and/or group_id.',
                                  'missing-fields')
         course_key, _ = _get_course_with_access(request, course_key_string)
         cohort = cohorts.get_cohort_by_id(course_key, cohort_id)
@@ -577,12 +725,22 @@ class CohortHandler(DeveloperErrorViewMixin, APIPermissions):
             try:
                 cohorts.set_assignment_type(cohort, assignment_type)
             except ValueError as e:
-                raise self.api_error(status.HTTP_400_BAD_REQUEST, str(e), 'last-random-cohort')
+                raise self.api_error(status.HTTP_400_BAD_REQUEST, str(e), 'last-random-cohort')  # noqa: B904
+
+        # Handle group_id and user_partition_id for content group association
+        if has_group_id:
+            _update_cohort_partition_group(cohort, group_id, user_partition_id, self.api_error)
+
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CohortUsers(DeveloperErrorViewMixin, APIPermissions):
     """
+    Deprecated: use ``GET /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/users/`` to list learners,
+    ``POST /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/users/`` to add one or more, and
+    ``DELETE /api/cohorts/v2/courses/{course_key}/cohorts/{cohort_id}/users/{username}/`` to remove one.
+    See https://github.com/openedx/openedx-platform/issues/39128#issuecomment-6769149285.
+
     **Use Cases**
         List users in a cohort
         Removes an user from a cohort.
@@ -669,6 +827,13 @@ class CohortUsers(DeveloperErrorViewMixin, APIPermissions):
         Returns a HTTP 204 No Content response status code to indicate success.
     """
     serializer_class = CohortUsersAPISerializer
+    authz_permissions = {
+        "GET": (COURSES_VIEW_COHORTS.identifier,),
+        "POST": (COURSES_MANAGE_COHORTS.identifier,),
+        "DELETE": (COURSES_MANAGE_COHORTS.identifier,),
+    }
+    # Excludes forum roles from GET, as in CohortSettings.
+    legacy_permission_check = staticmethod(has_cohort_manage_access)
 
     def _get_course_and_cohort(self, request, course_key_string, cohort_id):
         """
@@ -679,11 +844,11 @@ class CohortUsers(DeveloperErrorViewMixin, APIPermissions):
         try:
             cohort = cohorts.get_cohort_by_id(course_key, cohort_id)
         except CourseUserGroup.DoesNotExist:
-            msg = 'Cohort (ID {cohort_id}) not found for {course_key_string}'.format(
+            msg = 'Cohort (ID {cohort_id}) not found for {course_key_string}'.format(  # noqa: UP032
                 cohort_id=cohort_id,
                 course_key_string=course_key_string
             )
-            raise self.api_error(status.HTTP_404_NOT_FOUND, msg, 'cohort-not-found')  # lint-amnesty, pylint: disable=raise-missing-from
+            raise self.api_error(status.HTTP_404_NOT_FOUND, msg, 'cohort-not-found')  # pylint: disable=raise-missing-from  # noqa: B904
         return course_key, cohort
 
     def get(self, request, course_key_string, cohort_id, username=None):  # pylint: disable=unused-argument
@@ -716,9 +881,9 @@ class CohortUsers(DeveloperErrorViewMixin, APIPermissions):
         try:
             api.remove_user_from_cohort(course_key, username, cohort.id)
         except User.DoesNotExist:
-            raise self.api_error(status.HTTP_404_NOT_FOUND, 'User does not exist.', 'user-not-found')  # lint-amnesty, pylint: disable=raise-missing-from
+            raise self.api_error(status.HTTP_404_NOT_FOUND, 'User does not exist.', 'user-not-found')  # pylint: disable=raise-missing-from  # noqa: B904
         except CohortMembership.DoesNotExist:  # pylint: disable=duplicate-except
-            raise self.api_error(  # lint-amnesty, pylint: disable=raise-missing-from
+            raise self.api_error(  # pylint: disable=raise-missing-from  # noqa: B904
                 status.HTTP_400_BAD_REQUEST,
                 'User not assigned to the given cohort.',
                 'user-not-in-cohort'

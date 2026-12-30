@@ -6,24 +6,27 @@ Module contains various XModule/XBlock services
 import inspect
 import logging
 from functools import partial
+from typing import TYPE_CHECKING
 
 from config_models.models import ConfigurationModel
 from django.conf import settings
-from eventtracking import tracker
 from edx_when.field_data import DateLookupFieldData
+from eventtracking import tracker
 from xblock.reference.plugins import Service
 from xblock.runtime import KvsFieldData
+from xblock_problem.capa.xqueue_interface import XQueueInterface
 
 from common.djangoapps.track import contexts
-from lms.djangoapps.courseware.masquerade import is_masquerading_as_specific_student
-from xmodule.modulestore.django import modulestore
-
 from lms.djangoapps.courseware.field_overrides import OverrideFieldData
+from lms.djangoapps.courseware.masquerade import is_masquerading_as_specific_student
 from lms.djangoapps.courseware.model_data import DjangoKeyValueStore, FieldDataCache
+from lms.djangoapps.grades.api import signals as grades_signals
 from lms.djangoapps.lms_xblock.field_data import LmsFieldData
 from lms.djangoapps.lms_xblock.models import XBlockAsidesConfig
+from xmodule.modulestore.django import modulestore
 
-from lms.djangoapps.grades.api import signals as grades_signals
+if TYPE_CHECKING:
+    from xblock_problem import ProblemBlock
 
 log = logging.getLogger(__name__)
 
@@ -107,7 +110,7 @@ class ConfigurationService:
         """
         if not (inspect.isclass(configuration_model) and issubclass(configuration_model, ConfigurationModel)):
             raise ValueError(
-                "Expected ConfigurationModel got {} of type {}".format(
+                "Expected ConfigurationModel got {} of type {}".format(  # noqa: UP032
                     configuration_model,
                     type(configuration_model)
                 )
@@ -308,3 +311,38 @@ class EventPublishingService(Service):
         # in order to avoid duplicate work and possibly conflicting semantics.
         if not getattr(block, 'has_custom_completion', False):
             self.completion_service.submit_completion(block.scope_ids.usage_id, 1.0)
+
+
+class XQueueService:
+    """
+    XBlock service that queues external grader submissions in edx-submissions.
+
+    Args:
+        block: The `ProblemBlock` instance.
+    """
+
+    def __init__(self, block: "ProblemBlock"):
+        self._block = block
+        self._interface = XQueueInterface(block)
+
+    @property
+    def interface(self):
+        """
+        Returns the XQueueInterface instance.
+        """
+        return self._interface
+
+    @property
+    def default_queuename(self) -> str:
+        """
+        Returns the default queue name for the current course.
+        """
+        course_id = self._block.scope_ids.usage_id.context_key
+        return f"{course_id.org}-{course_id.course}".replace(" ", "_")
+
+    @property
+    def waittime(self) -> int:
+        """
+        Returns the number of seconds a learner must wait between submissions to a queued problem.
+        """
+        return settings.XQUEUE_WAITTIME_BETWEEN_REQUESTS

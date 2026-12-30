@@ -4,6 +4,7 @@ Code to implement backwards compatibility
 # pylint: disable=no-member
 
 import warnings
+
 from django.conf import settings
 from django.core.cache import cache
 from django.template import TemplateDoesNotExist
@@ -86,13 +87,13 @@ class RuntimeShim:
     @property
     def can_execute_unsafe_code(self):
         """
-        Determine if capa problems in this context/course are allowed to run
-        unsafe code. See xmodule/util/sandboxing.py
+        Always False.
 
-        Seems only to be used by capa.
+        Course code always runs in the codejail sandbox now, so there is no
+        unsafe execution to allow.  Kept so that XBlocks that still read it
+        don't break.
         """
-        # TODO: Refactor capa to access this directly, don't bother the runtime. Then remove it from here.
-        return False  # Change this if/when we need to support unsafe courses in the new runtime.
+        return False
 
     def get_python_lib_zip(self):
         """
@@ -102,7 +103,7 @@ class RuntimeShim:
 
         Only used for capa problems.
         """
-        # TODO: load the python code from Learning Core. Ensure it's not publicly accessible.
+        # TODO: load the python code from openedx_content. Ensure it's not publicly accessible.
         return None
 
     @property
@@ -237,7 +238,6 @@ class RuntimeShim:
         # TODO: Refactor capa to access this directly, don't bother the runtime. Then remove it from here.
         return {
             'interface': None,
-            'construct_callback': None,
             'default_queuename': None,
             'waittime': 5,  # seconds; should come from settings.XQUEUE_WAITTIME_BETWEEN_REQUESTS
         }

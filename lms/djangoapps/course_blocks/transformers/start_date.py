@@ -9,9 +9,9 @@ from pytz import UTC
 from lms.djangoapps.courseware.access_utils import check_start_date
 from openedx.core.djangoapps.content.block_structure.transformer import (
     BlockStructureTransformer,
-    FilteringTransformerMixin
+    FilteringTransformerMixin,
 )
-from xmodule.course_metadata_utils import DEFAULT_START_DATE  # lint-amnesty, pylint: disable=wrong-import-order
+from xmodule.course_metadata_utils import DEFAULT_START_DATE  # pylint: disable=wrong-import-order
 
 from .utils import collect_merged_date_field
 
@@ -39,8 +39,8 @@ class StartDateTransformer(FilteringTransformerMixin, BlockStructureTransformer)
     @classmethod
     def name(cls):
         """
-        Unique identifier for the transformer's class;
-        same identifier used in setup.py.
+        Unique identifier for the transformer's class.
+        This must match the entry point name in the package configuration.
         """
         return "start_date"
 
@@ -96,14 +96,28 @@ class StartDateTransformer(FilteringTransformerMixin, BlockStructureTransformer)
 
         now = datetime.now(UTC)
 
+        # check_start_date's answer depends on a block's days_early_for_beta
+        # and merged start date, and otherwise only on things that are the
+        # same for every block in this call: the user, the course, now,
+        # masquerading and waffle flags. (The start date filter it runs gets
+        # only the course key and the start date.) Courses have few distinct
+        # pairs of those two values, so check each pair once, rather than
+        # once per block, or twice when has_scheduled_content is requested.
+        removal_by_dates = {}
+
         def _removal_condition(block_key):
-            return not check_start_date(
-                usage_info.user,
-                block_structure.get_xblock_field(block_key, 'days_early_for_beta'),
-                self._get_merged_start_date(block_structure, block_key),
-                usage_info.course_key,
-                now=now
-            )
+            days_early_for_beta = block_structure.get_xblock_field(block_key, 'days_early_for_beta')
+            start = self._get_merged_start_date(block_structure, block_key)
+            removal = removal_by_dates.get((days_early_for_beta, start))
+            if removal is None:
+                removal = removal_by_dates[(days_early_for_beta, start)] = not check_start_date(
+                    usage_info.user,
+                    days_early_for_beta,
+                    start,
+                    usage_info.course_key,
+                    now=now
+                )
+            return removal
 
         if usage_info.include_has_scheduled_content:
             self._check_has_scheduled_content(block_structure, _removal_condition)

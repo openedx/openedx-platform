@@ -7,9 +7,9 @@ import logging
 import re
 from collections import OrderedDict, defaultdict
 from datetime import datetime
+from io import TextIOWrapper
 from itertools import chain
 from tempfile import TemporaryFile
-
 from time import time
 
 from django.conf import settings
@@ -24,11 +24,11 @@ from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import BulkRoleCache
 from lms.djangoapps.certificates import api as certs_api
 from lms.djangoapps.certificates.api import get_certificates_for_course_and_users
-from lms.djangoapps.course_blocks.api import get_course_blocks
+from lms.djangoapps.course_blocks.api import get_course_block_access_transformers, get_course_blocks
+from lms.djangoapps.course_blocks.transformers import library_content
 from lms.djangoapps.courseware.user_state_client import DjangoXBlockUserStateClient
-from lms.djangoapps.grades.api import CourseGradeFactory
+from lms.djangoapps.grades.api import CourseGradeFactory, prefetch_course_and_subsection_grades
 from lms.djangoapps.grades.api import context as grades_context
-from lms.djangoapps.grades.api import prefetch_course_and_subsection_grades
 from lms.djangoapps.instructor_analytics.basic import list_problem_responses
 from lms.djangoapps.instructor_analytics.csvs import format_dictlist
 from lms.djangoapps.instructor_task.config.waffle import (
@@ -39,16 +39,18 @@ from lms.djangoapps.instructor_task.config.waffle import (
 from lms.djangoapps.teams.models import CourseTeamMembership
 from lms.djangoapps.verify_student.services import IDVerificationService
 from openedx.core.djangoapps.content.block_structure.api import get_course_in_cache
+from openedx.core.djangoapps.content.block_structure.transformers import BlockStructureTransformers
 from openedx.core.djangoapps.course_groups.cohorts import bulk_cache_cohorts, get_cohort, is_course_cohorted
 from openedx.core.djangoapps.user_api.course_tag.api import BulkCourseTags
 from openedx.core.lib.cache_utils import get_cache
 from openedx.core.lib.courses import get_course_by_id
-from xmodule.modulestore.django import modulestore  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.partitions.partitions_service import PartitionService  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.split_test_block import get_split_user_partitions  # lint-amnesty, pylint: disable=wrong-import-order
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
+from xmodule.modulestore.exceptions import ItemNotFoundError
+from xmodule.partitions.partitions_service import PartitionService  # pylint: disable=wrong-import-order
+from xmodule.split_test_block import get_split_user_partitions  # pylint: disable=wrong-import-order
 
 from .runner import TaskProgress
-from .utils import upload_csv_to_report_store, upload_csv_file_to_report_store
+from .utils import upload_csv_file_to_report_store, upload_csv_to_report_store
 
 TASK_LOG = logging.getLogger('edx.celery.task')
 
@@ -131,7 +133,7 @@ class _CourseGradeReportContext:
             graded_subsections_map = OrderedDict()
             for subsection_index, subsection_info in enumerate(subsection_infos, start=1):
                 subsection = subsection_info['subsection_block']
-                header_name = "{assignment_type} {subsection_index}: {subsection_name}".format(
+                header_name = "{assignment_type} {subsection_index}: {subsection_name}".format(  # noqa: UP032
                     assignment_type=assignment_type_name,
                     subsection_index=subsection_index,
                     subsection_name=subsection.display_name,
@@ -173,7 +175,7 @@ class _ProblemGradeReportContext:
 
     def __init__(self, _xblock_instance_args, _entry_id, course_id, _task_input, action_name):
         task_id = _xblock_instance_args.get('task_id') if _xblock_instance_args is not None else None
-        self.task_info_string = (
+        self.task_info_string = (  # noqa: UP032
             'Task: {task_id}, '
             'InstructorTask ID: {entry_id}, '
             'Course: {course_id}, '
@@ -205,7 +207,12 @@ class _ProblemGradeReportContext:
         headers in the final report.
         """
         scorable_blocks_map = OrderedDict()
-        grading_context = grades_context.grading_context_for_course(self.course)
+        # Pass the already-loaded structure rather than using
+        # grading_context_for_course, which calls get_course_in_cache again.
+        # BlockStructureManager.get_collected() deserializes fresh from the cache
+        # backend on every call, so the convenience helper would make a large
+        # course pay that cost -- and its peak allocation -- a second time.
+        grading_context = grades_context.grading_context(self.course, self.course_structure)
         for assignment_type_name, subsection_infos in grading_context['all_graded_subsections_by_type'].items():
             for subsection_index, subsection_info in enumerate(subsection_infos, start=1):
                 for scorable_block in subsection_info['scored_descendants']:
@@ -246,7 +253,7 @@ class _CertificateBulkContext:
         }
 
 
-class _TeamBulkContext:  # lint-amnesty, pylint: disable=missing-class-docstring
+class _TeamBulkContext:  # pylint: disable=missing-class-docstring
     def __init__(self, context, users):
         self.enabled = context.teams_enabled
         if self.enabled:
@@ -265,7 +272,24 @@ class _EnrollmentBulkContext:
         self.verified_users = set(IDVerificationService.get_verified_user_ids(users))
 
 
-class _CourseGradeBulkContext:  # lint-amnesty, pylint: disable=missing-class-docstring
+class _ProblemGradeBulkContext:
+    """
+    Bulk-loads the per-learner data the problem grade report reads, so that a
+    batch costs a fixed number of queries instead of scaling with batch size.
+
+    Deliberately narrower than _CourseGradeBulkContext: the problem report emits
+    no cohort, team, certificate or course-tag columns, so prefetching those
+    would be wasted work. It does read persisted course and subsection grades
+    (via course_grade.problem_scores, which walks every graded subsection) and
+    each learner's enrollment status.
+    """
+
+    def __init__(self, context, users):
+        prefetch_course_and_subsection_grades(context.course_id, users)
+        CourseEnrollment.bulk_fetch_enrollment_states(users, context.course_id)
+
+
+class _CourseGradeBulkContext:  # pylint: disable=missing-class-docstring
     def __init__(self, context, users):
         self.certs = _CertificateBulkContext(context, users)
         self.teams = _TeamBulkContext(context, users)
@@ -326,7 +350,7 @@ class InMemoryReportMixin:
         the given batched_rows.
         """
         # partition and chain successes and errors
-        success_rows, error_rows = zip(*batched_rows)
+        success_rows, error_rows = zip(*batched_rows)  # noqa: B905
         success_rows = list(chain(*success_rows))
         error_rows = list(chain(*error_rows))
 
@@ -350,7 +374,11 @@ class TemporaryFileReportMixin:
         self.context.update_status('TemporaryFileReportMixin - 1: Starting grade report')
         batched_rows = self._batched_rows()
 
-        with TemporaryFile('r+') as success_file, TemporaryFile('r+') as error_file:
+        # Binary temp files, written through a text wrapper. The report store
+        # streams a binary buffer straight to the storage backend, where a text
+        # one has to be read into memory and encoded in full -- which would undo
+        # most of the benefit of spilling to disk in the first place.
+        with TemporaryFile('w+b') as success_file, TemporaryFile('w+b') as error_file:
             self.context.update_status('TemporaryFileReportMixin - 2: Compiling grades into temp files')
             has_errors = self.iter_and_write_batched_rows(batched_rows, success_file, error_file)
 
@@ -359,13 +387,24 @@ class TemporaryFileReportMixin:
 
         return self.context.update_status('TemporaryFileReportMixin - 4: Completed grades')
 
+    @staticmethod
+    def _csv_writer_for(binary_file):
+        """
+        Return a csv.writer over a binary file, plus the wrapper to flush.
+
+        newline='' is the csv module's documented requirement: the writer emits
+        its own line terminators and they must not be translated again.
+        """
+        wrapper = TextIOWrapper(binary_file, encoding='utf-8', newline='', write_through=True)
+        return csv.writer(wrapper), wrapper
+
     def iter_and_write_batched_rows(self, batched_rows, success_file, error_file):
         """
         Iterate through batched rows, writing returned chunks to disk as we go.
         This should hopefully help us avoid out of memory errors.
         """
-        success_writer = csv.writer(success_file)
-        error_writer = csv.writer(error_file)
+        success_writer, success_wrapper = self._csv_writer_for(success_file)
+        error_writer, error_wrapper = self._csv_writer_for(error_file)
 
         # Write headers
         success_writer.writerow(self._success_headers())
@@ -384,6 +423,12 @@ class TemporaryFileReportMixin:
         self.context.task_progress.failed = failed
         self.context.task_progress.attempted = succeeded + failed
         self.context.task_progress.total = self.context.task_progress.attempted
+
+        # Detach rather than close: the wrappers must flush their buffered text
+        # into the temp files before those are read back for upload, but the
+        # temp files themselves stay open and are closed by the caller.
+        success_wrapper.detach()
+        error_wrapper.detach()
 
         return self.context.task_progress.failed > 0
 
@@ -417,6 +462,8 @@ class GradeReportBase:
     """
     Base class for grade reports (ProblemGradeReport and CourseGradeReport).
     """
+    # Batch size for chunking the list of enrollees in the course.
+    USER_BATCH_SIZE = 100
 
     def __init__(self, context):
         self.context = context
@@ -450,7 +497,7 @@ class GradeReportBase:
         """
         Returns a generator of batches of users.
         """
-        def grouper(iterable, chunk_size=100, fillvalue=None):
+        def grouper(iterable, chunk_size=self.USER_BATCH_SIZE, fillvalue=None):
             args = [iter(iterable)] * chunk_size
             return zip_longest(*args, fillvalue=fillvalue)
 
@@ -512,8 +559,6 @@ class CourseGradeReport(GradeReportBase):
     """
     Class to encapsulate functionality related to generating user/row had header data for Corse Grade Reports.
     """
-    # Batch size for chunking the list of enrollees in the course.
-    USER_BATCH_SIZE = 100
 
     @classmethod
     def generate(cls, _xblock_instance_args, _entry_id, course_id, _task_input, action_name):
@@ -752,6 +797,8 @@ class ProblemGradeReport(GradeReportBase):
         """
         Returns a list of rows for the given users for this report.
         """
+        _ProblemGradeBulkContext(self.context, users)
+
         success_rows, error_rows = [], []
         for student, course_grade, error in CourseGradeFactory().iter(
             users,
@@ -834,13 +881,28 @@ class ProblemResponses:
         Arguments:
             course_blocks (BlockStructureBlockData): Block structure for a course.
             root (UsageKey): This block and its children will be used to generate
-                the problem list
+                the problem list.
             path (List[str]): The list of display names for the parent of root block
         Yields:
             Tuple[str, List[str], UsageKey]: tuple of a block's display name, path, and
-                usage key
+                usage key.
         """
-        name = course_blocks.get_xblock_field(root, 'display_name') or root.block_type
+        name = course_blocks.get_xblock_field(root, 'display_name')
+        if not name or name == 'problem':
+            # Fallback: CourseBlocks may not have display_name cached for all blocks,
+            # especially for dynamically generated content or library_content blocks.
+            # Loading the full block is necessary to get meaningful names for CSV reports
+            TASK_LOG.debug(
+                "ProblemResponses: display_name missing in course_blocks for %s, falling back to modulestore. "
+                "Occasional occurrences of this message are expected (e.g., library_content children); "
+                "frequent occurrences may indicate a cache or transformer issue.",
+                root,
+            )
+            try:
+                block = modulestore().get_item(root)
+                name = getattr(block, 'display_name', None) or root.block_type
+            except ItemNotFoundError:
+                name = root.block_type
         if path is None:
             path = [name]
 
@@ -874,10 +936,26 @@ class ProblemResponses:
             UsageKey.from_string(usage_key_str).map_into_course(course_key)
             for usage_key_str in usage_key_str_list
         ]
+
         user = get_user_model().objects.get(pk=user_id)
 
+        # For reporting, we want the full set of descendant blocks including all children
+        # of library_content blocks (randomized content). The default transformer list includes
+        # ContentLibraryTransformer which filters children based on per-user selections.
+        # For staff-generated reports, we bypass those library transformers to see all problems.
+        report_transformers = BlockStructureTransformers([
+            transformer for transformer in get_course_block_access_transformers(user)
+            if not isinstance(
+                transformer,
+                (
+                    library_content.ContentLibraryTransformer,
+                    library_content.ContentLibraryOrderTransformer,
+                )
+            )
+        ])
+
         student_data = []
-        max_count = settings.FEATURES.get('MAX_PROBLEM_RESPONSES_COUNT')
+        max_count = settings.MAX_PROBLEM_RESPONSES_COUNT
 
         store = modulestore()
         user_state_client = DjangoXBlockUserStateClient()
@@ -887,15 +965,18 @@ class ProblemResponses:
         student_data_keys = OrderedDict()
 
         with store.bulk_operations(course_key):
-            for usage_key in usage_keys:  # lint-amnesty, pylint: disable=too-many-nested-blocks
+            for usage_key in usage_keys:  # pylint: disable=too-many-nested-blocks
                 if max_count is not None and max_count <= 0:
                     break
-                course_blocks = get_course_blocks(user, usage_key)
+                course_blocks = get_course_blocks(user, usage_key, transformers=report_transformers)
                 base_path = cls._build_block_base_path(store.get_item(usage_key))
                 for title, path, block_key in cls._build_problem_list(course_blocks, usage_key):
-                    # Chapter and sequential blocks are filtered out since they include state
-                    # which isn't useful for this report.
-                    if block_key.block_type in ('sequential', 'chapter'):
+                    # Chapter, sequential, library_content, and itembank blocks are filtered out
+                    # since they include state which isn't useful for this report.
+                    # library_content (V1) and itembank (V2) state contains internal selection
+                    # metadata (which problems were randomly assigned to each user), not actual
+                    # student responses.
+                    if block_key.block_type in ('sequential', 'chapter', 'library_content', 'itembank'):
                         continue
 
                     if filter_types is not None and block_key.block_type not in filter_types:

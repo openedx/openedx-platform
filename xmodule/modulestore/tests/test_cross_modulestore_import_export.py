@@ -17,7 +17,7 @@ import itertools
 import os
 from shutil import rmtree
 from tempfile import mkdtemp
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import ddt
 from path import Path as path
@@ -58,7 +58,7 @@ class CrossStoreXMLRoundtrip(CourseComparisonTest, PartitionTestCase):
         self.export_dir = mkdtemp()
         self.addCleanup(rmtree, self.export_dir, ignore_errors=True)
 
-    @patch('xmodule.video_block.video_block.edxval_api', None)
+    @patch('xblock_video.block.get_edxval_api', new=MagicMock(return_value=None))
     @ddt.data(*itertools.product(
         (SPLIT_MODULESTORE_SETUP,),
         (SPLIT_MODULESTORE_SETUP,),
@@ -146,13 +146,6 @@ class CrossStoreXMLRoundtrip(CourseComparisonTest, PartitionTestCase):
                             dest_course_key,
                         )
 
-                        self.assertAssetsMetadataEqual(
-                            source_store,
-                            source_course_key,
-                            dest_store,
-                            dest_course_key,
-                        )
-
     def test_split_course_export_import(self):
         # Construct the contentstore for storing the first import
         with MongoContentstoreBuilder().build() as source_content:
@@ -162,8 +155,8 @@ class CrossStoreXMLRoundtrip(CourseComparisonTest, PartitionTestCase):
                 with MongoContentstoreBuilder().build() as dest_content:
                     # Construct the modulestore for storing the second import (using the second contentstore)
                     with SPLIT_MODULESTORE_SETUP.build(contentstore=dest_content) as dest_store:
-                        source_course_key = source_store.make_course_key('a', 'source', '2015_Fall')  # lint-amnesty, pylint: disable=no-member
-                        dest_course_key = dest_store.make_course_key('a', 'dest', '2015_Fall')  # lint-amnesty, pylint: disable=no-member
+                        source_course_key = source_store.make_course_key('a', 'source', '2015_Fall')  # pylint: disable=no-member
+                        dest_course_key = dest_store.make_course_key('a', 'dest', '2015_Fall')  # pylint: disable=no-member
 
                         import_course_from_xml(
                             source_store,
@@ -184,7 +177,7 @@ class CrossStoreXMLRoundtrip(CourseComparisonTest, PartitionTestCase):
                             EXPORTED_COURSE_DIR_NAME,
                         )
 
-                        source_course = source_store.get_course(source_course_key, depth=None, lazy=False)  # lint-amnesty, pylint: disable=no-member
+                        source_course = source_store.get_course(source_course_key, depth=None, lazy=False)  # pylint: disable=no-member
 
                         assert source_course.url_name == 'course'
 
@@ -204,6 +197,6 @@ class CrossStoreXMLRoundtrip(CourseComparisonTest, PartitionTestCase):
                             create_if_not_present=True,
                         )
 
-                        dest_course = dest_store.get_course(dest_course_key, depth=None, lazy=False)  # lint-amnesty, pylint: disable=no-member
+                        dest_course = dest_store.get_course(dest_course_key, depth=None, lazy=False)  # pylint: disable=no-member
 
                         assert dest_course.url_name == 'course'

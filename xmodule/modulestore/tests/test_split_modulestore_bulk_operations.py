@@ -6,14 +6,19 @@ Tests for bulk operations in Split Modulestore.
 
 import copy
 import unittest
-from unittest.mock import MagicMock, Mock, call
+from unittest.mock import MagicMock, Mock, call, patch
 
 import ddt
+import pytest
 from bson.objectid import ObjectId
 from opaque_keys.edx.locator import CourseLocator
+from pymongo.errors import OperationFailure
 
+from xmodule.modulestore.django import SignalHandler
 from xmodule.modulestore.split_mongo.mongo_connection import MongoPersistenceBackend
 from xmodule.modulestore.split_mongo.split import SplitBulkWriteMixin
+from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
+from xmodule.modulestore.tests.factories import CourseFactory
 
 VERSION_GUID_DICT = {
     'SAMPLE_VERSION_GUID': 'deadbeef1234' * 2,
@@ -23,7 +28,7 @@ VERSION_GUID_DICT = {
 SAMPLE_GUIDS_LIST = ['SAMPLE_VERSION_GUID', 'SAMPLE_UNICODE_VERSION_GUID', 'BSON_OBJECTID']
 
 
-class TestBulkWriteMixin(unittest.TestCase):  # lint-amnesty, pylint: disable=missing-class-docstring
+class TestBulkWriteMixin(unittest.TestCase):  # pylint: disable=missing-class-docstring
 
     def setUp(self):
         super().setUp()
@@ -168,7 +173,7 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         self.bulk.update_structure(self.course_key.replace(branch='b'), other_structure)
         self.assertConnCalls()
         self.bulk._end_bulk_operation(self.course_key)
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [
                 call.insert_structure(self.structure, self.course_key),
                 call.insert_structure(other_structure, self.course_key)
@@ -182,13 +187,13 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         self.bulk._begin_bulk_operation(self.course_key)
         self.conn.reset_mock()
         self.bulk.update_definition(self.course_key, self.definition)
-        self.bulk.insert_course_index(self.course_key, {'versions': {self.course_key.branch: self.definition['_id']}})  # lint-amnesty, pylint: disable=no-member
+        self.bulk.insert_course_index(self.course_key, {'versions': {self.course_key.branch: self.definition['_id']}})  # pylint: disable=no-member
         self.assertConnCalls()
         self.bulk._end_bulk_operation(self.course_key)
         self.assertConnCalls(
             call.insert_definition(self.definition, self.course_key),
             call.update_course_index(
-                {'versions': {self.course_key.branch: self.definition['_id']}},  # lint-amnesty, pylint: disable=no-member
+                {'versions': {self.course_key.branch: self.definition['_id']}},  # pylint: disable=no-member
                 from_index=original_index,
                 course_context=self.course_key
             )
@@ -202,9 +207,9 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         self.bulk.update_definition(self.course_key.replace(branch='a'), self.definition)
         other_definition = {'another': 'definition', '_id': ObjectId()}
         self.bulk.update_definition(self.course_key.replace(branch='b'), other_definition)
-        self.bulk.insert_course_index(self.course_key, {'versions': {'a': self.definition['_id'], 'b': other_definition['_id']}})  # lint-amnesty, pylint: disable=line-too-long
+        self.bulk.insert_course_index(self.course_key, {'versions': {'a': self.definition['_id'], 'b': other_definition['_id']}})  # pylint: disable=line-too-long
         self.bulk._end_bulk_operation(self.course_key)
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [
                 call.insert_definition(self.definition, self.course_key),
                 call.insert_definition(other_definition, self.course_key),
@@ -235,7 +240,7 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         self.bulk.update_definition(self.course_key.replace(branch='b'), other_definition)
         self.assertConnCalls()
         self.bulk._end_bulk_operation(self.course_key)
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [
                 call.insert_definition(self.definition, self.course_key),
                 call.insert_definition(other_definition, self.course_key)
@@ -249,13 +254,13 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         self.bulk._begin_bulk_operation(self.course_key)
         self.conn.reset_mock()
         self.bulk.update_structure(self.course_key, self.structure)
-        self.bulk.insert_course_index(self.course_key, {'versions': {self.course_key.branch: self.structure['_id']}})  # lint-amnesty, pylint: disable=no-member
+        self.bulk.insert_course_index(self.course_key, {'versions': {self.course_key.branch: self.structure['_id']}})  # pylint: disable=no-member
         self.assertConnCalls()
         self.bulk._end_bulk_operation(self.course_key)
         self.assertConnCalls(
             call.insert_structure(self.structure, self.course_key),
             call.update_course_index(
-                {'versions': {self.course_key.branch: self.structure['_id']}},  # lint-amnesty, pylint: disable=no-member
+                {'versions': {self.course_key.branch: self.structure['_id']}},  # pylint: disable=no-member
                 from_index=original_index,
                 course_context=self.course_key,
             )
@@ -269,9 +274,9 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         self.bulk.update_structure(self.course_key.replace(branch='a'), self.structure)
         other_structure = {'another': 'structure', '_id': ObjectId()}
         self.bulk.update_structure(self.course_key.replace(branch='b'), other_structure)
-        self.bulk.insert_course_index(self.course_key, {'versions': {'a': self.structure['_id'], 'b': other_structure['_id']}})  # lint-amnesty, pylint: disable=line-too-long
+        self.bulk.insert_course_index(self.course_key, {'versions': {'a': self.structure['_id'], 'b': other_structure['_id']}})  # pylint: disable=line-too-long
         self.bulk._end_bulk_operation(self.course_key)
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [
                 call.insert_structure(self.structure, self.course_key),
                 call.insert_structure(other_structure, self.course_key),
@@ -295,11 +300,11 @@ class TestBulkWriteMixinClosed(TestBulkWriteMixin):
         assert version_result == get_result
 
 
-class TestBulkWriteMixinClosedAfterPrevTransaction(TestBulkWriteMixinClosed, TestBulkWriteMixinPreviousTransaction):  # lint-amnesty, pylint: disable=test-inherits-tests
+class TestBulkWriteMixinClosedAfterPrevTransaction(TestBulkWriteMixinClosed, TestBulkWriteMixinPreviousTransaction):  # pylint: disable=test-inherits-tests
     """
     Test that operations on with a closed transaction aren't affected by a previously executed transaction
     """
-    pass  # lint-amnesty, pylint: disable=unnecessary-pass
+    pass  # pylint: disable=unnecessary-pass
 
 
 @ddt.ddt
@@ -388,7 +393,7 @@ class TestBulkWriteMixinFindMethods(TestBulkWriteMixin):
         expected = matching + db_indexes
         self.conn.find_matching_course_indexes.return_value = db_indexes
         result = self.bulk.find_matching_course_indexes(branch, search_targets)
-        self.assertCountEqual(result, expected)
+        self.assertCountEqual(result, expected)  # noqa: PT009
         for item in unmatching:
             assert item not in result
 
@@ -642,8 +647,76 @@ class TestBulkWriteMixinOpen(TestBulkWriteMixin):
         self.conn.get_course_index.assert_called_once_with(self.course_key, ignore_case=False)
 
 
-class TestBulkWriteMixinOpenAfterPrevTransaction(TestBulkWriteMixinOpen, TestBulkWriteMixinPreviousTransaction):  # lint-amnesty, pylint: disable=test-inherits-tests
+class TestBulkWriteMixinOpenAfterPrevTransaction(TestBulkWriteMixinOpen, TestBulkWriteMixinPreviousTransaction):  # pylint: disable=test-inherits-tests
     """
     Test that operations on with an open transaction aren't affected by a previously executed transaction
     """
-    pass  # lint-amnesty, pylint: disable=unnecessary-pass
+    pass  # pylint: disable=unnecessary-pass
+
+
+class TestBulkWriteMixinFailures(TestBulkWriteMixin):
+    """
+    A bulk operation that fails while it ends must not leave its record for the next one on the thread.
+    """
+
+    def assert_no_record(self):
+        assert self.course_key.replace(branch=None, version_guid=None) not in self.bulk._active_bulk_ops.records
+
+    def test_failed_write(self):
+        self.conn.insert_structure.side_effect = OperationFailure('write failed')
+        self.bulk._begin_bulk_operation(self.course_key)
+        self.bulk.update_structure(self.course_key, self.structure)
+        with pytest.raises(OperationFailure):
+            self.bulk._end_bulk_operation(self.course_key)
+        self.assert_no_record()
+
+        # The next bulk operation starts fresh and has nothing left to write.
+        self.conn.reset_mock()
+        self.conn.insert_structure.side_effect = None
+        self.bulk._begin_bulk_operation(self.course_key)
+        self.bulk._end_bulk_operation(self.course_key)
+        self.assertConnCalls(call.get_course_index(self.course_key, ignore_case=False))
+
+    def test_failed_pre_publish_signal(self):
+        self.bulk.send_pre_publish_signal = Mock(side_effect=OperationFailure('signal failed'))
+        self.bulk._begin_bulk_operation(self.course_key)
+        with pytest.raises(OperationFailure):
+            self.bulk._end_bulk_operation(self.course_key)
+        self.assert_no_record()
+
+
+class TestFailedBulkWriteInStore(ModuleStoreTestCase):
+    """
+    After a bulk operation fails to save, the next one on the same course must not see its work.
+    """
+
+    ENABLED_SIGNALS = ['course_published']
+
+    def test_next_bulk_operation_does_not_see_the_failed_one(self):
+        course = CourseFactory.create()
+        split = self.store._get_modulestore_for_courselike(course.id)  # pylint: disable=protected-access
+
+        loaded = []
+
+        def edit_and_publish():
+            with self.store.bulk_operations(course.id):
+                block = self.store.get_item(course.location)
+                loaded.append(block)
+                block.display_name = 'Not saved'
+                self.store.update_item(block, self.user.id)
+                self.store.publish(course.location, self.user.id)
+
+        with patch.object(split.db_connection, 'insert_structure', side_effect=OperationFailure('write failed')):
+            with pytest.raises(OperationFailure):
+                edit_and_publish()
+        assert course.id.replace(branch=None, version_guid=None) not in split._active_bulk_ops.records
+
+        receiver = Mock()
+        SignalHandler.course_published.connect(receiver, weak=False)
+        self.addCleanup(SignalHandler.course_published.disconnect, receiver)
+        with self.store.bulk_operations(course.id):
+            block = self.store.get_item(course.location)
+
+        receiver.assert_not_called()
+        assert block is not loaded[0]
+        assert block.display_name != 'Not saved'

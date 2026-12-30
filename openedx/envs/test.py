@@ -1,3 +1,4 @@
+# ruff: noqa: I001 - settings file: star-import order is semantically significant
 """
 Common test related Django settings for Open edX services.
 
@@ -5,15 +6,13 @@ Shared test values between the LMS and CMS should be declared here when possible
 rather than duplicated or imported accross services.
 """
 import os
-from path import Path as path
 from uuid import uuid4
 
 from django.utils.translation import gettext_lazy
-
-from openedx.core.lib.derived import Derived
+from path import Path as path
 
 from common.djangoapps.util.testing import patch_sessions, patch_testcase
-
+from openedx.core.lib.derived import Derived
 
 # This patch disables the commit_on_success decorator during tests
 # in TestCase subclasses.
@@ -102,7 +101,6 @@ CUSTOM_COURSES_EDX = True
 
 # These ports are carefully chosen so that if the browser needs to
 # access them, they will be available through the SauceLabs SSH tunnel
-XQUEUE_PORT = 8040
 YOUTUBE_PORT = 8031
 LTI_PORT = 8765
 VIDEO_SOURCE_PORT = 8777
@@ -222,6 +220,12 @@ big_blue_button_credentials = {
 }
 
 DEFAULT_MOBILE_AVAILABLE = True
+
+# Execute Codejail code locally in tests instead of calling a remote service.
+CODE_JAIL_REST_SERVICE_HOST = "http://localhost:8550"
+CODE_JAIL_REST_SERVICE_REMOTE_EXEC = (
+    "xblock_problem.capa.testing.codejail.send_safe_exec_request_locally"
+)
 
 # Override production settings for testing
 AWS_QUERYSTRING_AUTH = False

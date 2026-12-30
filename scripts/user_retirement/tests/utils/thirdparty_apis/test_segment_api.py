@@ -6,7 +6,6 @@ from unittest import mock
 
 import pytest
 import requests
-from six import text_type
 
 from scripts.user_retirement.tests.retirement_helpers import get_fake_user_retirement
 from scripts.user_retirement.utils.thirdparty_apis.segment_api import BULK_REGULATE_URL, SegmentApi
@@ -18,7 +17,7 @@ TEST_SEGMENT_CONFIG = {
     'fake_base_url': 'https://segment.invalid/',
     'fake_auth_token': FAKE_AUTH_TOKEN,
     'fake_workspace': 'FakeEdx',
-    'headers': {"Authorization": "Bearer {}".format(FAKE_AUTH_TOKEN), "Content-Type": "application/json"}
+    'headers': {"Authorization": "Bearer {}".format(FAKE_AUTH_TOKEN), "Content-Type": "application/json"}  # noqa: UP032
 }
 
 
@@ -83,7 +82,7 @@ def test_bulk_delete_success(setup_regulation_api):  # pylint: disable=redefined
 
     expected_learner = get_fake_user_retirement()
     learners_vals = [
-        text_type(expected_learner['user']['id']),
+        str(expected_learner['user']['id']),
         expected_learner['original_username'],
         expected_learner['ecommerce_segment_id'],
     ]
@@ -110,7 +109,7 @@ def test_bulk_delete_error(setup_regulation_api, caplog):  # pylint: disable=red
     mock_post.return_value = FakeErrorResponse()
 
     learner = TEST_SEGMENT_CONFIG['learner']
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017, PT011
         segment.delete_and_suppress_learners(learner, 1000)
 
     assert mock_post.call_count == 4
@@ -158,7 +157,7 @@ def test_bulk_unsuppress_error(setup_regulation_api, caplog):  # pylint: disable
     mock_post.return_value = FakeErrorResponse()
 
     learner = TEST_SEGMENT_CONFIG['learner']
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017, PT011
         segment.unsuppress_learners_by_key('original_username', learner, 100)
 
     assert mock_post.call_count == 4

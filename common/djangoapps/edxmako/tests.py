@@ -1,14 +1,18 @@
-# lint-amnesty, pylint: disable=cyclic-import, missing-module-docstring
+# pylint: disable=cyclic-import, missing-module-docstring
 
+import tempfile
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import ddt
-from django.conf import settings
+import pytest
+from django.apps import apps
 from django.http import HttpResponse
-from django.test import TestCase
+from django.template import Context, Engine, TemplateDoesNotExist
+from django.template.autoreload import get_template_directories
+from django.test import SimpleTestCase, TestCase
 from django.test.client import RequestFactory
 from django.test.utils import override_settings
-from django.urls import reverse
 from edx_django_utils.cache import RequestCache
 
 from common.djangoapps.edxmako import LOOKUP, add_lookup
@@ -18,7 +22,7 @@ from common.djangoapps.edxmako.shortcuts import (
     is_any_marketing_link_set,
     is_marketing_link_set,
     marketing_link,
-    render_to_string
+    render_to_string,
 )
 from common.djangoapps.student.tests.factories import UserFactory
 from common.djangoapps.util.testing import UrlResetMixin
@@ -33,92 +37,36 @@ class ShortcutsTests(UrlResetMixin, TestCase):
 
     @override_settings(MKTG_URLS={'ROOT': 'https://dummy-root', 'ABOUT': '/about-us'})
     def test_marketing_link(self):
-        with override_settings(MKTG_URL_LINK_MAP={'ABOUT': self._get_test_url_name()}):
-            # test marketing site on
-            with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': True}):
-                expected_link = 'https://dummy-root/about-us'
-                link = marketing_link('ABOUT')
-                assert link == expected_link
-            # test marketing site off
-            with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': False}):
-                expected_link = reverse(self._get_test_url_name())
-                link = marketing_link('ABOUT')
-                assert link == expected_link
+        expected_link = 'https://dummy-root/about-us'
+        link = marketing_link('ABOUT')
+        assert link == expected_link
+
+    @override_settings(MKTG_URLS={'ROOT': 'https://dummy-root', 'ABOUT': '/about-us'})
+    def test_marketing_link_unconfigured(self):
+        assert marketing_link('NOT_CONFIGURED') == '#'
 
     @override_settings(MKTG_URLS={'ROOT': 'https://dummy-root', 'ABOUT': '/about-us'})
     def test_is_marketing_link_set(self):
-        with override_settings(MKTG_URL_LINK_MAP={'ABOUT': self._get_test_url_name()}):
-            # test marketing site on
-            with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': True}):
-                assert is_marketing_link_set('ABOUT')
-                assert not is_marketing_link_set('NOT_CONFIGURED')
-            # test marketing site off
-            with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': False}):
-                assert is_marketing_link_set('ABOUT')
-                assert not is_marketing_link_set('NOT_CONFIGURED')
+        assert is_marketing_link_set('ABOUT')
+        assert not is_marketing_link_set('NOT_CONFIGURED')
 
     @override_settings(MKTG_URLS={'ROOT': 'https://dummy-root', 'ABOUT': '/about-us'})
     def test_is_any_marketing_link_set(self):
-        with override_settings(MKTG_URL_LINK_MAP={'ABOUT': self._get_test_url_name()}):
-            # test marketing site on
-            with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': True}):
-                assert is_any_marketing_link_set(['ABOUT'])
-                assert is_any_marketing_link_set(['ABOUT', 'NOT_CONFIGURED'])
-                assert not is_any_marketing_link_set(['NOT_CONFIGURED'])
-            # test marketing site off
-            with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': False}):
-                assert is_any_marketing_link_set(['ABOUT'])
-                assert is_any_marketing_link_set(['ABOUT', 'NOT_CONFIGURED'])
-                assert not is_any_marketing_link_set(['NOT_CONFIGURED'])
-
-    def _get_test_url_name(self):  # lint-amnesty, pylint: disable=missing-function-docstring
-        if settings.ROOT_URLCONF == 'lms.urls':
-            # return any lms url name
-            return 'dashboard'
-        else:
-            # return any cms url name
-            return 'organizations'
+        assert is_any_marketing_link_set(['ABOUT'])
+        assert is_any_marketing_link_set(['ABOUT', 'NOT_CONFIGURED'])
+        assert not is_any_marketing_link_set(['NOT_CONFIGURED'])
 
     @override_settings(MKTG_URLS={'ROOT': 'https://dummy-root', 'TOS': '/tos'})
     @override_settings(MKTG_URL_OVERRIDES={'TOS': 'https://edx.org'})
     def test_override_marketing_link_valid(self):
-        expected_link = 'https://edx.org'
-        # test marketing site on
-        with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': True}):
-            link = marketing_link('TOS')
-            assert link == expected_link
-        # test marketing site off
-        with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': False}):
-            link = marketing_link('TOS')
-            assert link == expected_link
+        link = marketing_link('TOS')
+        assert link == 'https://edx.org'
 
     @override_settings(MKTG_URLS={'ROOT': 'https://dummy-root', 'TOS': '/tos'})
     @override_settings(MKTG_URL_OVERRIDES={'TOS': '123456'})
     def test_override_marketing_link_invalid(self):
-        expected_link = '#'
-        # test marketing site on
-        with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': True}):
-            link = marketing_link('TOS')
-            assert link == expected_link
-        # test marketing site off
-        with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': False}):
-            link = marketing_link('TOS')
-            assert link == expected_link
-
-    @skip_unless_lms
-    def test_link_map_url_reverse(self):
-        url_link_map = {
-            'ABOUT': 'dashboard',
-            'BAD_URL': 'foobarbaz',
-        }
-
-        with patch.dict('django.conf.settings.FEATURES', {'ENABLE_MKTG_SITE': False}):
-            with override_settings(MKTG_URL_LINK_MAP=url_link_map):
-                link = marketing_link('ABOUT')
-                assert link == '/dashboard'
-
-                link = marketing_link('BAD_URL')
-                assert link == '#'
+        link = marketing_link('TOS')
+        assert link == '#'
 
 
 class AddLookupTests(TestCase):
@@ -229,3 +177,68 @@ class MakoServiceTestCase(TestCase):
         """
         html = service.render_template('templates/edxmako.html', {'element_id': 'mako_id'})
         assert html == expected_html
+
+
+class MakoLoaderCacheTests(SimpleTestCase):
+    """
+    Test the template cache in the Django template loaders that support Mako.
+    """
+
+    def setUp(self):
+        super().setUp()
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.template_dir = Path(temp_dir.name)
+        engine = Engine(
+            dirs=[self.template_dir],
+            loaders=['common.djangoapps.edxmako.makoloader.MakoFilesystemLoader'],
+        )
+        self.loader = engine.template_loaders[0]
+
+    def _write(self, content):
+        """
+        Write a template called test.html.
+        """
+        (self.template_dir / 'test.html').write_text(content)
+
+    def _render(self):
+        """
+        Load and render test.html.
+        """
+        return self.loader.get_template('test.html').render(Context({'name': 'World'}))
+
+    def test_template_is_loaded_once(self):
+        self._write('Hello, {{ name }}')
+        with patch.object(self.loader, 'load_template', wraps=self.loader.load_template) as load_template:
+            assert self._render() == 'Hello, World'
+            assert self._render() == 'Hello, World'
+        load_template.assert_called_once_with('test.html')
+
+    def test_missing_template_is_looked_up_once(self):
+        with patch.object(self.loader, 'load_template', wraps=self.loader.load_template) as load_template:
+            for _ in range(2):
+                with pytest.raises(TemplateDoesNotExist, match='test.html'):
+                    self.loader.get_template('test.html')
+        load_template.assert_called_once_with('test.html')
+
+    def test_mako_template_is_cached(self):
+        self._write('## mako\nHello, ${name}')
+        assert self._render() == 'Hello, World'
+        assert self.loader.get_template('test.html') is self.loader.get_template('test.html')
+
+    def test_reset_empties_the_cache(self):
+        with pytest.raises(TemplateDoesNotExist):
+            self._render()
+        self._write('Hello, {{ name }}')
+        self.loader.reset()
+        assert self._render() == 'Hello, World'
+        self._write('Goodbye, {{ name }}')
+        self.loader.reset()
+        assert self._render() == 'Goodbye, World'
+
+    def test_autoreloader_watches_app_templates(self):
+        """
+        Django's autoreloader resets the loaders only for changes in the directories they say they search.
+        """
+        app_templates = Path(apps.get_app_config('waffle').path) / 'templates'
+        assert app_templates in get_template_directories()

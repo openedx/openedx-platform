@@ -231,28 +231,6 @@ CHAT_COMPLETION_MAX_TOKENS: 16385
 CHAT_COMPLETION_RESPONSE_TOKENS: 1000
 CLOSEST_CLIENT_IP_FROM_HEADERS: []
 CMS_BASE: studio-deploy_host
-CODE_JAIL:
-  limit_overrides:
-    codejail_expanded_limits:
-      CPU: 5
-      FSIZE: 5
-      PROXY: 5
-      REALTIME: 5
-      VMEM: 5
-    course-v1:Org+Course+Run:
-      CPU: 5
-      FSIZE: 5
-      PROXY: 5
-      REALTIME: 5
-      VMEM: 5
-  limits:
-    CPU: 1
-    FSIZE: 1048576
-    PROXY: 0
-    REALTIME: 3
-    VMEM: 536870912
-  python_bin: /edx/app/edxapp/venvs/edxapp-sandbox/bin/python
-  user: sandbox
 COMMENTS_SERVICE_KEY: password
 COMMENTS_SERVICE_URL: http://localhost:18080
 COMMERCE_COORDINATOR_REFUND_PATH: /lms/refund/
@@ -449,7 +427,6 @@ ENABLE_AUTHN_RESET_PASSWORD_HIBP_POLICY: true
 ENABLE_COMPREHENSIVE_THEMING: true
 ENABLE_COPPA_COMPLIANCE: true
 ENABLE_DYNAMIC_REGISTRATION_FIELDS: true
-ENABLE_MFE_CONFIG_API: true
 ENTERPRISE_ADMIN_PORTAL_BASE_URL: hello
 ENTERPRISE_ADMIN_PORTAL_HOSTNAME: hello
 ENTERPRISE_ALL_SERVICE_USERNAMES:
@@ -565,7 +542,6 @@ FEATURES:
   ENABLE_CREDIT_ELIGIBILITY: true
   ENABLE_CROSS_DOMAIN_CSRF_COOKIE: true
   ENABLE_CSMH_EXTENDED: true
-  ENABLE_DEBUG_RUN_PYTHON: true
   ENABLE_DISCUSSION_HOME_PANEL: true
   ENABLE_DISCUSSION_SERVICE: true
   ENABLE_EDXNOTES: true
@@ -582,7 +558,6 @@ FEATURES:
   ENABLE_INTEGRITY_SIGNATURE: true
   ENABLE_MAX_FAILED_LOGIN_ATTEMPTS: true
   ENABLE_MKTG_EMAIL_OPT_IN: true
-  ENABLE_MKTG_SITE: true
   ENABLE_MOBILE_REST_API: true
   ENABLE_NEW_BULK_EMAIL_EXPERIENCE: true
   ENABLE_ORA_MOBILE_SUPPORT: true
@@ -828,7 +803,6 @@ MKTG_URLS:
   TOS_AND_HONOR: hello
   TRADEMARKS: hello
   WHAT_IS_VERIFIED_CERT: hello
-MKTG_URL_LINK_MAP: {}
 MKTG_URL_OVERRIDES:
   course-v1:Org+Course+Run: hello
 MOBILE_STORE_URLS:
@@ -1108,10 +1082,6 @@ SOCIAL_SHARING_SETTINGS:
   DASHBOARD_TWITTER: true
 SOFTWARE_SECURE_RETRY_MAX_ATTEMPTS: 5
 SOFTWARE_SECURE_VERIFICATION_ROUTING_KEY: hello
-STATICFILES_STORAGE_KWARGS:
-  openedx.core.storage.ProductionS3Storage:
-    bucket_name: hello
-    default_acl: hello
 STATIC_ROOT_BASE: /tmp/static
 STATIC_URL_BASE: /static
 STUDIO_NAME: Studio
@@ -1225,14 +1195,6 @@ XBLOCK_SETTINGS:
   ScormXBlock:
     S3_BUCKET_NAME: scorm
     STORAGE_FUNC: openedxscorm.storage.s3
-XQUEUE_INTERFACE:
-  basic_auth:
-  - user
-  - pass
-  django_auth:
-    password: pass
-    username: user
-  url: http://localhost:18040
 X_FRAME_OPTIONS: DENY
 YOUTUBE_API_KEY: test_youtube_api_key
 ZENDESK_API_KEY: ''
@@ -1246,4 +1208,3 @@ ZENDESK_GROUP_ID_MAPPING:
 ZENDESK_OAUTH_ACCESS_TOKEN: test_zendesk_oauth
 ZENDESK_URL: https://12345.zendesk.com
 ZENDESK_USER: daemon@example.com
-

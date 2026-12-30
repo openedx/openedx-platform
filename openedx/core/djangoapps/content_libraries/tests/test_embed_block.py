@@ -6,25 +6,31 @@ This view is used in the MFE to preview XBlocks that are in the library.
 import re
 
 import ddt
-from django.core.exceptions import ValidationError
-from django.test.utils import override_settings
 import pytest
+from django.core.exceptions import ValidationError
+from openedx_authz.authz import COURSE_AUDITOR
 from xblock.core import XBlock
 
+from common.djangoapps.student.roles import CourseStaffRole
+from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.content_libraries.tests.base import (
-    ContentLibrariesRestApiTest
+    URL_BLOCK_EMBED_VIEW,
+    URL_LIB_BLOCK,
+    ContentLibrariesRestApiTest,
 )
 from openedx.core.djangolib.testing.utils import skip_unless_cms
+from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
+
 from .fields_test_block import FieldsTestBlock
 
 
 @skip_unless_cms
 @ddt.ddt
-@override_settings(CORS_ORIGIN_WHITELIST=[])  # For some reason, this setting isn't defined in our test environment?
 class LibrariesEmbedViewTestCase(ContentLibrariesRestApiTest):
     """
     Tests for embed_view and interacting with draft/published/past versions of
-    Learning-Core-based XBlocks (in Content Libraries).
+    openedx_content-based XBlocks (in Content Libraries).
 
     These tests use the REST API, which in turn relies on the Python API.
     Some tests may use the python API directly if necessary to provide
@@ -169,7 +175,7 @@ class LibrariesEmbedViewTestCase(ContentLibrariesRestApiTest):
 
         # Now try changing the authored fields of a specific past version using a handler:
         html = self._embed_block(block_id, version=2)
-        with pytest.raises(ValidationError, match=expected_msg) as err:
+        with pytest.raises(ValidationError, match=expected_msg) as err:  # noqa: F841
             call_update_handler(display_name="DN-X", setting_field="SV-X", content_field="CV-X")
 
         # Make sure the fields were not updated:
@@ -228,3 +234,146 @@ class LibrariesEmbedViewTestCase(ContentLibrariesRestApiTest):
 
     # TODO: if we are ever able to run these tests in the LMS, test that the LMS only allows accessing the published
     # version.
+
+
+@ddt.ddt
+@skip_unless_cms
+class EmbedViewCoursePreviewPermissionTest(
+    CourseAuthoringAuthzTestMixin, ContentLibrariesRestApiTest, ModuleStoreTestCase,
+):
+    """
+    Previewing a library block from a course requires access to the library.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.course = CourseFactory.create()
+
+        lib = self._create_library(slug="embed-course-preview-lib", title="Embed Course Preview Test Library")
+        create_response = self._add_block_to_library(lib["id"], "html", "block1")
+        self.lib_id = lib["id"]
+        self.block_id = create_response["id"]
+        self._set_library_block_olx(self.block_id, "<html>Hello world</html>")
+        self._commit_library_changes(lib["id"])
+
+        self.linked_downstream_id = str(
+            BlockFactory.create(category="html", parent=self.course, upstream=self.block_id).location
+        )
+
+    def _preview_embed(self):
+        """
+        Request the embed the way a course preview does, sending the linked downstream block.
+
+        Returns:
+            The HTTP response.
+        """
+        return self.client.get(
+            URL_BLOCK_EMBED_VIEW.format(block_key=self.block_id, view_name="student_view"),
+            {"downstream_block_id": self.linked_downstream_id},
+        )
+
+    def test_embed_denied_to_course_user_without_library_access(self):
+        """Course permissions and a linked downstream block do not grant access to the library."""
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_embed()
+
+        assert response.status_code == 403
+
+    def test_embed_denied_to_legacy_course_staff_without_library_access(self):
+        """The same applies when AuthZ course authoring is disabled for the course."""
+        self.set_authz_enabled(False)
+        CourseStaffRole(self.course.id).add_users(self.authorized_user)
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_embed()
+
+        assert response.status_code == 403
+
+    @ddt.data(True, False)
+    def test_embed_allowed_with_library_access(self, authz_enabled):
+        """
+        Users who can view the library can preview, with AuthZ course authoring enabled or disabled.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+        self._add_user_by_email(self.lib_id, self.authorized_user.email, access_level="read")
+
+        with self.as_user(self.authorized_user):
+            response = self._preview_embed()
+
+        assert response.status_code == 200
+
+
+@ddt.ddt
+@skip_unless_cms
+class LibraryBlockMetadataCoursePreviewPermissionTest(
+    CourseAuthoringAuthzTestMixin, ContentLibrariesRestApiTest, ModuleStoreTestCase,
+):
+    """
+    Reading library block metadata from a course preview requires access to the library.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.course = CourseFactory.create()
+
+        lib = self._create_library(slug="block-metadata-course-preview-lib", title="Block Metadata Course Preview Lib")
+        create_response = self._add_block_to_library(lib["id"], "html", "block1")
+        self.lib_id = lib["id"]
+        self.block_id = create_response["id"]
+        self._commit_library_changes(lib["id"])
+
+        self.linked_downstream_id = str(
+            BlockFactory.create(category="html", parent=self.course, upstream=self.block_id).location
+        )
+
+    def _preview_block_metadata(self):
+        """
+        Request the block metadata the way a course preview does, sending the linked downstream block.
+
+        Returns:
+            The HTTP response.
+        """
+        return self.client.get(
+            URL_LIB_BLOCK.format(block_key=self.block_id),
+            {"downstream_block_id": self.linked_downstream_id},
+        )
+
+    def test_block_metadata_denied_to_course_user_without_library_access(self):
+        """Course permissions and a linked downstream block do not grant access to the library."""
+        self.add_user_to_role_in_course(self.authorized_user, COURSE_AUDITOR.external_key, str(self.course.id))
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_block_metadata()
+
+        assert response.status_code == 403
+
+    def test_block_metadata_denied_to_legacy_course_staff_without_library_access(self):
+        """The same applies when AuthZ course authoring is disabled for the course."""
+        self.set_authz_enabled(False)
+        CourseStaffRole(self.course.id).add_users(self.authorized_user)
+
+        with self.as_user(self.authorized_user), self.allow_transaction_exception():
+            response = self._preview_block_metadata()
+
+        assert response.status_code == 403
+
+    @ddt.data(True, False)
+    def test_block_metadata_allowed_with_library_access(self, authz_enabled):
+        """
+        Users who can view the library can preview, with AuthZ course authoring enabled or disabled.
+
+        Args:
+            authz_enabled (bool): The value of the AuthZ course authoring flag.
+        """
+        self.set_authz_enabled(authz_enabled)
+        self._add_user_by_email(self.lib_id, self.authorized_user.email, access_level="read")
+
+        with self.as_user(self.authorized_user):
+            response = self._preview_block_metadata()
+
+        assert response.status_code == 200

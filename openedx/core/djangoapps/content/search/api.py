@@ -1,6 +1,7 @@
 """
 Content index and search API using Meilisearch
 """
+
 from __future__ import annotations
 
 import logging
@@ -9,8 +10,9 @@ from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Callable, Generator, cast
+from typing import Callable, Generator, cast  # noqa: UP035
 
+from attrs import define
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
@@ -19,13 +21,10 @@ from meilisearch import Client as MeilisearchClient
 from meilisearch.errors import MeilisearchApiError, MeilisearchError
 from meilisearch.models.task import TaskInfo
 from opaque_keys import OpaqueKey
-from opaque_keys.edx.keys import CourseKey, UsageKey
-from opaque_keys.edx.locator import (
-    LibraryCollectionLocator,
-    LibraryContainerLocator,
-    LibraryLocatorV2,
-)
-from openedx_learning.api import authoring as authoring_api
+from opaque_keys.edx.keys import CourseKey, LearningContextKey, UsageKey
+from opaque_keys.edx.locator import LibraryCollectionLocator, LibraryContainerLocator, LibraryLocatorV2
+from openedx_content import api as content_api
+from openedx_content import models_api as content_models
 from rest_framework.request import Request
 
 from common.djangoapps.student.role_helpers import get_course_roles
@@ -34,40 +33,70 @@ from openedx.core.djangoapps.content.course_overviews.models import CourseOvervi
 from openedx.core.djangoapps.content.search.index_config import (
     INDEX_DISTINCT_ATTRIBUTE,
     INDEX_FILTERABLE_ATTRIBUTES,
+    INDEX_PRIMARY_KEY,
     INDEX_RANKING_RULES,
     INDEX_SEARCHABLE_ATTRIBUTES,
-    INDEX_SORTABLE_ATTRIBUTES
+    INDEX_SORTABLE_ATTRIBUTES,
 )
-from openedx.core.djangoapps.content.search.models import IncrementalIndexCompleted, get_access_ids_for_request
+from openedx.core.djangoapps.content.search.models import (
+    IncrementalIndexCompleted,
+    _get_authz_library_org_keys_for_search,
+    _get_authz_org_keys_for_search,
+    _get_authz_platform_org_keys_for_search,
+    authz_has_all_libraries_access,
+    authz_has_platform_access,
+    get_course_access_ids_for_request,
+    get_library_access_ids_for_request,
+)
 from openedx.core.djangoapps.content_libraries import api as lib_api
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.exceptions import ItemNotFoundError
 
 from .documents import (
+    DocType,
     Fields,
     meili_id_from_opaque_key,
     searchable_doc_collections,
+    searchable_doc_containers,
     searchable_doc_for_collection,
     searchable_doc_for_container,
     searchable_doc_for_course_block,
-    searchable_doc_for_library_block,
     searchable_doc_for_key,
+    searchable_doc_for_library_block,
     searchable_doc_tags,
-    searchable_doc_containers,
 )
 
 log = logging.getLogger(__name__)
 
+# Socket timeout, in seconds, for HTTP calls to Meilisearch. The Meilisearch client defaults to no
+# timeout, which lets an unresponsive search backend pin a web worker indefinitely.
+MEILISEARCH_HTTP_TIMEOUT = 30
+
+# How long a request may block waiting for Meilisearch to finish applying an index update before
+# giving up and returning. Giving up does not lose the update: Meilisearch has already accepted the
+# documents and will apply them regardless, so this only bounds how long the user waits for the
+# index to become consistent. The search signal handlers pass it for every write they make inline
+# (with .apply() or a direct call); the tasks they dispatch with .delay() leave the wait unbounded, so
+# a write that fails there is still raised and retried. The limit is per write, and Meilisearch
+# applies tasks one at a time across all indexes, so a write can wait behind a reindex of an
+# unrelated course.
+SYNC_INDEX_WAIT_TIMEOUT = 3.0
+
 User = get_user_model()
 
-STUDIO_INDEX_SUFFIX = "studio_content"
+# Course content and library content live in separate indexes. Library authoring waits synchronously on
+# Meilisearch, and indexing cost grows with index size, so library content gets a small index of its own.
+# The course index keeps the original "studio_content" name so existing course documents don't need reindexing.
+STUDIO_COURSE_INDEX_SUFFIX = "studio_content"
+STUDIO_LIBRARY_INDEX_SUFFIX = "studio_library_content"
 
 Filter = str | list[str | list[str]]
 
-if hasattr(settings, "MEILISEARCH_INDEX_PREFIX"):
-    STUDIO_INDEX_NAME = settings.MEILISEARCH_INDEX_PREFIX + STUDIO_INDEX_SUFFIX
-else:
-    STUDIO_INDEX_NAME = STUDIO_INDEX_SUFFIX
+_INDEX_PREFIX = getattr(settings, "MEILISEARCH_INDEX_PREFIX", "")
+# Holds DocType.course_block documents (courses and legacy modulestore libraries).
+STUDIO_COURSE_INDEX_NAME = _INDEX_PREFIX + STUDIO_COURSE_INDEX_SUFFIX
+# Holds DocType.library_block, DocType.library_container and DocType.collection documents (Libraries V2).
+STUDIO_LIBRARY_INDEX_NAME = _INDEX_PREFIX + STUDIO_LIBRARY_INDEX_SUFFIX
 
 
 _MEILI_CLIENT = None
@@ -78,16 +107,28 @@ LOCK_EXPIRE = 24 * 60 * 60  # Lock expires in 24 hours
 MAX_ACCESS_IDS_IN_FILTER = 1_000
 MAX_ORGS_IN_FILTER = 1_000
 
-EXCLUDED_XBLOCK_TYPES = ['course', 'course_info']
+EXCLUDED_XBLOCK_TYPES = ["course", "course_info"]
+
+
+def _index_name_for_key(key: OpaqueKey) -> str:
+    """
+    Return the name of the index that holds the document(s) for the given key.
+
+    Accepts a learning context key (course/library) or any key inside one (block, collection, container).
+    """
+    context_key = key if isinstance(key, LearningContextKey) else key.context_key
+    if isinstance(context_key, LibraryLocatorV2):
+        return STUDIO_LIBRARY_INDEX_NAME
+    return STUDIO_COURSE_INDEX_NAME
 
 
 @contextmanager
-def _index_rebuild_lock() -> Generator[str, None, None]:
+def _index_rebuild_lock(index_name: str) -> Generator[str, None, None]:
     """
-    Lock to prevent that more than one rebuild is running at the same time
+    Lock to prevent that more than one rebuild of the given index is running at the same time
     """
-    lock_id = f"lock-meilisearch-index-{STUDIO_INDEX_NAME}"
-    new_index_name = STUDIO_INDEX_NAME + "_new"
+    lock_id = f"lock-meilisearch-index-{index_name}"
+    new_index_name = index_name + "_new"
 
     status = cache.add(lock_id, new_index_name, LOCK_EXPIRE)
 
@@ -103,8 +144,8 @@ def _index_rebuild_lock() -> Generator[str, None, None]:
         cache.delete(lock_id)
 
 
-def _get_running_rebuild_index_name() -> str | None:
-    lock_id = f"lock-meilisearch-index-{STUDIO_INDEX_NAME}"
+def _get_running_rebuild_index_name(index_name: str) -> str | None:
+    lock_id = f"lock-meilisearch-index-{index_name}"
 
     return cache.get(lock_id)
 
@@ -122,13 +163,21 @@ def _get_meilisearch_client():
     if _MEILI_CLIENT is not None:
         return _MEILI_CLIENT
 
-    _MEILI_CLIENT = MeilisearchClient(settings.MEILISEARCH_URL, settings.MEILISEARCH_API_KEY)
+    # Check the new client before publishing it, and never write None to the global: another
+    # thread may be using it or may have published a working client meanwhile.
+    client = MeilisearchClient(
+        settings.MEILISEARCH_URL,
+        settings.MEILISEARCH_API_KEY,
+        # Without this the client has no socket timeout at all, so a Meilisearch that accepts
+        # the connection and then stops responding blocks the calling thread forever.
+        timeout=MEILISEARCH_HTTP_TIMEOUT,
+    )
     try:
-        _MEILI_CLIENT.health()
+        client.health()
     except MeilisearchError as err:
-        _MEILI_CLIENT = None
         raise ConnectionError("Unable to connect to Meilisearch") from err
-    return _MEILI_CLIENT
+    _MEILI_CLIENT = client
+    return client
 
 
 def clear_meilisearch_client():
@@ -147,32 +196,51 @@ def _get_meili_api_key_uid():
     return _MEILI_API_KEY_UID
 
 
-def _wait_for_meili_task(info: TaskInfo) -> None:
+def _wait_for_meili_task(info: TaskInfo, timeout: float | None = None) -> bool:
     """
     Simple helper method to wait for a Meilisearch task to complete
-    This method will block until the task is completed, so it should only be used in celery tasks
-    or management commands.
+
+    By default this blocks until the task is completed, so the default should only be used in celery
+    tasks or management commands. Pass ``timeout`` (seconds) to bound the wait when calling from a
+    request thread.
+
+    Returns True if the task completed, False if we stopped waiting because ``timeout`` elapsed.
+    Giving up does not lose the update: Meilisearch has already accepted the documents and will apply
+    them regardless. Waiting only tells us *when* the index became consistent.
+
+    ✨ Note: "Meilisearch processes tasks in the order they were added to the queue."
+       per https://www.meilisearch.com/docs/capabilities/indexing/tasks_and_batches/monitor_tasks#monitoring-task-status
+       so if you need to wait for multiple tasks, simply wait for the final (last) task.
     """
     client = _get_meilisearch_client()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    # This function almost always gets called immediately after enqueing a task, and from experiments, an initial wait
+    # of at least 15ms is warranted, as the task is almost never done in less than 10ms. We are using 20ms which seems
+    # to work well without requiring an additional wait in most cases.
+    sleep_delay = 0.020  # Initial wait is only 20ms but we will back off exponentially
+    time.sleep(sleep_delay)
     current_status = client.get_task(info.task_uid)
     while current_status.status in ("enqueued", "processing"):
-        time.sleep(0.5)
+        if deadline is not None and time.monotonic() >= deadline:
+            log.warning(
+                "Stopped waiting for Meilisearch task %s after %.1fs (status=%s). The update has been "
+                "accepted by Meilisearch and will still be applied; the search index is briefly stale.",
+                info.task_uid, timeout, current_status.status,
+            )
+            return False
+        # Never sleep past the deadline - otherwise a 2s backoff can overshoot a short timeout.
+        if deadline is not None:
+            sleep_delay = min(sleep_delay, max(deadline - time.monotonic(), 0.005))
+        time.sleep(sleep_delay)
+        sleep_delay = min(sleep_delay * 1.5, 2.0)  # Increase delay up to 2s
         current_status = client.get_task(info.task_uid)
     if current_status.status != "succeeded":
         try:
-            err_reason = current_status.error['message']
+            err_reason = current_status.error["message"]
         except (TypeError, KeyError):
             err_reason = "Unknown error"
         raise MeilisearchError(err_reason)
-
-
-def _wait_for_meili_tasks(info_list: list[TaskInfo]) -> None:
-    """
-    Simple helper method to wait for multiple Meilisearch tasks to complete
-    """
-    while info_list:
-        info = info_list.pop()
-        _wait_for_meili_task(info)
+    return True
 
 
 def _index_exists(index_name: str) -> bool:
@@ -191,43 +259,45 @@ def _index_exists(index_name: str) -> bool:
 
 
 @contextmanager
-def _using_temp_index(status_cb: Callable[[str], None] | None = None) -> Generator[str, None, None]:
+def _using_temp_index(
+    index_name: str,
+    status_cb: Callable[[str], None] | None = None,
+) -> Generator[str, None, None]:
     """
     Create a new temporary Meilisearch index, populate it, then swap it to
     become the active index.
 
     Args:
+        index_name (str): The index that the temporary index will replace
         status_cb (Callable): A callback function to report status messages
     """
     if status_cb is None:
         status_cb = log.info
 
     client = _get_meilisearch_client()
-    status_cb("Checking index...")
-    with _index_rebuild_lock() as temp_index_name:
+    status_cb(f"Checking index '{index_name}'...")
+    with _index_rebuild_lock(index_name) as temp_index_name:
         if _index_exists(temp_index_name):
             status_cb("Temporary index already exists. Deleting it...")
             _wait_for_meili_task(client.delete_index(temp_index_name))
 
         status_cb("Creating new index...")
-        _wait_for_meili_task(
-            client.create_index(temp_index_name, {'primaryKey': 'id'})
-        )
+        _wait_for_meili_task(client.create_index(temp_index_name, {"primaryKey": INDEX_PRIMARY_KEY}))
         new_index_created = client.get_index(temp_index_name).created_at
 
         yield temp_index_name
 
-        if not _index_exists(STUDIO_INDEX_NAME):
+        if not _index_exists(index_name):
             # We have to create the "target" index before we can successfully swap the new one into it:
             status_cb("Preparing to swap into index (first time)...")
-            _wait_for_meili_task(client.create_index(STUDIO_INDEX_NAME))
+            _wait_for_meili_task(client.create_index(index_name))
         status_cb("Swapping index...")
-        client.swap_indexes([{'indexes': [temp_index_name, STUDIO_INDEX_NAME]}])
+        client.swap_indexes([{"indexes": [temp_index_name, index_name]}])
         # If we're using an API key that's restricted to certain index prefix(es), we won't be able to get the status
         # of this request unfortunately. https://github.com/meilisearch/meilisearch/issues/4103
         while True:
             time.sleep(1)
-            if client.get_index(STUDIO_INDEX_NAME).created_at != new_index_created:
+            if client.get_index(index_name).created_at != new_index_created:
                 status_cb("Waiting for swap completion...")
             else:
                 break
@@ -247,28 +317,49 @@ def _index_is_empty(index_name: str) -> bool:
     return index.get_stats().number_of_documents == 0
 
 
-def _configure_index(index_name):
+def _apply_index_settings(
+    index_name: str,
+    wait: bool,
+    status_cb: Callable[[str], None] | None = None,
+) -> None:
     """
-    Configure the index. The following index settings are best changed on an empty index.
-    Changing them on a populated index will "re-index all documents in the index", which can take some time.
+    Apply the standard Meilisearch settings to an index.
+
+    When wait=False, settings are sent in fire-and-forget mode. This is appropriate
+    for empty temporary indexes that will immediately be populated on the same Meilisearch
+    task queue.
+
+    When wait=True, each settings task is synchronously waited on before returning.
+    This is appropriate when reconciling a live index and we need confirmation that the
+    settings have been applied before returning.
 
     Args:
-        index_name (str): The name of the index to configure
+        index_name: The name of the index to configure.
+        wait: Whether to wait for each Meilisearch settings task to complete.
+        status_cb: Optional callback for status messages when wait=True.
     """
+    if status_cb is None:
+        status_cb = log.info
+
     client = _get_meilisearch_client()
+    index = client.index(index_name)
 
-    # Mark usage_key as unique (it's not the primary key for the index, but nevertheless must be unique):
-    client.index(index_name).update_distinct_attribute(INDEX_DISTINCT_ATTRIBUTE)
-    # Mark which attributes can be used for filtering/faceted search:
-    client.index(index_name).update_filterable_attributes(INDEX_FILTERABLE_ATTRIBUTES)
-    # Mark which attributes are used for keyword search, in order of importance:
-    client.index(index_name).update_searchable_attributes(INDEX_SEARCHABLE_ATTRIBUTES)
-    # Mark which attributes can be used for sorting search results:
-    client.index(index_name).update_sortable_attributes(INDEX_SORTABLE_ATTRIBUTES)
+    settings_updates = (
+        ("distinct attribute", index.update_distinct_attribute, INDEX_DISTINCT_ATTRIBUTE),
+        ("filterable attributes", index.update_filterable_attributes, INDEX_FILTERABLE_ATTRIBUTES),
+        ("searchable attributes", index.update_searchable_attributes, INDEX_SEARCHABLE_ATTRIBUTES),
+        ("sortable attributes", index.update_sortable_attributes, INDEX_SORTABLE_ATTRIBUTES),
+        ("ranking rules", index.update_ranking_rules, INDEX_RANKING_RULES),
+    )
 
-    # Update the search ranking rules to let the (optional) "sort" parameter take precedence over keyword relevance.
-    # cf https://www.meilisearch.com/docs/learn/core_concepts/relevancy
-    client.index(index_name).update_ranking_rules(INDEX_RANKING_RULES)
+    for label, update_method, value in settings_updates:
+        status_cb(f"Applying {label} to '{index_name}'...")
+        if wait:
+            _wait_for_meili_task(update_method(value))
+        else:
+            update_method(value)
+
+    status_cb(f"All settings applied to '{index_name}'.")
 
 
 def _recurse_children(block, fn, status_cb: Callable[[str], None] | None = None) -> None:
@@ -293,36 +384,38 @@ def _recurse_children(block, fn, status_cb: Callable[[str], None] | None = None)
                 fn(child)
 
 
-def _update_index_docs(docs) -> None:
+def _update_index_docs(index_name: str, docs, wait_timeout: float | None = None) -> None:
     """
-    Helper function that updates the documents in the search index
+    Helper function that updates the documents in the given search index
 
-    If there is a rebuild in progress, the document will also be added to the new index.
+    If there is a rebuild of that index in progress, the document will also be added to the new index.
+
+    ``wait_timeout`` bounds how long we wait for Meilisearch to finish applying the update. The
+    documents are applied either way; see ``_wait_for_meili_task``.
     """
     if not docs:
         return
 
     client = _get_meilisearch_client()
-    current_rebuild_index_name = _get_running_rebuild_index_name()
+    current_rebuild_index_name = _get_running_rebuild_index_name(index_name)
 
-    tasks = []
     if current_rebuild_index_name:
         # If there is a rebuild in progress, the document will also be added to the new index.
-        tasks.append(client.index(current_rebuild_index_name).update_documents(docs))
-    tasks.append(client.index(STUDIO_INDEX_NAME).update_documents(docs))
-
-    _wait_for_meili_tasks(tasks)
+        client.index(current_rebuild_index_name).update_documents(docs)
+    _wait_for_meili_task(client.index(index_name).update_documents(docs), timeout=wait_timeout)
 
 
 def only_if_meilisearch_enabled(f):
     """
     Only call `f` if meilisearch is enabled
     """
+
     @wraps(f)
     def wrapper(*args, **kwargs):
         """Wraps the decorated function."""
         if is_meilisearch_enabled():
             return f(*args, **kwargs)
+
     return wrapper
 
 
@@ -336,75 +429,217 @@ def is_meilisearch_enabled() -> bool:
     return False
 
 
-def reset_index(status_cb: Callable[[str], None] | None = None) -> None:
+def reset_index(index_name: str, status_cb: Callable[[str], None] | None = None) -> None:
     """
-    Reset the Meilisearch index, deleting all documents and reconfiguring it
+    Reset the given Meilisearch index, deleting all documents and reconfiguring it
     """
     if status_cb is None:
         status_cb = log.info
 
-    status_cb("Creating new empty index...")
-    with _using_temp_index(status_cb) as temp_index_name:
-        _configure_index(temp_index_name)
+    status_cb(f"Creating new empty index '{index_name}'...")
+    with _using_temp_index(index_name, status_cb) as temp_index_name:
+        _apply_index_settings(temp_index_name, wait=False)
         status_cb("Index recreated!")
     status_cb("Index reset complete.")
 
 
-def _is_index_configured(index_name: str) -> bool:
+@define
+class IndexDrift:
     """
-    Check if an index is completely configured
+    Represents the drift state of a Meilisearch index compared to the expected configuration.
+    """
+
+    exists: bool
+    is_empty: bool | None = None  # None if index doesn't exist
+    primary_key_correct: bool | None = None  # None if index doesn't exist
+    distinct_attribute_match: bool | None = None
+    filterable_attributes_match: bool | None = None
+    searchable_attributes_match: bool | None = None
+    sortable_attributes_match: bool | None = None
+    ranking_rules_match: bool | None = None
+
+    @property
+    def is_settings_drifted(self) -> bool:
+        """True if any of the 5 settings fields is False (not None, but explicitly False)."""
+        return any(
+            setting_fields is False
+            for setting_fields in (
+                self.distinct_attribute_match,
+                self.filterable_attributes_match,
+                self.searchable_attributes_match,
+                self.sortable_attributes_match,
+                self.ranking_rules_match,
+            )
+        )
+
+
+def _detect_index_drift(index_name: str) -> IndexDrift:
+    """
+    Inspect the current state of a Meilisearch index and return a structured drift report.
+
+    It provides per-setting match status plus primary key and emptiness information.
 
     Args:
-        index_name (str): The name of the index to check
+        index_name (str): The name of the index to inspect.
+
+    Returns:
+        IndexDrift: Structured drift report.
     """
+    if not _index_exists(index_name):
+        return IndexDrift(exists=False)
+
     client = _get_meilisearch_client()
     index = client.get_index(index_name)
+
+    # Check primary key
+    primary_key_correct = index.primary_key == INDEX_PRIMARY_KEY
+
+    # Check emptiness
+    is_empty = index.get_stats().number_of_documents == 0
+
+    # Check settings
     index_settings = index.get_settings()
-    for k, v in (
-        ("distinctAttribute", INDEX_DISTINCT_ATTRIBUTE),
-        ("filterableAttributes", INDEX_FILTERABLE_ATTRIBUTES),
-        ("searchableAttributes", INDEX_SEARCHABLE_ATTRIBUTES),
-        ("sortableAttributes", INDEX_SORTABLE_ATTRIBUTES),
-        ("rankingRules", INDEX_RANKING_RULES),
-    ):
-        setting = index_settings.get(k, [])
-        if isinstance(v, list):
-            v = set(v)
-            setting = set(setting)
-        if setting != v:
-            return False
-    return True
+
+    def _compare_setting(key, expected):
+        """Compare a single setting value against the expected value."""
+        actual = index_settings.get(key, [] if isinstance(expected, list) else None)
+        if isinstance(expected, list):
+            # For ranking rules, order matters; for other lists, it doesn't
+            if key == "rankingRules":
+                return list(actual) == list(expected)
+            return set(actual) == set(expected)
+        return actual == expected
+
+    return IndexDrift(
+        exists=True,
+        is_empty=is_empty,
+        primary_key_correct=primary_key_correct,
+        distinct_attribute_match=_compare_setting("distinctAttribute", INDEX_DISTINCT_ATTRIBUTE),
+        filterable_attributes_match=_compare_setting("filterableAttributes", INDEX_FILTERABLE_ATTRIBUTES),
+        searchable_attributes_match=_compare_setting("searchableAttributes", INDEX_SEARCHABLE_ATTRIBUTES),
+        sortable_attributes_match=_compare_setting("sortableAttributes", INDEX_SORTABLE_ATTRIBUTES),
+        ranking_rules_match=_compare_setting("rankingRules", INDEX_RANKING_RULES),
+    )
 
 
-def init_index(status_cb: Callable[[str], None] | None = None, warn_cb: Callable[[str], None] | None = None) -> None:
+def reconcile_indexes(
+    status_cb: Callable[[str], None] | None = None, warn_cb: Callable[[str], None] | None = None
+) -> None:  # noqa: E501
     """
-    Initialize the Meilisearch index, creating it and configuring it if it doesn't exist
+    Reconcile the state of the Studio course index and library index.
+
+    Inspects each Studio Meilisearch index and takes appropriate action based on its state:
+    - Creates the index if missing.
+    - Reconfigures if empty and drifted.
+    - Applies updated settings if populated and drifted.
+    - Recreates the index if primary key is mismatched (even if populated — data loss is unavoidable).
+    - No-ops if everything is correctly configured.
+
+    This is the primary reconciliation entry point, called from post_migrate and init_index().
     """
     if status_cb is None:
         status_cb = log.info
     if warn_cb is None:
         warn_cb = log.warning
 
-    if _index_exists(STUDIO_INDEX_NAME):
-        if _index_is_empty(STUDIO_INDEX_NAME):
-            warn_cb(
-                "The studio search index is empty. Please run ./manage.py cms reindex_studio"
-                " [--incremental]"
-            )
-            return
-        if not _is_index_configured(STUDIO_INDEX_NAME):
-            warn_cb(
-                "A rebuild of the index is required. Please run ./manage.py cms reindex_studio"
-                " [--incremental]"
-            )
-            return
-        status_cb("Index already exists and is configured.")
+    for index_name in (STUDIO_COURSE_INDEX_NAME, STUDIO_LIBRARY_INDEX_NAME):
+        reconcile_index(index_name, status_cb, warn_cb)
+
+
+def reconcile_index(
+    index_name: str,
+    status_cb: Callable[[str], None] | None = None,
+    warn_cb: Callable[[str], None] | None = None,
+) -> None:
+    """
+    Reconcile the state of one Studio Meilisearch index. See reconcile_indexes().
+    """
+    if status_cb is None:
+        status_cb = log.info
+    if warn_cb is None:
+        warn_cb = log.warning
+
+    if index_name == STUDIO_LIBRARY_INDEX_NAME:
+        populate_cmd = "./manage.py cms reindex_studio --libraries-only"
+    else:
+        populate_cmd = "./manage.py cms reindex_studio"
+
+    drift = _detect_index_drift(index_name)
+
+    # CASE: Index missing
+    if not drift.exists:
+        status_cb(f"Studio search index '{index_name}' not found. Creating and configuring...")
+        reset_index(index_name, status_cb)
+        status_cb(f"Index '{index_name}' created. Run '{populate_cmd}' to populate.")
         return
 
-    reset_index(status_cb)
+    # CASE: Primary key mismatch (must recreate regardless of population state)
+    if not drift.primary_key_correct:
+        if drift.is_empty:
+            warn_cb(f"Primary key mismatch on empty index '{index_name}'. Recreating...")
+        else:
+            warn_cb(
+                f"PRIMARY KEY MISMATCH on populated index '{index_name}'. "
+                "Index must be recreated (data loss is unavoidable for primary key changes)."
+            )
+            warn_cb(f"Dropping and recreating index. Repopulate with: '{populate_cmd}'")
+        reset_index(index_name, status_cb)
+        warn_cb(f"Index '{index_name}' recreated empty. Run '{populate_cmd}' to repopulate.")
+        return
+
+    # CASE: Index empty
+    if drift.is_empty:
+        if drift.is_settings_drifted:
+            status_cb(f"Empty index '{index_name}' has drifted settings. Reconfiguring...")
+            _apply_index_settings(index_name, wait=True, status_cb=status_cb)
+            status_cb(f"Reconfigured. Run '{populate_cmd}' to populate.")
+        else:
+            status_cb(
+                f"Index '{index_name}' exists and is correctly configured but empty. Run '{populate_cmd}' to populate."
+            )
+        return
+
+    # CASE: Index populated, attribute drifted i.e settings mismatched
+    if drift.is_settings_drifted:
+        warn_cb(f"Settings drift detected on populated index '{index_name}'. Applying updated settings...")
+        # Log per-setting mismatch details
+        for field_name, match in (
+            ("distinctAttribute", drift.distinct_attribute_match),
+            ("filterableAttributes", drift.filterable_attributes_match),
+            ("searchableAttributes", drift.searchable_attributes_match),
+            ("sortableAttributes", drift.sortable_attributes_match),
+            ("rankingRules", drift.ranking_rules_match),
+        ):
+            if match is False:
+                warn_cb(f"  - {field_name}: DRIFTED")
+
+        _apply_index_settings(index_name, wait=True, status_cb=status_cb)
+        warn_cb(
+            "Settings applied. Meilisearch will re-index documents in the background. "
+            f"Consider running '{populate_cmd}' for a full rebuild "
+            "if search quality is affected."
+        )
+    else:
+        status_cb(f"Index '{index_name}' is populated and correctly configured. No action needed.")
 
 
-def index_course(course_key: CourseKey, index_name: str | None = None) -> list:
+def init_index(status_cb: Callable[[str], None] | None = None, warn_cb: Callable[[str], None] | None = None) -> None:
+    """
+    This method is depricated as of Verawood and would be removed in the future release.
+
+    Initialize the Meilisearch index, creating it and configuring it if it doesn't exist.
+
+    This is a compatibility wrapper around reconcile_indexes().
+    """
+    log.warning("init_index is deprecated as of Verawood and will be removed in the future release.")
+    reconcile_indexes(status_cb=status_cb, warn_cb=warn_cb)
+
+
+def index_course(
+    course_key: CourseKey,
+    index_name: str | None = None,
+    status_cb: Callable[[str], None] | None = None,
+) -> list[dict]:
     """
     Rebuilds the index for a given course.
     """
@@ -412,12 +647,19 @@ def index_course(course_key: CourseKey, index_name: str | None = None) -> list:
     client = _get_meilisearch_client()
     docs = []
     if index_name is None:
-        index_name = STUDIO_INDEX_NAME
+        index_name = STUDIO_COURSE_INDEX_NAME
+    if status_cb is None:
+        status_cb = log.info
+
     # Pre-fetch the course with all of its children:
     course = store.get_course(course_key, depth=None)
 
+    if course is None:
+        status_cb(f"Error: course {course_key} does not seem to exist! It may have been incompletely deleted.")
+        return []
+
     def add_with_children(block):
-        """ Recursively index the given XBlock/component """
+        """Recursively index the given XBlock/component"""
         doc = searchable_doc_for_course_block(block)
         doc.update(searchable_doc_tags(block.usage_key))
         docs.append(doc)  # pylint: disable=cell-var-from-loop
@@ -432,9 +674,17 @@ def index_course(course_key: CourseKey, index_name: str | None = None) -> list:
     return docs
 
 
-def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=False) -> None:  # lint-amnesty, pylint: disable=too-many-statements
+def rebuild_index(  # pylint: disable=too-many-statements
+    status_cb: Callable[[str], None] | None = None, incremental=False, include_courses=True
+) -> None:
     """
-    Rebuild the Meilisearch index from scratch
+    Rebuild the Meilisearch indexes from scratch
+
+    Libraries go into the library index, courses into the course index. Each index is swapped in
+    separately, so the library index is live as soon as the (fast) library pass finishes.
+
+    With include_courses=False only the library index is rebuilt. This is how an existing install
+    populates the library index when upgrading from a single shared index without reindexing courses.
     """
     if status_cb is None:
         status_cb = log.info
@@ -446,6 +696,8 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
     keys_indexed = []
     if incremental:
         keys_indexed = list(IncrementalIndexCompleted.objects.values_list("context_key", flat=True))
+        if keys_indexed:
+            status_cb(f"Resuming incremental index - {len(keys_indexed)} courses/libraries already indexed.")
     lib_keys = [
         lib.library_key
         for lib in lib_api.ContentLibrary.objects.select_related("org").only("org", "slug").order_by("-id")
@@ -455,7 +707,7 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
 
     # Get the list of courses
     status_cb("Counting courses...")
-    num_courses = CourseOverview.objects.count()
+    num_courses = CourseOverview.objects.count() if include_courses else 0
 
     # Some counters so we can track our progress as indexing progresses:
     num_libs_skipped = len(keys_indexed)
@@ -464,16 +716,22 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
     num_blocks_done = 0  # How many individual components/XBlocks we've indexed
 
     status_cb(f"Found {num_courses} courses, {num_libraries} libraries.")
-    with _using_temp_index(status_cb) if not incremental else nullcontext(STUDIO_INDEX_NAME) as index_name:
+    library_index_ctx = (
+        nullcontext(STUDIO_LIBRARY_INDEX_NAME) if incremental
+        else _using_temp_index(STUDIO_LIBRARY_INDEX_NAME, status_cb)
+    )
+    with library_index_ctx as index_name:
         ############## Configure the index ##############
 
         # The index settings are best changed on an empty index.
         # Changing them on a populated index will "re-index all documents in the index", which can take some time
         # and use more RAM. Instead, we configure an empty index then populate it one course/library at a time.
         if not incremental:
-            _configure_index(index_name)
+            _apply_index_settings(index_name, wait=False)
 
         ############## Libraries ##############
+        # MeilisearchError from add_documents is not caught below: an incomplete library index must not be
+        # swapped in or followed by the course index cleanup, and the Celery task needs the error to retry.
         status_cb("Indexing libraries...")
 
         def index_library(lib_key: LibraryLocatorV2) -> list:
@@ -493,7 +751,7 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
                 try:
                     # Add all the docs in this library at once (usually faster than adding one at a time):
                     _wait_for_meili_task(client.index(index_name).add_documents(docs))
-                except (TypeError, KeyError, MeilisearchError) as err:
+                except (TypeError, KeyError) as err:
                     status_cb(f"Error indexing library {lib_key}: {err}")
             return docs
 
@@ -502,7 +760,7 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
             docs = []
             for collection in batch:
                 try:
-                    collection_key = lib_api.library_collection_locator(library_key, collection.key)
+                    collection_key = lib_api.library_collection_locator(library_key, collection.collection_code)
                     doc = searchable_doc_for_collection(collection_key, collection=collection)
                     doc.update(searchable_doc_tags(collection_key))
                     docs.append(doc)
@@ -514,7 +772,7 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
                 try:
                     # Add docs in batch of 100 at once (usually faster than adding one at a time):
                     _wait_for_meili_task(client.index(index_name).add_documents(docs))
-                except (TypeError, KeyError, MeilisearchError) as err:
+                except (TypeError, KeyError) as err:
                     status_cb(f"Error indexing collection batch {p}: {err}")
             return num_done
 
@@ -530,22 +788,22 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
                     doc = searchable_doc_for_container(container_key)
                     doc.update(searchable_doc_tags(container_key))
                     doc.update(searchable_doc_collections(container_key))
-                    container_type = lib_api.ContainerType(container_key.container_type)
-                    match container_type:
-                        case lib_api.ContainerType.Unit:
+                    container_type_code = container_key.container_type
+                    match container_type_code:
+                        case content_models.Unit.type_code:
                             doc.update(searchable_doc_containers(container_key, "subsections"))
-                        case lib_api.ContainerType.Subsection:
+                        case content_models.Subsection.type_code:
                             doc.update(searchable_doc_containers(container_key, "sections"))
                     docs.append(doc)
                 except Exception as err:  # pylint: disable=broad-except
-                    status_cb(f"Error indexing container {container.key}: {err}")
+                    status_cb(f"Error indexing container {container.entity_ref}: {err}")
                 num_done += 1
 
             if docs:
                 try:
                     # Add docs in batch of 100 at once (usually faster than adding one at a time):
                     _wait_for_meili_task(client.index(index_name).add_documents(docs))
-                except (TypeError, KeyError, MeilisearchError) as err:
+                except (TypeError, KeyError) as err:
                     status_cb(f"Error indexing container batch {p}: {err}")
             return num_done
 
@@ -556,10 +814,11 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
 
             # To reduce memory usage on large instances, split up the Collections into pages of 100 collections:
             library = lib_api.get_library(lib_key)
-            collections = authoring_api.get_collections(library.learning_package_id, enabled=True)
+            collections = content_api.get_collections(library.learning_package_id, enabled=True)
             num_collections = collections.count()
             num_collections_done = 0
-            status_cb(f"{num_collections_done}/{num_collections}. Now indexing collections in library {lib_key}")
+            if num_collections:
+                status_cb(f"Now indexing {num_collections} collections in library {lib_key}")
             paginator = Paginator(collections, 100)
             for p in paginator.page_range:
                 num_collections_done = index_collection_batch(
@@ -567,15 +826,14 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
                     num_collections_done,
                     lib_key,
                 )
-            if incremental:
-                IncrementalIndexCompleted.objects.get_or_create(context_key=lib_key)
-            status_cb(f"{num_collections_done}/{num_collections} collections indexed for library {lib_key}")
+            status_cb(f"Indexed {num_collections_done}/{num_collections} collections in library {lib_key}")
 
             # Similarly, batch process Containers (units, sections, etc) in pages of 100
-            containers = authoring_api.get_containers(library.learning_package_id)
+            containers = content_api.get_containers(library.learning_package_id)
             num_containers = containers.count()
             num_containers_done = 0
-            status_cb(f"{num_containers_done}/{num_containers}. Now indexing containers in library {lib_key}")
+            if num_containers:
+                status_cb(f"Now indexing {num_containers} containers in library {lib_key}")
             paginator = Paginator(containers, 100)
             for p in paginator.page_range:
                 num_containers_done = index_container_batch(
@@ -583,30 +841,45 @@ def rebuild_index(status_cb: Callable[[str], None] | None = None, incremental=Fa
                     num_containers_done,
                     lib_key,
                 )
-                status_cb(f"{num_containers_done}/{num_containers} containers indexed for library {lib_key}")
+                status_cb(f"Indexed {num_containers_done}/{num_containers} containers in library {lib_key}")
+
+            # Mark this library as indexed:
             if incremental:
                 IncrementalIndexCompleted.objects.get_or_create(context_key=lib_key)
 
             num_contexts_done += 1
 
-        ############## Courses ##############
-        status_cb("Indexing courses...")
-        # To reduce memory usage on large instances, split up the CourseOverviews into pages of 1,000 courses:
+    # Library content used to be stored in the course index. Now that the library index has it, drop the old copies.
+    delete_library_docs_from_course_index(status_cb)
 
-        paginator = Paginator(CourseOverview.objects.only('id', 'display_name'), 1000)
-        for p in paginator.page_range:
-            for course in paginator.page(p).object_list:
-                status_cb(
-                    f"{num_contexts_done + 1}/{num_contexts}. Now indexing course {course.display_name} ({course.id})"
-                )
-                if course.id in keys_indexed:
+    if include_courses:
+        course_index_ctx = (
+            nullcontext(STUDIO_COURSE_INDEX_NAME) if incremental
+            else _using_temp_index(STUDIO_COURSE_INDEX_NAME, status_cb)
+        )
+        with course_index_ctx as index_name:
+            if not incremental:
+                _apply_index_settings(index_name, wait=False)
+
+            ############## Courses ##############
+            status_cb("Indexing courses...")
+            # To reduce memory usage on large instances, split up the CourseOverviews into pages of 1,000 courses:
+
+            paginator = Paginator(CourseOverview.objects.only("id", "display_name").order_by("-created", "id"), 1000)
+            for p in paginator.page_range:
+                for course in paginator.page(p).object_list:
+                    status_cb(
+                        f"{num_contexts_done + 1}/{num_contexts}. "
+                        f"Now indexing course {course.display_name} ({course.id})"
+                    )
+                    if course.id in keys_indexed:
+                        num_contexts_done += 1
+                        continue
+                    course_docs = index_course(course.id, index_name, status_cb)
+                    if incremental:
+                        IncrementalIndexCompleted.objects.get_or_create(context_key=course.id)
                     num_contexts_done += 1
-                    continue
-                course_docs = index_course(course.id, index_name)
-                if incremental:
-                    IncrementalIndexCompleted.objects.get_or_create(context_key=course.id)
-                num_contexts_done += 1
-                num_blocks_done += len(course_docs)
+                    num_blocks_done += len(course_docs)
 
     IncrementalIndexCompleted.objects.all().delete()
     status_cb(f"Done! {num_blocks_done} blocks indexed across {num_contexts_done} courses, collections and libraries.")
@@ -630,7 +903,7 @@ def upsert_xblock_index_doc(usage_key: UsageKey, recursive: bool = True) -> None
     docs = []
 
     def add_with_children(block):
-        """ Recursively index the given XBlock/component """
+        """Recursively index the given XBlock/component"""
         doc = searchable_doc_for_course_block(block)
         docs.append(doc)
         if recursive:
@@ -638,89 +911,108 @@ def upsert_xblock_index_doc(usage_key: UsageKey, recursive: bool = True) -> None
 
     add_with_children(xblock)
 
-    _update_index_docs(docs)
+    _update_index_docs(STUDIO_COURSE_INDEX_NAME, docs)
 
 
-def delete_index_doc(key: OpaqueKey, *, delete_children: bool = False) -> None:
+def delete_index_doc(key: OpaqueKey, *, delete_children: bool = False, wait_timeout: float | None = None) -> None:
     """
     Deletes the document for the given XBlock from the search index
 
     Args:
         key (OpaqueKey): The opaque key of the XBlock/Container to be removed from the index
     """
+    index_name = _index_name_for_key(key)
     doc = searchable_doc_for_key(key)
-    _delete_index_doc(doc[Fields.id])
+    _delete_index_doc(index_name, doc[Fields.id], wait_timeout=wait_timeout)
     if delete_children:
-        _delete_documents(f'{Fields.breadcrumbs}.{Fields.usage_key} = "{key}"')
+        _delete_documents(
+            index_name, f'{Fields.breadcrumbs}.{Fields.usage_key} = "{key}"', wait_timeout=wait_timeout
+        )
 
 
 def delete_docs_with_context_key(key: OpaqueKey) -> None:
     """
     Delete all docs for given context key
     """
-    _delete_documents(f'{Fields.context_key} = "{key}"')
+    _delete_documents(_index_name_for_key(key), f'{Fields.context_key} = "{key}"')
 
 
-def _delete_documents(filter_query: str) -> None:
+def delete_library_docs_from_course_index(status_cb: Callable[[str], None] | None = None) -> None:
     """
-    Deletes all documents from the search index that match the given filter
+    Delete every non-course document from the course index.
+
+    Before the course/library index split, library blocks, containers and collections were stored in the
+    course index. This removes those leftovers. It is a no-op once they are gone.
+    """
+    if status_cb is None:
+        status_cb = log.info
+
+    if not _index_exists(STUDIO_COURSE_INDEX_NAME):
+        return
+    status_cb(f"Removing library documents from course index '{STUDIO_COURSE_INDEX_NAME}'...")
+    _wait_for_meili_task(
+        _get_meilisearch_client().index(STUDIO_COURSE_INDEX_NAME).delete_documents(
+            filter=f'{Fields.type} != "{DocType.course_block}"'
+        )
+    )
+
+
+def _delete_documents(index_name: str, filter_query: str, wait_timeout: float | None = None) -> None:
+    """
+    Deletes all documents from the given search index that match the given filter
 
     Args:
-        filter (str): The query to use when filtering documents
+        index_name (str): The index to delete the documents from
+        filter_query (str): The query to use when filtering documents
     """
     if not filter_query:
         return
 
     client = _get_meilisearch_client()
-    current_rebuild_index_name = _get_running_rebuild_index_name()
+    current_rebuild_index_name = _get_running_rebuild_index_name(index_name)
 
-    tasks = []
     if current_rebuild_index_name:
         # If there is a rebuild in progress, the document will also be removed from the new index.
-        tasks.append(client.index(current_rebuild_index_name).delete_documents(filter=filter_query))
-    tasks.append(client.index(STUDIO_INDEX_NAME).delete_documents(filter=filter_query))
-
-    _wait_for_meili_tasks(tasks)
+        client.index(current_rebuild_index_name).delete_documents(filter=filter_query)
+    _wait_for_meili_task(client.index(index_name).delete_documents(filter=filter_query), timeout=wait_timeout)
 
 
-def _delete_index_doc(doc_id) -> None:
+def _delete_index_doc(index_name: str, doc_id, wait_timeout: float | None = None) -> None:
     """
-    Helper function that deletes the document with the given ID from the search index
+    Helper function that deletes the document with the given ID from the given search index
 
-    If there is a rebuild in progress, the document will also be removed from the new index.
+    If there is a rebuild of that index in progress, the document will also be removed from the new index.
     """
     if not doc_id:
         return
 
     client = _get_meilisearch_client()
-    current_rebuild_index_name = _get_running_rebuild_index_name()
+    current_rebuild_index_name = _get_running_rebuild_index_name(index_name)
 
-    tasks = []
     if current_rebuild_index_name:
         # If there is a rebuild in progress, the document will also be removed from the new index.
-        tasks.append(client.index(current_rebuild_index_name).delete_document(doc_id))
+        client.index(current_rebuild_index_name).delete_document(doc_id)
 
-    tasks.append(client.index(STUDIO_INDEX_NAME).delete_document(doc_id))
-
-    _wait_for_meili_tasks(tasks)
+    _wait_for_meili_task(client.index(index_name).delete_document(doc_id), timeout=wait_timeout)
 
 
-def upsert_library_block_index_doc(usage_key: UsageKey) -> None:
+def upsert_library_block_index_doc(usage_key: UsageKey, wait_timeout: float | None = None) -> None:
     """
     Creates or updates the document for the given Library Block in the search index
+
+    ``wait_timeout`` bounds how long to wait for Meilisearch to apply the update; pass it when
+    calling from a request thread so a slow search backend cannot hold the response open.
     """
 
     library_block = lib_api.get_component_from_usage_key(usage_key)
     library_block_metadata = lib_api.LibraryXBlockMetadata.from_component(usage_key.context_key, library_block)
 
-    docs = [
-        searchable_doc_for_library_block(library_block_metadata)
-    ]
+    docs = [searchable_doc_for_library_block(library_block_metadata)]
 
-    _update_index_docs(docs)
+    _update_index_docs(STUDIO_LIBRARY_INDEX_NAME, docs, wait_timeout=wait_timeout)
 
 
-def _get_document_from_index(document_id: str) -> dict:
+def _get_document_from_index(index_name: str, document_id: str) -> dict:
     """
     Returns the Document identified by the given ID, from the given index.
 
@@ -728,7 +1020,6 @@ def _get_document_from_index(document_id: str) -> dict:
     """
     client = _get_meilisearch_client()
     document = None
-    index_name = STUDIO_INDEX_NAME
     try:
         index = client.get_index(index_name)
         document = index.get_document(document_id)
@@ -739,45 +1030,36 @@ def _get_document_from_index(document_id: str) -> dict:
     return document
 
 
-def upsert_library_collection_index_doc(collection_key: LibraryCollectionLocator) -> None:
+def upsert_library_collection_index_doc(
+    collection_key: LibraryCollectionLocator, wait_timeout: float | None = None
+) -> None:
     """
     Creates, updates, or deletes the document for the given Library Collection in the search index.
 
     If the Collection is not found or disabled (i.e. soft-deleted), then delete it from the search index.
     """
     doc = searchable_doc_for_collection(collection_key)
-    update_items = False
+    # Soft-deleted/disabled/hard-deleted collections are removed from the index:
+    # (If the collection is soft-deleted, searchable_doc_for_collection() sets `_disabled: True`)
+    # (If the collection is hard-deleted, searchable_doc_for_collection() leaves all fields other than ID empty)
+    if doc.get("_disabled") or not doc.get(Fields.type):
+        _delete_index_doc(STUDIO_LIBRARY_INDEX_NAME, doc[Fields.id], wait_timeout=wait_timeout)
+        return
 
-    # Soft-deleted/disabled collections are removed from the index
-    # and their components updated.
-    if doc.get('_disabled'):
+    # Normal case - update the collection doc.
+    _update_index_docs(STUDIO_LIBRARY_INDEX_NAME, [doc], wait_timeout=wait_timeout)
 
-        _delete_index_doc(doc[Fields.id])
-
-        update_items = True
-
-    # Hard-deleted collections are also deleted from the index,
-    # but their components are automatically updated as part of the deletion process, so we don't have to.
-    elif not doc.get(Fields.type):
-
-        _delete_index_doc(doc[Fields.id])
-
-    # Otherwise, upsert the collection.
-    # Newly-added/restored collection get their components updated too.
-    else:
-        already_indexed = _get_document_from_index(doc[Fields.id])
-        if not already_indexed:
-            update_items = True
-
-        _update_index_docs([doc])
-
-    # Asynchronously update the collection's components "collections" field
-    if update_items:
-        from .tasks import update_library_components_collections as update_components_task
-        from .tasks import update_library_containers_collections as update_containers_task
-
-        update_components_task.delay(str(collection_key))
-        update_containers_task.delay(str(collection_key))
+    # We do NOT update the individual entities (components/containers) in the collection here.
+    # This event can be called if a single entity is added or removed from the collection (to update the "# of items in
+    # collection" field (Fields.num_children), and we don't want to re-index all entities in that case).
+    #
+    # If the collection is renamed, the COLLECTION_CHANGED signal will be emitted, and content_libraries will handle it
+    # and emit CONTENT_OBJECT_ASSOCIATIONS_CHANGED for every entity in the collection, which will update their
+    # "collections" field in the search index.
+    #
+    # If the collection is enabled/disabled/deleted, the COLLECTION_CHANGED signal will include all entities in the
+    # collection as added or removed, which the same libraries signal handler will convert to
+    # CONTENT_OBJECT_ASSOCIATIONS_CHANGED events, which will update them.
 
 
 def update_library_components_collections(
@@ -791,7 +1073,7 @@ def update_library_components_collections(
     """
     library_key = collection_key.lib_key
     library = lib_api.get_library(library_key)
-    components = authoring_api.get_collection_components(
+    components = content_api.get_collection_components(
         library.learning_package_id,
         collection_key.collection_id,
     )
@@ -810,10 +1092,9 @@ def update_library_components_collections(
             docs.append(doc)
 
         log.info(
-            f"Updating document.collections for library {library_key} components"
-            f" page {page} / {paginator.num_pages}"
+            f"Updating document.collections for library {library_key} components page {page} / {paginator.num_pages}"
         )
-        _update_index_docs(docs)
+        _update_index_docs(STUDIO_LIBRARY_INDEX_NAME, docs)
 
 
 def update_library_containers_collections(
@@ -827,32 +1108,37 @@ def update_library_containers_collections(
     """
     library_key = collection_key.lib_key
     library = lib_api.get_library(library_key)
-    containers = authoring_api.get_collection_containers(
-        library.learning_package_id,
-        collection_key.collection_id,
+    container_entities = (
+        content_api.get_collection_entities(
+            library.learning_package_id,
+            collection_key.collection_id,
+        )
+        .exclude(container=None)
+        .select_related("container")
     )
 
-    paginator = Paginator(containers, batch_size)
+    paginator = Paginator(container_entities, batch_size)
     for page in paginator.page_range:
         docs = []
 
-        for container in paginator.page(page).object_list:
+        for container_entity in paginator.page(page).object_list:
             container_key = lib_api.library_container_locator(
                 library_key,
-                container,
+                container_entity.container,
             )
             doc = searchable_doc_for_key(container_key)
             doc.update(searchable_doc_collections(container_key))
             docs.append(doc)
 
         log.info(
-            f"Updating document.collections for library {library_key} containers"
-            f" page {page} / {paginator.num_pages}"
+            f"Updating document.collections for library {library_key} containers page {page} / {paginator.num_pages}"
         )
-        _update_index_docs(docs)
+        _update_index_docs(STUDIO_LIBRARY_INDEX_NAME, docs)
 
 
-def upsert_library_container_index_doc(container_key: LibraryContainerLocator) -> None:
+def upsert_library_container_index_doc(
+    container_key: LibraryContainerLocator, wait_timeout: float | None = None
+) -> None:
     """
     Creates, updates, or deletes the document for the given Library Container in the search index.
 
@@ -862,21 +1148,21 @@ def upsert_library_container_index_doc(container_key: LibraryContainerLocator) -
 
     # Soft-deleted/disabled containers are removed from the index
     # and their components updated.
-    if doc.get('_disabled'):
-
-        _delete_index_doc(doc[Fields.id])
+    if doc.get("_disabled"):
+        _delete_index_doc(STUDIO_LIBRARY_INDEX_NAME, doc[Fields.id], wait_timeout=wait_timeout)
 
     # Hard-deleted containers are also deleted from the index
     elif not doc.get(Fields.type):
-
-        _delete_index_doc(doc[Fields.id])
+        _delete_index_doc(STUDIO_LIBRARY_INDEX_NAME, doc[Fields.id], wait_timeout=wait_timeout)
 
     # Otherwise, upsert the container.
     else:
-        _update_index_docs([doc])
+        _update_index_docs(STUDIO_LIBRARY_INDEX_NAME, [doc], wait_timeout=wait_timeout)
 
 
-def upsert_content_library_index_docs(library_key: LibraryLocatorV2, full_index: bool = False) -> None:
+def upsert_content_library_index_docs(
+    library_key: LibraryLocatorV2, full_index: bool = False, wait_timeout: float | None = None
+) -> None:
     """
     Creates or updates the documents for the given Content Library in the search index
     """
@@ -897,38 +1183,40 @@ def upsert_content_library_index_docs(library_key: LibraryLocatorV2, full_index:
             docs.append(doc)
 
         for collection in lib_api.get_library_collections(library_key):
-            collection_key = lib_api.library_collection_locator(library_key, collection.key)
+            collection_key = lib_api.library_collection_locator(library_key, collection.collection_code)
             doc = searchable_doc_for_collection(collection_key, collection=collection)
             docs.append(doc)
 
-    _update_index_docs(docs)
+    _update_index_docs(STUDIO_LIBRARY_INDEX_NAME, docs, wait_timeout=wait_timeout)
 
 
-def upsert_content_object_tags_index_doc(key: OpaqueKey):
+def upsert_content_object_tags_index_doc(key: OpaqueKey, wait_timeout: float | None = None):
     """
     Updates the tags data in document for the given Course/Library item
     """
     doc = {Fields.id: meili_id_from_opaque_key(key)}
     doc.update(searchable_doc_tags(key))
-    _update_index_docs([doc])
+    _update_index_docs(_index_name_for_key(key), [doc], wait_timeout=wait_timeout)
 
 
-def upsert_item_collections_index_docs(opaque_key: OpaqueKey):
+def upsert_item_collections_index_docs(opaque_key: OpaqueKey, wait_timeout: float | None = None):
     """
     Updates the collections data in documents for the given Course/Library block, or Container
     """
     doc = {Fields.id: meili_id_from_opaque_key(opaque_key)}
     doc.update(searchable_doc_collections(opaque_key))
-    _update_index_docs([doc])
+    _update_index_docs(_index_name_for_key(opaque_key), [doc], wait_timeout=wait_timeout)
 
 
-def upsert_item_containers_index_docs(opaque_key: OpaqueKey, container_type: str):
+def upsert_item_containers_index_docs(
+    opaque_key: OpaqueKey, container_type: str, wait_timeout: float | None = None
+):
     """
     Updates the containers (units/subsections/sections) data in documents for the given Course/Library block
     """
     doc = {Fields.id: meili_id_from_opaque_key(opaque_key)}
     doc.update(searchable_doc_containers(opaque_key, container_type))
-    _update_index_docs([doc])
+    _update_index_docs(_index_name_for_key(opaque_key), [doc], wait_timeout=wait_timeout)
 
 
 def _get_user_orgs(request: Request) -> list[str]:
@@ -936,28 +1224,81 @@ def _get_user_orgs(request: Request) -> list[str]:
     Get the org.short_names for the organizations that the requesting user has OrgStaffRole or OrgInstructorRole.
 
     Note: org-level roles have course_id=None to distinguish them from course-level roles.
+
+    Also includes orgs where the user holds an org-wide (glob) authz course role, so that
+    authz-only users granted at the org level (e.g. ``course-v1:Org+*``) are covered by the
+    ``org IN [...]`` search filter clause rather than being dropped.
     """
     course_roles = get_course_roles(request.user)
-    return list(set(
-        role.org
-        for role in course_roles
-        if role.course_id is None and role.role in ['staff', 'instructor']
-    ))
+    orgs = set(
+        role.org for role in course_roles if role.course_id is None and role.role in ["staff", "instructor"]
+    )
+    # Union in org-level authz grants (flag-gated per org inside the helper).
+    orgs.update(_get_authz_org_keys_for_search(request.user, omit_orgs=list(orgs)))
+    # A platform-wide (course-v1:*) authz grant, when the flag is not globally on,
+    # surfaces its force-on-override orgs here. (When the flag IS globally on,
+    # _get_course_access_filter short-circuits to see-everything before this runs.)
+    orgs.update(_get_authz_platform_org_keys_for_search(request.user, omit_orgs=list(orgs)))
+    return list(orgs)
 
 
-def _get_meili_access_filter(request: Request) -> dict:
+def _get_user_library_orgs(request: Request) -> list[str]:
     """
-    Return meilisearch filter based on the requesting user's permissions.
+    Get the org short_names for the organizations where the requesting user holds
+    an org-wide (``lib:Org:*``) authz ``view_library`` grant, so those users are
+    covered by the library filter's ``org IN [...]`` clause rather than dropped.
+
+    Legacy library-team access is per-library, not org-wide, so it contributes
+    only to the library access-id clause, not here.
+    """
+    return list(_get_authz_library_org_keys_for_search(request.user, omit_orgs=[]))
+
+
+def _get_course_access_filter(request: Request) -> dict:
+    """
+    Return the meilisearch filter for the COURSE index based on the requesting
+    user's course-view permissions (legacy course/org roles unioned with authz
+    ``view_course`` grants). An empty dict means "see everything".
     """
     # Global staff can see anything, so no filters required.
     if GlobalStaff().has_user(request.user):
         return {}
 
+    # An authz platform-wide grant (course-v1:*) is the authz analogue of global
+    # staff -- it means "all courses across the platform", so no filters required.
+    if authz_has_platform_access(request.user):
+        return {}
+
     # Everyone else is limited to their org staff roles...
     user_orgs = _get_user_orgs(request)[:MAX_ORGS_IN_FILTER]
 
-    # ...or the N most recent courses and libraries they can access.
-    access_ids = get_access_ids_for_request(request, omit_orgs=user_orgs)[:MAX_ACCESS_IDS_IN_FILTER]
+    # ...or the N most recent courses they can access.
+    access_ids = get_course_access_ids_for_request(request, omit_orgs=user_orgs)[:MAX_ACCESS_IDS_IN_FILTER]
+    return {
+        "filter": f"org IN {user_orgs} OR access_id IN {access_ids}",
+    }
+
+
+def _get_library_access_filter(request: Request) -> dict:
+    """
+    Return the meilisearch filter for the LIBRARY index based on the requesting
+    user's library-view permissions (legacy library-team access unioned with authz
+    ``view_library`` grants). An empty dict means "see everything".
+    """
+    # Global staff can see anything, so no filters required.
+    if GlobalStaff().has_user(request.user):
+        return {}
+
+    # An authz platform-wide library grant (lib:*) admits every library, so no
+    # filters required.
+    if authz_has_all_libraries_access(request.user):
+        return {}
+
+    # Everyone else is limited to the orgs they hold an org-wide library grant on...
+    user_orgs = _get_user_library_orgs(request)[:MAX_ORGS_IN_FILTER]
+
+    # ...or the N most recent libraries they can access.
+    access_ids = get_library_access_ids_for_request(request, omit_orgs=user_orgs)[:MAX_ACCESS_IDS_IN_FILTER]
     return {
         "filter": f"org IN {user_orgs} OR access_id IN {access_ids}",
     }
@@ -967,10 +1308,13 @@ def generate_user_token_for_studio_search(request):
     """
     Returns a Meilisearch API key that only allows the user to search content that they have permission to view
     """
-    expires_at = datetime.now(tz=timezone.utc) + timedelta(days=7)
+    expires_at = datetime.now(tz=timezone.utc) + timedelta(days=7)  # noqa: UP017
 
+    # The course and library indexes are filtered independently: course visibility
+    # is built from view_course grants, library visibility from view_library grants.
     search_rules = {
-        STUDIO_INDEX_NAME: _get_meili_access_filter(request),
+        STUDIO_COURSE_INDEX_NAME: _get_course_access_filter(request),
+        STUDIO_LIBRARY_INDEX_NAME: _get_library_access_filter(request),
     }
     # Note: the following is just generating a JWT. It doesn't actually make an API call to Meilisearch.
     restricted_api_key = _get_meilisearch_client().generate_tenant_token(
@@ -981,7 +1325,11 @@ def generate_user_token_for_studio_search(request):
 
     return {
         "url": settings.MEILISEARCH_PUBLIC_URL,
-        "index_name": STUDIO_INDEX_NAME,
+        "course_index_name": STUDIO_COURSE_INDEX_NAME,
+        "library_index_name": STUDIO_LIBRARY_INDEX_NAME,
+        # Deprecated: use course_index_name / library_index_name. Kept for one release so frontends that predate
+        # the course/library index split keep working for course search. Remove in the following release.
+        "index_name": STUDIO_COURSE_INDEX_NAME,
         "api_key": restricted_api_key,
     }
 
@@ -1027,7 +1375,8 @@ def fetch_block_types(extra_filter: Filter | None = None):
     extra_filter_formatted = force_array(extra_filter)
 
     client = _get_meilisearch_client()
-    index = client.get_index(STUDIO_INDEX_NAME)
+    # Only used for modulestore content (courses and legacy libraries), which lives in the course index.
+    index = client.get_index(STUDIO_COURSE_INDEX_NAME)
 
     response = index.search(
         "",
@@ -1035,7 +1384,7 @@ def fetch_block_types(extra_filter: Filter | None = None):
             "facets": ["block_type"],
             "filter": extra_filter_formatted,
             "limit": 0,
-        }
+        },
     )
 
     return response
@@ -1058,7 +1407,8 @@ def get_all_blocks_from_context(
     offset = 0
 
     client = _get_meilisearch_client()
-    index = client.get_index(STUDIO_INDEX_NAME)
+    # Only used for modulestore content (courses and legacy libraries), which lives in the course index.
+    index = client.get_index(STUDIO_COURSE_INDEX_NAME)
 
     while True:
         response = index.search(
@@ -1068,7 +1418,7 @@ def get_all_blocks_from_context(
                 "limit": limit,
                 "offset": offset,
                 "attributesToRetrieve": ["usage_key"] + (extra_attributes_to_retrieve or []),
-            }
+            },
         )
 
         yield from response["hits"]

@@ -39,7 +39,6 @@ var options = {
         {pattern: 'edx-ui-toolkit/js/utils/string-utils.js', included: true},
         {pattern: 'edx-ui-toolkit/js/utils/html-utils.js', included: true},
 
-        {pattern: 'js/vendor/jasmine-imagediff.js', included: true},
         {pattern: 'common/js/spec_helpers/jasmine-extensions.js', included: true},
         {pattern: 'common/js/spec_helpers/jasmine-waituntil.js', included: true},
         {pattern: 'common/js/spec_helpers/discussion_spec_helper.js', included: true},
@@ -55,7 +54,6 @@ var options = {
         {pattern: 'common/js/xblock/core.js', included: true},
         {pattern: 'common/js/xblock/runtime.v1.js', included: true},
         {pattern: 'common/js/discussion/**/*.js', included: true},
-        {pattern: 'js/capa/src/**/*.js', included: true},
         {pattern: 'js/src/**/*.js', included: true}
     ],
 
@@ -67,7 +65,6 @@ var options = {
 
     fixtureFiles: [
         {pattern: 'js/fixtures/**/*.html'},
-        {pattern: 'js/capa/fixtures/**/*.html'},
         {pattern: 'common/templates/**/*.underscore'}
     ]
 };

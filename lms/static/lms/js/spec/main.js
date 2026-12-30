@@ -5,6 +5,37 @@
     'use strict';
 
     var i, specHelpers, testFiles;
+    if (window) {
+        window.MathJax = {
+            tex: {
+                inlineMath: [
+                    ['\\(', '\\)'],
+                    ['[mathjaxinline]', '[/mathjaxinline]']
+                ],
+                displayMath: [
+                    ['\\[', '\\]'],
+                    ['[mathjax]', '[/mathjax]']
+                ],
+                autoload: {
+                    color: [],
+                    colorv2: ['color']
+                },
+                packages: {'[+]': ['noerrors']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process',
+                menuOptions: {
+                    settings: {
+                        collapsible: true
+                    },
+                },
+            },
+            loader: {
+                load: ['input/asciimath', '[tex]/noerrors']
+            }
+        };
+    }
 
     // TODO: how can we share the vast majority of this config that is in common with CMS?
     requirejs.config({
@@ -54,16 +85,13 @@
             'accessibility': 'xmodule_js/common_static/js/src/accessibility_tools',
             'sinon': 'common/js/vendor/sinon',
             'squire': 'common/js/vendor/Squire',
-            'jasmine-imagediff': 'xmodule_js/common_static/js/vendor/jasmine-imagediff',
             'domReady': 'xmodule_js/common_static/js/vendor/domReady',
-            mathjax: 'https://cdn.jsdelivr.net/npm/mathjax@2.7.5/MathJax.js?config=TeX-MML-AM_HTMLorMML&delayStartupUntil=configured', // eslint-disable-line max-len
-            'youtube': '//www.youtube.com/player_api?noext',
+            mathjax: 'https://cdn.jsdelivr.net/npm/mathjax@4.1.2/tex-mml-chtml.js?noext',
             'js/src/ajax_prefix': 'xmodule_js/common_static/js/src/ajax_prefix',
             'js/instructor_dashboard/student_admin': 'js/instructor_dashboard/student_admin',
             'xmodule_js/common_static/js/test/add_ajax_prefix': 'xmodule_js/common_static/js/test/add_ajax_prefix',
             'xblock/lms.runtime.v1': 'lms/js/xblock/lms.runtime.v1',
             'xblock': 'common/js/xblock',
-            'capa/display': 'xmodule_js/src/capa/display',
             'sequence/display': 'xmodule_js/src/sequence/display',
             'string_utils': 'xmodule_js/common_static/js/src/string_utils',
             'logger': 'xmodule_js/common_static/js/src/logger',
@@ -202,9 +230,6 @@
             'paging-collection': {
                 deps: ['jquery', 'underscore', 'backbone.paginator']
             },
-            'youtube': {
-                exports: 'YT'
-            },
             'Markdown.Converter': {
                 deps: ['mathjax'],
                 exports: 'Markdown.Converter'
@@ -234,15 +259,6 @@
             },
             'mathjax': {
                 exports: 'MathJax',
-                init: function() {
-                    MathJax.Hub.Config({
-                        tex2jax: {
-                            inlineMath: [['\\(', '\\)'], ['[mathjaxinline]', '[/mathjaxinline]']],
-                            displayMath: [['\\[', '\\]'], ['[mathjax]', '[/mathjax]']]
-                        }
-                    });
-                    return MathJax.Hub.Configured();
-                }
             },
             'URI': {
                 exports: 'URI'
@@ -256,7 +272,6 @@
             'sinon': {
                 exports: 'sinon'
             },
-            'jasmine-imagediff': {},
             'common/js/spec_helpers/jasmine-extensions': {
                 deps: ['jquery']
             },

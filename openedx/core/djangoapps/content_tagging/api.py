@@ -2,31 +2,43 @@
 Content Tagging APIs
 """
 from __future__ import annotations
-import io
 
-from itertools import groupby
 import csv
-from typing import Iterator
-from opaque_keys.edx.keys import CourseKey, CollectionKey, ContainerKey, UsageKey
+import io
+import logging
+from collections import Counter
+from itertools import groupby
+from typing import Iterator  # noqa: UP035
 
-import openedx_tagging.core.tagging.api as oel_tagging
+import openedx_tagging.api as oel_tagging
+from django.core.exceptions import ValidationError
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils.timezone import now
+from opaque_keys.edx.keys import CollectionKey, ContainerKey, CourseKey, UsageKey
 from opaque_keys.edx.locator import LibraryLocatorV2
-from openedx_tagging.core.tagging.models import ObjectTag, Taxonomy
-from openedx_tagging.core.tagging.models.utils import TAGS_CSV_SEPARATOR
+from openedx_events.content_authoring.data import ContentObjectChangedData, ContentObjectData
+from openedx_events.content_authoring.signals import CONTENT_OBJECT_ASSOCIATIONS_CHANGED, CONTENT_OBJECT_TAGS_CHANGED
+from openedx_tagging.models import ObjectTag, Taxonomy
+from openedx_tagging.models.utils import TAGS_CSV_SEPARATOR
 from organizations.models import Organization
-from .helpers.objecttag_export_helpers import build_object_tree_with_objecttags, iterate_with_level
-from openedx_events.content_authoring.data import ContentObjectData, ContentObjectChangedData
-from openedx_events.content_authoring.signals import (
-    CONTENT_OBJECT_ASSOCIATIONS_CHANGED,
-    CONTENT_OBJECT_TAGS_CHANGED,
-)
 
+from .helpers.objecttag_export_helpers import build_object_tree_with_objecttags, iterate_with_level
 from .models import TaxonomyOrg
 from .types import ContentKey, TagValuesByObjectIdDict, TagValuesByTaxonomyIdDict, TaxonomyDict
 from .utils import check_taxonomy_context_key_org, get_content_key_from_string, get_context_key_from_key
 
+log = logging.getLogger(__name__)
+
+
+class InvalidOrgException(ValidationError):
+    """
+    Exception when attempting to use a taxonomy that's not valid for the given
+    org's content.
+    """
+
+    def __init__(self, message: str):
+        """Initialize with the detailed error message"""
+        super().__init__(message)
 
 def create_taxonomy(
     name: str,
@@ -74,9 +86,6 @@ def set_taxonomy_orgs(
     If not `all_orgs`, the taxonomy is associated with each org in the `orgs` list. If that list is empty, the
     taxonomy is not associated with any orgs.
     """
-    if taxonomy.system_defined:
-        raise ValueError("Cannot set orgs for a system-defined taxonomy")
-
     TaxonomyOrg.objects.filter(
         taxonomy=taxonomy,
         rel_type=relationship,
@@ -106,7 +115,6 @@ def get_taxonomies_for_org(
     Generates a list of the enabled Taxonomies available for the given org, sorted by name.
 
     We return a QuerySet here for ease of use with Django Rest Framework and other query-based use cases.
-    So be sure to use `Taxonomy.cast()` to cast these instances to the appropriate subclass before use.
 
     If no `org` is provided, then only Taxonomies which are available for _all_ Organizations are returned.
 
@@ -151,6 +159,8 @@ def get_all_object_tags(
 
     Includes any tags applied to the course/library as a whole.
     Returns a tuple with a dictionary of grouped object tag values for all blocks and a dictionary of taxonomies.
+    Archived object tags, and those whose tag or taxonomy is archived, are left out.
+    Tags from disabled taxonomies are included.
 
     If `prefetch_orgs` is set, then the returned ObjectTag taxonomies will have their TaxonomyOrgs prefetched,
     which makes checking permissions faster.
@@ -172,10 +182,10 @@ def get_all_object_tags(
     if block_id_prefix:
         object_id_clause |= Q(object_id__startswith=block_id_prefix)
 
-    all_object_tags = ObjectTag.objects.filter(
+    all_object_tags = ObjectTag.objects.unarchived().filter(
         Q(tag__isnull=False, tag__taxonomy__isnull=False),
         object_id_clause,
-    ).select_related("tag__taxonomy").order_by("object_id")
+    ).select_related("tag__taxonomy").order_by("object_id", "id")
 
     if prefetch_orgs:
         all_object_tags = all_object_tags.prefetch_related("tag__taxonomy__taxonomyorg_set")
@@ -203,22 +213,27 @@ def get_all_object_tags(
 def set_all_object_tags(
     content_key: ContentKey,
     object_tags: TagValuesByTaxonomyIdDict,
+    ignore_invalid_orgs=False,
 ) -> None:
     """
     Sets the tags for the given content object.
+
+    If any of the taxonomies are not configured for use by the org that owns
+    the content, this will raise ``InvalidOrgException``, unless you also pass
+    ``ignore_invalid_orgs=True``.
     """
     for taxonomy_id, tags_values in object_tags.items():
-
         taxonomy = oel_tagging.get_taxonomy(taxonomy_id)
-
         if not taxonomy:
             continue
 
-        tag_object(
-            object_id=str(content_key),
-            taxonomy=taxonomy,
-            tags=tags_values,
-        )
+        try:
+            tag_object(object_id=str(content_key), taxonomy=taxonomy, tags=tags_values)
+        except InvalidOrgException:
+            if ignore_invalid_orgs:
+                pass
+            else:
+                raise
 
 
 def generate_csv_rows(object_id, buffer) -> Iterator[str]:
@@ -282,7 +297,12 @@ def set_exported_object_tags(
     exported_tags: TagValuesByTaxonomyIdDict,
 ) -> None:
     """
-    Sets the tags for the given exported content object.
+    Replace the object's tags with the tags from an export.
+
+    Every object tag of the object is removed first, and a deletion-locked one is archived instead of deleted.
+    ``exported_tags`` maps a taxonomy export id to that taxonomy's tag values. Tags from a taxonomy archived on this
+    instance are skipped, with no placeholder. Tags from a taxonomy that does not exist on this instance become
+    placeholder object tags.
     """
     content_key_str = str(content_key)
 
@@ -293,13 +313,19 @@ def set_exported_object_tags(
         if not tags_values:
             continue
 
-        taxonomy = oel_tagging.get_taxonomy_by_export_id(str(taxonomy_export_id))
+        export_id = str(taxonomy_export_id)
+        # Not get_taxonomy_by_export_id(), which returns None for an archived taxonomy.
+        taxonomy = Taxonomy.objects.filter(export_id=export_id).first()
+        if taxonomy is not None and taxonomy.archived:
+            # No placeholder is created either, because a later resync would link the placeholder to the archived
+            # taxonomy.
+            continue
         oel_tagging.tag_object(
             object_id=content_key_str,
             taxonomy=taxonomy,
             tags=tags_values,
             create_invalid=True,
-            taxonomy_export_id=str(taxonomy_export_id),
+            taxonomy_export_id=export_id,
         )
 
         # .. event_implemented_name: CONTENT_OBJECT_ASSOCIATIONS_CHANGED
@@ -326,9 +352,10 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
     Import tags from a csv file generated on export.
     """
     # Open csv file and extract the tags
-    with open(csv_path, 'r') as csv_file:
+    with open(csv_path, 'r') as csv_file:  # noqa: UP015
         csv_reader = csv.DictReader(csv_file)
         tags_in_blocks = list(csv_reader)
+        export_ids_in_file = [key for key in (csv_reader.fieldnames or []) if key not in ['Type', 'Name', 'ID']]
 
     def get_exported_tags(block) -> TagValuesByTaxonomyIdDict:
         """
@@ -342,6 +369,11 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
         return result
 
     course_key = CourseKey.from_string(str(course_id))
+    # set_exported_object_tags() skips these taxonomies, so count their tag values here, once for the whole import.
+    archived_export_ids = set(
+        Taxonomy.objects.filter(archived=True, export_id__in=export_ids_in_file).values_list("export_id", flat=True)
+    )
+    skipped_by_taxonomy: Counter[str] = Counter()
 
     for block in tags_in_blocks:
         exported_tags = get_exported_tags(block)
@@ -356,6 +388,13 @@ def import_course_tags_from_csv(csv_path, course_id) -> None:
         else:
             block_key = course_key.make_usage_key(block_type, block_id)
             set_exported_object_tags(block_key, exported_tags)
+
+        for taxonomy_export_id, tags_values in exported_tags.items():
+            if str(taxonomy_export_id) in archived_export_ids:
+                skipped_by_taxonomy[str(taxonomy_export_id)] += len(tags_values)
+
+    for export_id, count in skipped_by_taxonomy.items():
+        log.info("Course tag import for %s skipped %d tags from archived taxonomy %s", course_key, count, export_id)
 
 
 def copy_object_tags(
@@ -375,18 +414,20 @@ def copy_object_tags(
 
     for taxonomy_id, taxonomy in taxonomies.items():
         tags = source_object_tags.get(taxonomy_id, [])
-        tag_object(
-            object_id=str(dest_content_key),
-            taxonomy=taxonomy,
-            tags=tags,
-        )
+        try:
+            tag_object(
+                object_id=str(dest_content_key),
+                taxonomy=taxonomy,
+                tags=tags,
+            )
+        except InvalidOrgException:
+            pass
 
 
 def tag_object(
     object_id: str,
     taxonomy: Taxonomy,
     tags: list[str],
-    object_tag_class: type[ObjectTag] = ObjectTag,
 ) -> None:
     """
     Replaces the existing ObjectTag entries for the given taxonomy + object_id
@@ -396,9 +437,6 @@ def tag_object(
     when tagging an object.
 
     tags: A list of the values of the tags from this taxonomy to apply.
-
-    object_tag_class: Optional. Use a proxy subclass of ObjectTag for additional
-        validation. (e.g. only allow tagging certain types of objects.)
 
     Raised Tag.DoesNotExist if the proposed tags are invalid for this taxonomy.
     Preserves existing (valid) tags, adds new (valid) tags, and removes omitted
@@ -429,6 +467,10 @@ def tag_object(
         CONTENT_OBJECT_TAGS_CHANGED.send_event(
             time=now(),
             content_object=ContentObjectData(object_id=object_id)
+        )
+    else:
+        raise InvalidOrgException(
+            f'Taxonomy "{taxonomy.name}" is not configured for use with organization "{context_key.org}".'
         )
 
 # Expose the oel_tagging APIs

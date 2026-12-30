@@ -3,21 +3,27 @@ Black-box tests of the DjangoUserStateClient against the semantics
 defined in edx_user_state_client.
 """
 
-import pytz
-from opaque_keys.edx.locator import BlockUsageLocator, CourseLocator
-from xblock.fields import Scope
+from collections import defaultdict
+from contextlib import ExitStack
 from datetime import datetime
 from unittest import TestCase
-from collections import defaultdict
+
+import pytz
 from django.db import connections
+from django.test.utils import CaptureQueriesContext
+from edx_django_utils.cache import RequestCache
+from opaque_keys.edx.locator import BlockUsageLocator, CourseLocator
+from xblock.fields import Scope
 
 from common.djangoapps.student.tests.factories import UserFactory
 from lms.djangoapps.courseware.user_state_client import (
     DjangoXBlockUserStateClient,
+    XBlockUserState,
     XBlockUserStateClient,
-    XBlockUserState
 )
-from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase  # lint-amnesty, pylint: disable=wrong-import-order
+from xmodule.modulestore.tests.django_utils import (
+    ModuleStoreTestCase,  # pylint: disable=wrong-import-order
+)
 
 
 class _UserStateClientTestUtils(TestCase):
@@ -206,63 +212,63 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
 
     def test_set_get(self):
         self.set(user=0, block=0, state={'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
 
     def test_set_get_get(self):
         self.set(user=0, block=0, state={'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
 
     def test_set_set_get(self):
         self.set(user=0, block=0, state={'a': 'b'})
         self.set(user=0, block=0, state={'a': 'c'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'c'})  # noqa: PT009
 
     def test_set_overlay(self):
         self.set(user=0, block=0, state={'a': 'b'})
         self.set(user=0, block=0, state={'b': 'c'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b', 'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b', 'b': 'c'})  # noqa: PT009
 
     def test_get_fields(self):
         self.set(user=0, block=0, state={'a': 'b', 'b': 'c'})
-        self.assertEqual(self.get(user=0, block=0, fields=['a']).state, {'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0, fields=['b']).state, {'b': 'c'})
-        self.assertEqual(self.get(user=0, block=0, fields=['a', 'b']).state, {'a': 'b', 'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0, fields=['a']).state, {'a': 'b'})  # noqa: PT009
+        self.assertEqual(self.get(user=0, block=0, fields=['b']).state, {'b': 'c'})  # noqa: PT009
+        self.assertEqual(self.get(user=0, block=0, fields=['a', 'b']).state, {'a': 'b', 'b': 'c'})  # noqa: PT009
 
     def test_get_missing_block(self):
         self.set(user=0, block=1, state={})
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
     def test_get_missing_user(self):
         self.set(user=1, block=0, state={})
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
     def test_get_missing_field(self):
         self.set(user=0, block=0, state={'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0, fields=['a', 'b']).state, {'a': 'b'})
+        self.assertEqual(self.get(user=0, block=0, fields=['a', 'b']).state, {'a': 'b'})  # noqa: PT009
 
     def test_set_two_users(self):
         self.set(user=0, block=0, state={'a': 'b'})
         self.set(user=1, block=0, state={'b': 'c'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
-        self.assertEqual(self.get(user=1, block=0).state, {'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
+        self.assertEqual(self.get(user=1, block=0).state, {'b': 'c'})  # noqa: PT009
 
     def test_set_two_blocks(self):
         self.set(user=0, block=0, state={'a': 'b'})
         self.set(user=0, block=1, state={'b': 'c'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
-        self.assertEqual(self.get(user=0, block=1).state, {'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
+        self.assertEqual(self.get(user=0, block=1).state, {'b': 'c'})  # noqa: PT009
 
     def test_set_many(self):
         self.set_many(user=0, block_to_state={0: {'a': 'b'}, 1: {'b': 'c'}})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
-        self.assertEqual(self.get(user=0, block=1).state, {'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
+        self.assertEqual(self.get(user=0, block=1).state, {'b': 'c'})  # noqa: PT009
 
     def test_get_many(self):
         self.set_many(user=0, block_to_state={0: {'a': 'b'}, 1: {'b': 'c'}})
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [(entry.username, entry.block_key, entry.state) for entry in self.get_many(user=0, blocks=[0, 1])],
             [
                 (self._user(0), self._block(0), {'a': 'b'}),
@@ -271,39 +277,39 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
         )
 
     def test_delete(self):
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
         self.set(user=0, block=0, state={'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
 
         self.delete(user=0, block=0)
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
     def test_delete_partial(self):
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
         self.set(user=0, block=0, state={'a': 'b', 'b': 'c'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b', 'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b', 'b': 'c'})  # noqa: PT009
 
         self.delete(user=0, block=0, fields=['a'])
-        self.assertEqual(self.get(user=0, block=0).state, {'b': 'c'})
+        self.assertEqual(self.get(user=0, block=0).state, {'b': 'c'})  # noqa: PT009
 
     def test_delete_last_field(self):
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
         self.set(user=0, block=0, state={'a': 'b'})
-        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})
+        self.assertEqual(self.get(user=0, block=0).state, {'a': 'b'})  # noqa: PT009
 
         self.delete(user=0, block=0, fields=['a'])
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             self.get(user=0, block=0)
 
     def test_delete_many(self):
-        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])
+        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])  # noqa: PT009
 
         self.set_many(user=0, block_to_state={
             0: {'a': 'b'},
@@ -311,10 +317,10 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
         })
 
         self.delete_many(user=0, blocks=[0, 1])
-        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])
+        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])  # noqa: PT009
 
     def test_delete_many_partial(self):
-        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])
+        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])  # noqa: PT009
 
         self.set_many(user=0, block_to_state={
             0: {'a': 'b'},
@@ -322,13 +328,13 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
         })
 
         self.delete_many(user=0, blocks=[0, 1], fields=['a'])
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [(entry.block_key, entry.state) for entry in self.get_many(user=0, blocks=[0, 1])],
             [(self._block(1), {'b': 'c'})]
         )
 
     def test_delete_many_last_field(self):
-        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])
+        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])  # noqa: PT009
 
         self.set_many(user=0, block_to_state={
             0: {'a': 'b'},
@@ -336,7 +342,7 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
         })
 
         self.delete_many(user=0, blocks=[0, 1], fields=['a', 'b'])
-        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])
+        self.assertCountEqual(self.get_many(user=0, blocks=[0, 1]), [])  # noqa: PT009
 
     def test_get_mod_date(self):
         start_time = datetime.now(pytz.utc)
@@ -345,9 +351,9 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
 
         mod_dates = self.get(user=0, block=0)
 
-        self.assertCountEqual(list(mod_dates.state.keys()), ["a"])
-        self.assertGreater(mod_dates.updated, start_time)
-        self.assertLess(mod_dates.updated, end_time)
+        self.assertCountEqual(list(mod_dates.state.keys()), ["a"])  # noqa: PT009
+        self.assertGreater(mod_dates.updated, start_time)  # noqa: PT009
+        self.assertLess(mod_dates.updated, end_time)  # noqa: PT009
 
     def test_get_many_mod_date(self):
         start_time = datetime.now(pytz.utc)
@@ -365,19 +371,19 @@ class _UserStateClientTestCRUD(_UserStateClientTestUtils):
             blocks=[0, 1],
             fields=["a"]))
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             [result.block_key for result in mod_dates],
             [self._block(0), self._block(1)])
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             list(mod_dates[0].state.keys()),
             ["a"])
-        self.assertGreater(mod_dates[0].updated, start_time)
-        self.assertLess(mod_dates[0].updated, mid_time)
-        self.assertCountEqual(
+        self.assertGreater(mod_dates[0].updated, start_time)  # noqa: PT009
+        self.assertLess(mod_dates[0].updated, mid_time)  # noqa: PT009
+        self.assertCountEqual(  # noqa: PT009
             list(mod_dates[1].state.keys()),
             ["a"])
-        self.assertGreater(mod_dates[1].updated, mid_time)
-        self.assertLess(mod_dates[1].updated, end_time)
+        self.assertGreater(mod_dates[1].updated, mid_time)  # noqa: PT009
+        self.assertLess(mod_dates[1].updated, end_time)  # noqa: PT009
 
 
 class _UserStateClientTestHistory(_UserStateClientTestUtils):
@@ -388,12 +394,12 @@ class _UserStateClientTestHistory(_UserStateClientTestUtils):
     __test__ = False
 
     def test_empty_history(self):
-        with self.assertRaises(self.client.DoesNotExist):
+        with self.assertRaises(self.client.DoesNotExist):  # noqa: PT027
             next(self.get_history(user=0, block=0))
 
     def test_single_history(self):
         self.set(user=0, block=0, state={'a': 'b'})
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [history.state for history in self.get_history(user=0, block=0)],
             [{'a': 'b'}]
         )
@@ -404,7 +410,7 @@ class _UserStateClientTestHistory(_UserStateClientTestUtils):
 
         history = list(self.get_history(user=0, block=0))
 
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [entry.state for entry in history],
             [{'a': 2}, {'a': 1}, {'a': 0}]
         )
@@ -412,7 +418,7 @@ class _UserStateClientTestHistory(_UserStateClientTestUtils):
         # Assert that the update times are reverse sorted (by
         # actually reverse-sorting them, and then asserting that
         # the sorted version is the same as the initial version)
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [entry.updated for entry in history],
             sorted((entry.updated for entry in history), reverse=True)
         )
@@ -421,11 +427,11 @@ class _UserStateClientTestHistory(_UserStateClientTestUtils):
         self.set(user=0, block=0, state={'a': 0})
         self.set(user=0, block=1, state={'a': 1})
 
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [history.state for history in self.get_history(user=0, block=0)],
             [{'a': 0}]
         )
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [history.state for history in self.get_history(user=0, block=1)],
             [{'a': 1}]
         )
@@ -435,7 +441,7 @@ class _UserStateClientTestHistory(_UserStateClientTestUtils):
         for val in range(3):
             self.delete(user=0, block=0, fields=[str(val)])
 
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [history.state for history in self.get_history(user=0, block=0)],
             [
                 None,
@@ -448,11 +454,11 @@ class _UserStateClientTestHistory(_UserStateClientTestUtils):
     def test_set_many_with_history(self):
         self.set_many(user=0, block_to_state={0: {'a': 0}, 1: {'a': 1}})
 
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [history.state for history in self.get_history(user=0, block=0)],
             [{'a': 0}]
         )
-        self.assertEqual(
+        self.assertEqual(  # noqa: PT009
             [history.state for history in self.get_history(user=0, block=1)],
             [{'a': 1}]
         )
@@ -466,7 +472,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
     __test__ = False
 
     def test_iter_blocks_empty(self):
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             self.iter_all_for_block(block=0),
             []
         )
@@ -474,12 +480,12 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
     def test_iter_blocks_single_user(self):
         self.set_many(user=0, block_to_state={0: {'a': 'b'}, 1: {'c': 'd'}})
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             (item.state for item in self.iter_all_for_block(block=0)),
             [{'a': 'b'}]
         )
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             (item.state for item in self.iter_all_for_block(block=1)),
             [{'c': 'd'}]
         )
@@ -488,7 +494,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
         for user in range(3):
             self.set_many(user, {0: {'a': user}, 1: {'c': user}})
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             ((item.username, item.state) for item in self.iter_all_for_block(block=0)),
             [
                 (self._user(0), {'a': 0}),
@@ -503,7 +509,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
 
         self.delete(user=1, block=0)
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             ((item.username, item.state) for item in self.iter_all_for_block(block=0)),
             [
                 (self._user(0), {'a': 0}),
@@ -512,7 +518,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
         )
 
     def test_iter_course_empty(self):
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             self.iter_all_for_course(course=0),
             []
         )
@@ -520,12 +526,12 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
     def test_iter_course_single_user(self):
         self.set_many(user=0, block_to_state={0: {'a': 'b'}, 1001: {'c': 'd'}})
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             (item.state for item in self.iter_all_for_course(course=0)),
             [{'a': 'b'}]
         )
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             (item.state for item in self.iter_all_for_course(course=1)),
             [{'c': 'd'}]
         )
@@ -541,7 +547,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
                     }
                 )
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             ((item.username, item.block_key, item.state) for item in self.iter_all_for_course(course=1)),
             [
                 (self._user(0), self._block(1000), {'course': 1}),
@@ -565,7 +571,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
         self.delete(user=1, block=0)
         self.delete(user=1, block=1001)
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             ((item.username, item.block_key, item.state) for item in self.iter_all_for_course(course=0)),
             [
                 (self._user(0), self._block(0), {'course': 0}),
@@ -574,7 +580,7 @@ class _UserStateClientTestIterAll(_UserStateClientTestUtils):
             ]
         )
 
-        self.assertCountEqual(
+        self.assertCountEqual(  # noqa: PT009
             ((item.username, item.block_key, item.state) for item in self.iter_all_for_course(course=1)),
             [
                 (self._user(0), self._block(1000), {'course': 0}),
@@ -727,7 +733,7 @@ class TestDjangoUserStateClient(UserStateClientTestBase, ModuleStoreTestCase):
     # Tell Django to clean out all databases, not just default
     databases = set(connections)
 
-    def _user(self, user_idx):  # lint-amnesty, pylint: disable=arguments-differ
+    def _user(self, user_idx):  # pylint: disable=arguments-differ
         return self.users[user_idx].username
 
     def _block_type(self, block):  # pylint: disable=arguments-differ
@@ -757,3 +763,33 @@ class TestDjangoUserStateClient(UserStateClientTestBase, ModuleStoreTestCase):
             2. Update the test in the other repo to align with the new functionality
             3. Remove this override to re-enable the working test
         """
+
+    def _submit_states(self, *states):
+        """
+        Save each state for user 0 and block 0 as a separate history entry.
+
+        Within one request only one history entry is written per StudentModule, so clear the
+        request cache between saves to simulate a request per submission.
+        """
+        for state in states:
+            RequestCache('studentmodulehistory').clear()
+            self.set(user=0, block=0, state=state)
+
+    def _count_history_queries(self):
+        """
+        Return the number of queries, over all databases, that reading the full history takes.
+        """
+        contexts = [CaptureQueriesContext(connections[alias]) for alias in connections]
+        with ExitStack() as stack:
+            for context in contexts:
+                stack.enter_context(context)
+            list(self.get_history(user=0, block=0))
+        return sum(len(context) for context in contexts)
+
+    def test_history_queries_do_not_grow_with_entries(self):
+        self._submit_states({'a': 0})
+        queries_for_one_entry = self._count_history_queries()
+
+        self._submit_states({'a': 1}, {'a': 2}, {'a': 3})
+
+        assert self._count_history_queries() == queries_for_one_entry

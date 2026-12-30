@@ -3,7 +3,7 @@ Synchronize content and settings from upstream content to their downstream
 usages.
 
 At the time of writing, we assume that for any upstream-downstream linkage:
-* The upstream is a Component or Container from a Learning Core-backed Content
+* The upstream is a Component or Container from a openedx_content-backed Content
   Library.
 * The downstream is a block of compatible type in a SplitModuleStore-backed
   Course.
@@ -20,10 +20,11 @@ import typing as t
 from dataclasses import asdict, dataclass
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.utils.translation import gettext_lazy as _
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from opaque_keys.edx.locator import LibraryContainerLocator, LibraryUsageLocatorV2
+from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocatorV2, LibraryUsageLocatorV2
 from xblock.core import XBlock, XBlockMixin
 from xblock.exceptions import XBlockNotFoundError
 from xblock.fields import Integer, List, Scope, String
@@ -31,7 +32,7 @@ from xblock.fields import Integer, List, Scope, String
 from xmodule.util.keys import BlockKey
 
 if t.TYPE_CHECKING:
-    from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+    from django.contrib.auth.models import User  # pylint: disable=imported-auth-user  # noqa: F401
 
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,7 @@ class UpstreamLink:
     version_declined: int | None  # Latest version which the user has declined to sync with, if any.
     error_message: str | None  # If link is valid, None. Otherwise, a localized, human-friendly error message.
     downstream_customized: list[str] | None  # List of fields modified in downstream
-    has_top_level_parent: bool  # True if this Upstream link has a top-level parent
+    top_level_parent_key: str | None  # key of top-level parent if Upstream link has a one.
 
     @property
     def is_upstream_deleted(self) -> bool:
@@ -153,7 +154,7 @@ class UpstreamLink:
         from xmodule.modulestore.django import modulestore
 
         # If this component/container has top-level parent, so we need to sync the parent
-        if self.has_top_level_parent:
+        if self.top_level_parent_key:
             return False
 
         if isinstance(self.upstream_key, LibraryUsageLocatorV2):
@@ -222,6 +223,10 @@ class UpstreamLink:
                     downstream.usage_key,
                     downstream.upstream,
                 )
+            if top_level_parent_key := getattr(downstream, "top_level_downstream_parent_key", None):
+                top_level_parent_key = str(
+                    BlockKey.from_string(top_level_parent_key).to_usage_key(downstream.usage_key.context_key)
+                )
             return cls(
                 upstream_ref=getattr(downstream, "upstream", None),
                 upstream_name=getattr(downstream, "upstream_display_name", None),
@@ -232,7 +237,7 @@ class UpstreamLink:
                 version_declined=None,
                 error_message=str(exc),
                 downstream_customized=getattr(downstream, "downstream_customized", []),
-                has_top_level_parent=getattr(downstream, "top_level_downstream_parent_key", None) is not None,
+                top_level_parent_key=top_level_parent_key,
             )
 
     @classmethod
@@ -241,14 +246,16 @@ class UpstreamLink:
         Get info on a downstream block's relationship with its linked upstream
         content (without actually loading the content).
 
-        Currently, the only supported upstreams are LC-backed Library Components
+        Currently, the only supported upstreams are openedx_content-backed Components
         (XBlocks) or Containers. This may change in the future (see module
         docstring).
 
         If link exists, is supported, and is followable, returns UpstreamLink.
         Otherwise, raises an UpstreamLinkException.
         """
-        # We import this here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
+        # We import these here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
+        from openedx_content import api as content_api
+
         from openedx.core.djangoapps.content_libraries import api as lib_api
 
         if not isinstance(downstream, UpstreamSyncMixin):
@@ -286,7 +293,8 @@ class UpstreamLink:
                 container_meta = lib_api.get_container(upstream_key)
             except lib_api.ContentLibraryContainerNotFound as exc:
                 raise BadUpstream(_("Linked upstream library container was not found in the system")) from exc
-            expected_downstream_block_type = container_meta.container_type.olx_tag
+            container_cls = content_api.get_container_subclass(container_meta.container_type_code)
+            expected_downstream_block_type = container_cls.olx_tag_name
             version_available = container_meta.published_version_num
         else:
             raise BadUpstream(_("Linked `upstream_key` is not a valid key"))
@@ -306,6 +314,10 @@ class UpstreamLink:
                 )
             )
 
+        if top_level_parent_key := getattr(downstream, "top_level_downstream_parent_key", None):
+            top_level_parent_key = str(
+                BlockKey.from_string(top_level_parent_key).to_usage_key(downstream.usage_key.context_key)
+            )
         result = cls(
             upstream_ref=downstream.upstream,
             upstream_key=upstream_key,
@@ -316,10 +328,73 @@ class UpstreamLink:
             version_declined=downstream.upstream_version_declined,
             error_message=None,
             downstream_customized=getattr(downstream, "downstream_customized", []),
-            has_top_level_parent=downstream.top_level_downstream_parent_key is not None,
+            top_level_parent_key=top_level_parent_key,
         )
 
         return result
+
+
+def require_upstream_view_permission(downstream: XBlock, user: User) -> None:
+    """
+    Check that the user can view the library that contains the upstream of ``downstream``.
+
+    Accepting or ignoring an upstream update requires this, in addition to the course
+    permissions, which callers must check on their own.
+
+    Args:
+        downstream (XBlock): A course block linked to library content.
+        user (User): The user accepting or ignoring the update.
+
+    Raises:
+        UpstreamLinkException: If the link to upstream content is missing or invalid.
+        PermissionDenied: If the user cannot view the source library.
+    """
+    upstream_key = UpstreamLink.get_for_block(downstream).upstream_key
+    assert upstream_key is not None  # get_for_block raises if there is no valid upstream
+    _require_library_view_permission(upstream_key.lib_key, user)
+
+
+def can_view_upstream_library(library_key: LibraryLocatorV2, user: User) -> bool:
+    """
+    Tell whether the user can view a source library, as required to accept or ignore its updates.
+
+    Args:
+        library_key (LibraryLocatorV2): The library that contains upstream content.
+        user (User): The user to check.
+
+    Returns:
+        bool: False if the user cannot view the library, or if it does not exist.
+    """
+    # We import this here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
+    from openedx.core.djangoapps.content_libraries import api as lib_api
+
+    try:
+        _require_library_view_permission(library_key, user)
+    except (PermissionDenied, lib_api.ContentLibraryNotFound):
+        return False
+    return True
+
+
+def _require_library_view_permission(library_key: LibraryLocatorV2, user: User) -> None:
+    """
+    Apply the rule for viewing a source library.
+
+    Args:
+        library_key (LibraryLocatorV2): The library that contains upstream content.
+        user (User): The user to check.
+
+    Raises:
+        PermissionDenied: If the user cannot view the library.
+        ContentLibraryNotFound: If the library does not exist.
+    """
+    # We import this here b/c UpstreamSyncMixin is used by cms/envs, which loads before the djangoapps are ready.
+    from openedx.core.djangoapps.content_libraries import api as lib_api
+
+    lib_api.require_permission_for_library_key(
+        library_key,
+        user,
+        permission=lib_api.permissions.CAN_VIEW_THIS_CONTENT_LIBRARY,
+    )
 
 
 def decline_sync(downstream: XBlock, user_id=None) -> None:
@@ -400,7 +475,7 @@ def sever_upstream_link(downstream: XBlock) -> list[XBlock]:
     downstream.upstream = None
     downstream.upstream_version = None
     downstream.downstream_customized = []
-    for _, fetched_upstream_field in downstream.get_customizable_fields().items():
+    for _, fetched_upstream_field in downstream.get_customizable_fields().items():  # noqa: F402
         # Downstream-only fields don't have an upstream fetch field
         if fetched_upstream_field is None:
             continue

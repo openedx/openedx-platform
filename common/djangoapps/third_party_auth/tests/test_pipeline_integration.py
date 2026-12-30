@@ -8,22 +8,22 @@ from zoneinfo import ZoneInfo
 import ddt
 import pytest
 from django import test
-from django.contrib.auth import models, REDIRECT_FIELD_NAME
+from django.contrib.auth import REDIRECT_FIELD_NAME, models
 from django.core import mail
 from social_django import models as social_models
 
 from common.djangoapps.student.tests.factories import UserFactory
 from common.djangoapps.third_party_auth import pipeline, provider
 from common.djangoapps.third_party_auth.tests import testutil
-from common.djangoapps.third_party_auth.tests.utils import skip_unless_thirdpartyauth
 from lms.djangoapps.verify_student.models import SSOVerification
+from openedx.core.djangolib.testing.utils import skip_unless_lms
 
 # Get Django User model by reference from python-social-auth. Not a type
 # constant, pylint.
 User = social_models.DjangoStorage.user.user_model()  # pylint: disable=invalid-name
 
 
-@skip_unless_thirdpartyauth()
+@skip_unless_lms
 class TestCase(testutil.TestCase, test.TestCase):
     """Base test case."""
 
@@ -156,7 +156,7 @@ class UrlFormationTestCase(TestCase):
 
         assert provider.Registry.get(provider_name) is None
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             pipeline.get_complete_url(provider_name)
 
     def test_complete_url_returns_expected_format(self):
@@ -170,21 +170,21 @@ class UrlFormationTestCase(TestCase):
 
         assert provider.Registry.get(provider_name) is None
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             pipeline.get_disconnect_url(provider_name, 1000)
 
     def test_disconnect_url_returns_expected_format(self):
         disconnect_url = pipeline.get_disconnect_url(self.enabled_provider.provider_id, 1000)
         disconnect_url = disconnect_url.rstrip('?')
         assert disconnect_url == '/auth/disconnect_json/{backend}/{association_id}/'\
-            .format(backend=self.enabled_provider.backend_name, association_id=1000)
+            .format(backend=self.enabled_provider.backend_name, association_id=1000)  # noqa: UP032
 
     def test_login_url_raises_value_error_if_provider_not_enabled(self):
         provider_id = 'oa2-not-enabled'
 
         assert provider.Registry.get(provider_id) is None
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             pipeline.get_login_url(provider_id, pipeline.AUTH_ENTRY_LOGIN)
 
     def test_login_url_returns_expected_format(self):
@@ -197,16 +197,16 @@ class UrlFormationTestCase(TestCase):
     def test_for_value_error_if_provider_id_invalid(self):
         provider_id = 'invalid'  # Format is normally "{prefix}-{identifier}"
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             provider.Registry.get(provider_id)
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             pipeline.get_login_url(provider_id, pipeline.AUTH_ENTRY_LOGIN)
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             pipeline.get_disconnect_url(provider_id, 1000)
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError):  # noqa: PT011
             pipeline.get_complete_url(provider_id)
 
 
@@ -321,12 +321,12 @@ class EnsureUserInformationTestCase(TestCase):
         based on the provider's setting for send_to_registration_first.
         """
 
-        provider = mock.MagicMock(  # lint-amnesty, pylint: disable=redefined-outer-name
+        provider = mock.MagicMock(  # pylint: disable=redefined-outer-name
             send_to_registration_first=send_to_registration_first,
             skip_email_verification=False
         )
 
-        with mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline') as get_from_pipeline:  # lint-amnesty, pylint: disable=line-too-long
+        with mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline') as get_from_pipeline:  # pylint: disable=line-too-long
             get_from_pipeline.return_value = provider
             with mock.patch('social_core.pipeline.partial.partial_prepare') as partial_prepare:
                 partial_prepare.return_value = mock.MagicMock(token='')
@@ -359,7 +359,7 @@ class EnsureUserInformationTestCase(TestCase):
             send_to_registration_first=True,
             skip_email_verification=False
         )
-        with mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline') as get_from_pipeline:  # lint-amnesty, pylint: disable=line-too-long
+        with mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline') as get_from_pipeline:  # pylint: disable=line-too-long
             get_from_pipeline.return_value = saml_provider
             with mock.patch(
                 'common.djangoapps.third_party_auth.pipeline.provider.Registry.get_enabled_by_backend_name'
@@ -400,7 +400,7 @@ class UserDetailsForceSyncTestCase(TestCase):
         self.strategy = mock.MagicMock()
         self.strategy.storage.user.changed.side_effect = lambda user: user.save()
 
-        get_from_pipeline = mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline')  # lint-amnesty, pylint: disable=line-too-long
+        get_from_pipeline = mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline')  # pylint: disable=line-too-long
         self.get_from_pipeline = get_from_pipeline.start()
         self.get_from_pipeline.return_value = mock.MagicMock(sync_learner_profile_data=True)
         self.addCleanup(get_from_pipeline.stop)
@@ -497,7 +497,7 @@ class SetIDVerificationStatusTestCase(TestCase):
         self.strategy = mock.MagicMock()
         self.strategy.storage.user.changed.side_effect = lambda user: user.save()
 
-        get_from_pipeline = mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline')  # lint-amnesty, pylint: disable=line-too-long
+        get_from_pipeline = mock.patch('common.djangoapps.third_party_auth.pipeline.provider.Registry.get_from_pipeline')  # pylint: disable=line-too-long
         self.get_from_pipeline = get_from_pipeline.start()
         self.get_from_pipeline.return_value = mock.MagicMock(
             enable_sso_id_verification=True,
@@ -561,7 +561,7 @@ class SetIDVerificationStatusTestCase(TestCase):
             identity_provider_slug=self.provider_slug,
         )
 
-        with mock.patch('common.djangoapps.third_party_auth.pipeline.earliest_allowed_verification_date') as earliest_date:  # lint-amnesty, pylint: disable=line-too-long
+        with mock.patch('common.djangoapps.third_party_auth.pipeline.earliest_allowed_verification_date') as earliest_date:  # pylint: disable=line-too-long
             earliest_date.return_value = datetime.datetime.now(ZoneInfo("UTC")) + datetime.timedelta(days=1)
             # Begin the pipeline.
             pipeline.set_id_verification_status(
@@ -602,6 +602,10 @@ class ParseQueryParamsPipelineTestCase(TestCase):
     def setUp(self):
         super().setUp()
         self.strategy = mock.MagicMock()
+        # A real request: parse_query_params reads attributes set on it, which a
+        # MagicMock would invent.
+        self.strategy.request = test.RequestFactory().get('/')
+        self.strategy.request.backend = mock.MagicMock()
         self.response = mock.MagicMock()
 
     def test_login_url_with_auth_entry(self):
@@ -615,7 +619,7 @@ class ParseQueryParamsPipelineTestCase(TestCase):
 
         query_params = pipeline.parse_query_params(self.strategy, self.response)
 
-        self.assertDictEqual(expected_query_params, query_params)
+        self.assertDictEqual(expected_query_params, query_params)  # noqa: PT009
 
     def test_login_url_with_auth_entry_none(self):
         """
@@ -630,7 +634,7 @@ class ParseQueryParamsPipelineTestCase(TestCase):
 
         query_params = pipeline.parse_query_params(self.strategy, self.response)
 
-        self.assertDictEqual(expected_query_params, query_params)
+        self.assertDictEqual(expected_query_params, query_params)  # noqa: PT009
 
     def test_login_url_without_auth_entry(self):
         """
@@ -643,7 +647,7 @@ class ParseQueryParamsPipelineTestCase(TestCase):
 
         query_params = pipeline.parse_query_params(self.strategy, self.response)
 
-        self.assertDictEqual(expected_query_params, query_params)
+        self.assertDictEqual(expected_query_params, query_params)  # noqa: PT009
 
     def test_login_url_invalid_auth_entry(self):
         """
@@ -653,7 +657,7 @@ class ParseQueryParamsPipelineTestCase(TestCase):
             "auth_entry": "not-valid",
         }
 
-        with self.assertRaises(pipeline.AuthEntryError):
+        with self.assertRaises(pipeline.AuthEntryError):  # noqa: PT027
             pipeline.parse_query_params(self.strategy, self.response)
 
 

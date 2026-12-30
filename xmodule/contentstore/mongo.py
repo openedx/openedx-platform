@@ -11,7 +11,7 @@ import gridfs
 import pymongo
 from bson.son import SON
 from fs.osfs import OSFS
-from gridfs.errors import NoFile, FileExists
+from gridfs.errors import FileExists, NoFile
 from opaque_keys.edx.keys import AssetKey
 
 from xmodule.contentstore.content import XASSET_LOCATION_TAG
@@ -27,7 +27,7 @@ class MongoContentStore(ContentStore):
     """
     MongoDB-backed ContentStore.
     """
-    # lint-amnesty, pylint: disable=unused-argument
+    # pylint: disable=unused-argument
 
     def __init__(
         self, host, db,
@@ -107,13 +107,14 @@ class MongoContentStore(ContentStore):
             self.fs_files.drop()
             self.chunks.drop()
         else:
-            self.fs_files.remove({})
-            self.chunks.remove({})
+            self.fs_files.delete_many({})
+            self.chunks.delete_many({})
 
         if connections:
             self.close_connections()
 
-    def save(self, content):
+    def save(self, content, *, skip_unchanged=False):
+        # We ignore skip_unchanged, because this store doesn't keep old versions.
         content_id, content_son = self.asset_db_key(content.location)
 
         # The way to version files in gridFS is to not use the file id as the _id but just as the filename.
@@ -121,8 +122,8 @@ class MongoContentStore(ContentStore):
         # the location as the _id, we must delete before adding (there's no replace method in gridFS)
         self.delete(content_id)  # delete is a noop if the entry doesn't exist; so, don't waste time checking
 
-        thumbnail_location = content.thumbnail_location.to_deprecated_list_repr() if content.thumbnail_location else None  # lint-amnesty, pylint: disable=line-too-long
-        with self.fs.new_file(_id=content_id, filename=str(content.location), content_type=content.content_type,  # lint-amnesty, pylint: disable=line-too-long
+        thumbnail_location = content.thumbnail_location.to_deprecated_list_repr() if content.thumbnail_location else None  # pylint: disable=line-too-long
+        with self.fs.new_file(_id=content_id, filename=str(content.location), content_type=content.content_type,  # pylint: disable=line-too-long
                               displayname=content.name, content_son=content_son,
                               thumbnail_location=thumbnail_location,
                               import_path=content.import_path,
@@ -161,7 +162,7 @@ class MongoContentStore(ContentStore):
         # Deletes of non-existent files are considered successful
         self.fs.delete(location_or_id)
 
-    def find(self, location, throw_on_not_found=True, as_stream=False):  # lint-amnesty, pylint: disable=arguments-differ
+    def find(self, location, throw_on_not_found=True, as_stream=False):
         content_id, __ = self.asset_db_key(location)
 
         try:
@@ -169,8 +170,8 @@ class MongoContentStore(ContentStore):
                 fp = self.fs.get(content_id)
                 # Need to replace dict IDs with SON for chunk lookup to work under Python 3
                 # because field order can be different and mongo cares about the order
-                if isinstance(fp._id, dict):  # lint-amnesty, pylint: disable=protected-access
-                    fp._file['_id'] = content_id  # lint-amnesty, pylint: disable=protected-access
+                if isinstance(fp._id, dict):  # pylint: disable=protected-access
+                    fp._file['_id'] = content_id  # pylint: disable=protected-access
                 thumbnail_location = getattr(fp, 'thumbnail_location', None)
                 if thumbnail_location:
                     thumbnail_location = location.course_key.make_asset_key(
@@ -189,8 +190,8 @@ class MongoContentStore(ContentStore):
                 with self.fs.get(content_id) as fp:
                     # Need to replace dict IDs with SON for chunk lookup to work under Python 3
                     # because field order can be different and mongo cares about the order
-                    if isinstance(fp._id, dict):  # lint-amnesty, pylint: disable=protected-access
-                        fp._file['_id'] = content_id  # lint-amnesty, pylint: disable=protected-access
+                    if isinstance(fp._id, dict):  # pylint: disable=protected-access
+                        fp._file['_id'] = content_id  # pylint: disable=protected-access
                     thumbnail_location = getattr(fp, 'thumbnail_location', None)
                     if thumbnail_location:
                         thumbnail_location = location.course_key.make_asset_key(
@@ -206,12 +207,12 @@ class MongoContentStore(ContentStore):
                         content_digest=getattr(fp, 'custom_md5', None),
                     )
         except NoFile:
-            if throw_on_not_found:  # lint-amnesty, pylint: disable=no-else-raise
-                raise NotFoundError(content_id)  # lint-amnesty, pylint: disable=raise-missing-from
+            if throw_on_not_found:  # pylint: disable=no-else-raise
+                raise NotFoundError(content_id)  # pylint: disable=raise-missing-from  # noqa: B904
             else:
                 return None
 
-    def export(self, location, output_directory):  # lint-amnesty, pylint: disable=missing-function-docstring
+    def export(self, location, output_directory):  # pylint: disable=missing-function-docstring
         content = self.find(location)
 
         filename = content.name
@@ -285,7 +286,7 @@ class MongoContentStore(ContentStore):
                 self.fs.delete(asset[prefix])
                 assets_to_delete += 1
 
-            self.fs_files.remove(query)
+            self.fs_files.delete_many(query)
         return assets_to_delete
 
     def _get_all_content_for_course(self,
@@ -355,30 +356,6 @@ class MongoContentStore(ContentStore):
             asset['asset_key'] = course_key.make_asset_key(asset_id['category'], asset_id['name'])
         return assets, count
 
-    def set_attr(self, asset_key, attr, value=True):
-        """
-        Add/set the given attr on the asset at the given location. Does not allow overwriting gridFS built in
-        attrs such as _id, md5, uploadDate, length. Value can be any type which pymongo accepts.
-
-        Returns nothing
-
-        Raises NotFoundError if no such item exists
-        Raises AttributeError is attr is one of the build in attrs.
-
-        :param asset_key: an AssetKey
-        :param attr: which attribute to set
-        :param value: the value to set it to (any type pymongo accepts such as datetime, number, string)
-        """
-        self.set_attrs(asset_key, {attr: value})
-
-    def get_attr(self, location, attr, default=None):
-        """
-        Get the value of attr set on location. If attr is unset, it returns default. Unlike set, this accessor
-        does allow getting the value of reserved keywords.
-        :param location: a c4x asset location
-        """
-        return self.get_attrs(location).get(attr, default)
-
     def set_attrs(self, location, attr_dict):
         """
         Like set_attr but sets multiple key value pairs.
@@ -432,8 +409,8 @@ class MongoContentStore(ContentStore):
                 __, asset_key = self.asset_db_key(asset_key)
             # Need to replace dict IDs with SON for chunk lookup to work under Python 3
             # because field order can be different and mongo cares about the order
-            if isinstance(source_content._id, dict):  # lint-amnesty, pylint: disable=protected-access
-                source_content._file['_id'] = asset_key.copy()  # lint-amnesty, pylint: disable=protected-access
+            if isinstance(source_content._id, dict):  # pylint: disable=protected-access
+                source_content._file['_id'] = asset_key.copy()  # pylint: disable=protected-access
             asset_key['org'] = dest_course_key.org
             asset_key['course'] = dest_course_key.course
             if getattr(dest_course_key, 'deprecated', False):  # remove the run if exists

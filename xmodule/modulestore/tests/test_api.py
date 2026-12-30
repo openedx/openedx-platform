@@ -4,14 +4,13 @@ Tests for the modulestore and XBlock python APIs.
 from unittest.mock import Mock
 
 from django.conf import settings
-
-from lti_consumer.lti_xblock import LtiConsumerXBlock
 from done import DoneXBlock
+from lti_consumer.lti_xblock import LtiConsumerXBlock
 from xblock.field_data import DictFieldData
-
-from xblock.test.tools import TestRuntime
 from xblock.test.test_runtime import TestSimpleMixin
-from xmodule.video_block import VideoBlock
+from xblock.test.tools import TestRuntime
+from xblock_video import VideoBlock
+
 from xmodule.modulestore.api import (
     get_javascript_i18n_file_name,
     get_javascript_i18n_file_path,
@@ -26,7 +25,7 @@ def test_get_root_module_name():
     Ensure the module name function works with different xblocks.
     """
     assert get_root_module_name(LtiConsumerXBlock) == 'lti_consumer'
-    assert get_root_module_name(VideoBlock) == 'xmodule'
+    assert get_root_module_name(VideoBlock) == 'xblock_video'
     assert get_root_module_name(DoneXBlock) == 'done'
 
 

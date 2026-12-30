@@ -16,20 +16,21 @@ ASSUMPTIONS: modules have unique IDs, even across different module_types
 
 import itertools
 import logging
+from collections import defaultdict
 
 from config_models.models import ConfigurationModel
-from django.contrib.auth import get_user_model
 from django.conf import settings
-from django.contrib.auth.models import User  # lint-amnesty, pylint: disable=imported-auth-user
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
 from django.db import models
+from django.db.models.functions import Length
 from django.db.models.signals import post_save
-
 from django.utils.translation import gettext_lazy as _
 from edx_django_utils.cache.utils import RequestCache
 from model_utils.models import TimeStampedModel
 from opaque_keys.edx.django.models import BlockTypeKeyField, CourseKeyField, LearningContextKeyField, UsageKeyField
-from lms.djangoapps.courseware.fields import UnsignedBigIntAutoField
 
+from lms.djangoapps.courseware.fields import UnsignedBigIntAutoField
 from openedx.core.djangolib.markup import HTML
 
 log = logging.getLogger("edx.courseware")
@@ -89,7 +90,7 @@ class StudentModule(models.Model):
     id = UnsignedBigIntAutoField(primary_key=True)  # pylint: disable=invalid-name
 
     ## The XBlock/XModule type (e.g. "problem")
-    module_type = models.CharField(max_length=32, db_index=True)
+    module_type = models.CharField(max_length=32, db_index=True)  # noqa: DJ012
 
     # Key used to share state. This is the XBlock usage_id
     module_state_key = UsageKeyField(max_length=255, db_column='module_id')
@@ -106,7 +107,7 @@ class StudentModule(models.Model):
         ]
 
     # Internal state of the object
-    state = models.TextField(null=True, blank=True)
+    state = models.TextField(null=True, blank=True)  # noqa: DJ001, DJ012
 
     # Grade, and are we done?
     grade = models.FloatField(null=True, blank=True, db_index=True)
@@ -138,7 +139,7 @@ class StudentModule(models.Model):
         else:
             return queryset
 
-    def __repr__(self):
+    def __repr__(self):  # noqa: DJ012
         return 'StudentModule<{!r}>'.format(
             {
                 'course_id': self.course_id,
@@ -167,7 +168,7 @@ class StudentModule(models.Model):
         return module_states
 
     @classmethod
-    def save_state(cls, student, course_id, module_state_key, defaults):  # lint-amnesty, pylint: disable=missing-function-docstring
+    def save_state(cls, student, course_id, module_state_key, defaults):  # pylint: disable=missing-function-docstring
         if not student.is_authenticated:
             return
         else:
@@ -191,11 +192,11 @@ class BaseStudentModuleHistory(models.Model):
     class Meta:
         abstract = True
 
-    version = models.CharField(max_length=255, null=True, blank=True, db_index=True)
+    version = models.CharField(max_length=255, null=True, blank=True, db_index=True)  # noqa: DJ001, DJ012
 
     # This should be populated from the modified field in StudentModule
     created = models.DateTimeField(db_index=True)
-    state = models.TextField(null=True, blank=True)
+    state = models.TextField(null=True, blank=True)  # noqa: DJ001
     grade = models.FloatField(null=True, blank=True)
     max_grade = models.FloatField(null=True, blank=True)
 
@@ -208,31 +209,104 @@ class BaseStudentModuleHistory(models.Model):
         """
         return StudentModule.objects.get(pk=self.student_module_id)
 
+    @property
+    def cursor(self):
+        """
+        Identify this entry across the history tables, to get the entries older than it with
+        ``get_history(before=...)``.
+        """
+        return f'{self._meta.model_name}-{self.id}'
+
     @staticmethod
-    def get_history(student_modules):
+    def _history_querysets(student_modules, before=None):
         """
-        Find history objects across multiple backend stores for a given StudentModule
+        Return a queryset per enabled history table for the given StudentModules, newest table first.
+
+        If ``before`` is the cursor of an entry, the querysets only hold the entries older than it.
+        Raise ValueError if ``before`` isn't a cursor.
         """
+        querysets = []
 
-        history_entries = []
-
-        if settings.FEATURES.get('ENABLE_CSMH_EXTENDED'):
+        if settings.ENABLE_CSMH_EXTENDED:
             from lms.djangoapps.coursewarehistoryextended.models import StudentModuleHistoryExtended
-            history_entries += StudentModuleHistoryExtended.objects.filter(
+            querysets.append(StudentModuleHistoryExtended.objects.filter(
                 # Django will sometimes try to join to courseware_studentmodule
                 # so just do an in query
                 student_module__in=[module.id for module in student_modules]
-            ).order_by('-id')
+            ).order_by('-id'))
 
         # If we turn off reading from multiple history tables, then we don't want to read from
         # StudentModuleHistory anymore, we believe that all history is in the Extended table.
-        if settings.FEATURES.get('ENABLE_READING_FROM_MULTIPLE_HISTORY_TABLES'):
+        if settings.ENABLE_READING_FROM_MULTIPLE_HISTORY_TABLES:
             # we want to save later SQL queries on the model which allows us to prefetch
-            history_entries += StudentModuleHistory.objects.prefetch_related('student_module').filter(
+            querysets.append(StudentModuleHistory.objects.prefetch_related('student_module').filter(
                 student_module__in=student_modules
-            ).order_by('-id')
+            ).order_by('-id'))
+
+        if before is None:
+            return querysets
+
+        # Entries older than the cursor's are the older ones of its table, then all those of the older tables.
+        model_name, _, entry_id = before.rpartition('-')
+        try:
+            entry_id = int(entry_id)
+        except ValueError as error:
+            raise ValueError(f'Invalid history cursor: {before!r}') from error
+        for index, queryset in enumerate(querysets):
+            if queryset.model._meta.model_name == model_name:
+                return [queryset.filter(id__lt=entry_id)] + querysets[index + 1:]
+        return []
+
+    @staticmethod
+    def get_history(student_modules, limit=None, include_state=True, before=None):
+        """
+        Find history objects across multiple backend stores for the given StudentModules, most recent first.
+
+        Arguments:
+            student_modules: the StudentModules to find history for.
+            limit (int): if set, return at most this many of the most recent entries. The limit is applied
+                in the database, so older entries are never fetched.
+            include_state (bool): if False, don't fetch the ``state`` column, which can be large. Each entry
+                gets a ``state_size`` attribute instead: the length of its state, in characters.
+                ``load_states`` can then fetch the state of only the entries that need it.
+            before (str): if set, the ``cursor`` of an entry: return only the entries older than it.
+                Raise ValueError if it isn't a cursor.
+        """
+        history_entries = []
+
+        for queryset in BaseStudentModuleHistory._history_querysets(student_modules, before):
+            if not include_state:
+                queryset = queryset.defer('state').annotate(state_size=Length('state'))
+            if limit is None:
+                history_entries += queryset
+            elif len(history_entries) < limit:
+                history_entries += queryset[:limit - len(history_entries)]
 
         return history_entries
+
+    @staticmethod
+    def get_history_count(student_modules, before=None):
+        """
+        Return the number of history entries across multiple backend stores for the given StudentModules.
+
+        If ``before`` is the cursor of an entry, only count the entries older than it.
+        """
+        return sum(
+            queryset.count() for queryset in BaseStudentModuleHistory._history_querysets(student_modules, before)
+        )
+
+    @staticmethod
+    def load_states(history_entries):
+        """
+        Fetch the state of these history entries, got with ``get_history(include_state=False)``,
+        in one query per history table.
+        """
+        entries_by_model = defaultdict(dict)
+        for entry in history_entries:
+            entries_by_model[type(entry)][entry.id] = entry
+        for model, entries in entries_by_model.items():
+            for entry_id, state in model.objects.filter(id__in=list(entries)).values_list('id', 'state'):
+                entries[entry_id].state = state
 
     @staticmethod
     def save_history_entry(student_module, history_model_cls, request_cache_key):
@@ -252,7 +326,7 @@ class BaseStudentModuleHistory(models.Model):
                     history_entry = history_model_cls.objects.get(id=smh_id)
                 except history_model_cls.DoesNotExist:
                     log.error(
-                        "Cached {} instance does not exist: {}({}) for StudentModule({})".format(
+                        "Cached {} instance does not exist: {}({}) for StudentModule({})".format(  # noqa: UP032
                             history_model_cls.__name__, history_model_cls.__name__, smh_id, student_module.id
                         )
                     )
@@ -285,7 +359,7 @@ class StudentModuleHistory(BaseStudentModuleHistory):
         app_label = "courseware"
         get_latest_by = "created"
 
-    student_module = models.ForeignKey(StudentModule, db_index=True, db_constraint=False, on_delete=models.CASCADE)
+    student_module = models.ForeignKey(StudentModule, db_index=True, db_constraint=False, on_delete=models.CASCADE)  # noqa: DJ012  # pylint: disable=line-too-long
 
     def __repr__(self):
         student_dict = {
@@ -315,7 +389,7 @@ class StudentModuleHistory(BaseStudentModuleHistory):
     # When the extended studentmodulehistory table exists, don't save
     # duplicate history into courseware_studentmodulehistory, just retain
     # data for reading.
-    if not settings.FEATURES.get('ENABLE_CSMH_EXTENDED'):
+    if not settings.ENABLE_CSMH_EXTENDED:
         post_save.connect(save_history, sender=StudentModule)
 
 
@@ -332,7 +406,7 @@ class XBlockFieldBase(models.Model):
         abstract = True
 
     # The name of the field
-    field_name = models.CharField(max_length=64, db_index=True)
+    field_name = models.CharField(max_length=64, db_index=True)  # noqa: DJ012
 
     # The value of the field. Defaults to None dumped as json
     value = models.TextField(default='null')
@@ -340,7 +414,7 @@ class XBlockFieldBase(models.Model):
     created = models.DateTimeField(auto_now_add=True, db_index=True)
     modified = models.DateTimeField(auto_now=True, db_index=True)
 
-    def __str__(self):  # lint-amnesty, pylint: disable=invalid-str-returned
+    def __str__(self):  # pylint: disable=invalid-str-returned
         keys = [field.name for field in self._meta.get_fields() if field.name not in ('created', 'modified')]
         return HTML('{}<{!r}').format(
             HTML(self.__class__.__name__),
@@ -348,7 +422,7 @@ class XBlockFieldBase(models.Model):
         )
 
 
-class XModuleUserStateSummaryField(XBlockFieldBase):  # lint-amnesty, pylint: disable=model-no-explicit-unicode
+class XModuleUserStateSummaryField(XBlockFieldBase):  # pylint: disable=model-no-explicit-unicode
     """
     Stores data set in the Scope.user_state_summary scope by an xblock field
     """
@@ -361,7 +435,7 @@ class XModuleUserStateSummaryField(XBlockFieldBase):  # lint-amnesty, pylint: di
     usage_id = UsageKeyField(max_length=255, db_index=True)
 
 
-class XModuleStudentPrefsField(XBlockFieldBase):  # lint-amnesty, pylint: disable=model-no-explicit-unicode
+class XModuleStudentPrefsField(XBlockFieldBase):  # pylint: disable=model-no-explicit-unicode
     """
     Stores data set in the Scope.preferences scope by an xmodule field
     """
@@ -373,10 +447,10 @@ class XModuleStudentPrefsField(XBlockFieldBase):  # lint-amnesty, pylint: disabl
     # The type of the block for these preferences
     module_type = BlockTypeKeyField(max_length=64, db_index=True)
 
-    student = models.ForeignKey(User, db_index=True, on_delete=models.CASCADE)
+    student = models.ForeignKey(User, db_index=True, on_delete=models.CASCADE)  # noqa: DJ012
 
 
-class XModuleStudentInfoField(XBlockFieldBase):  # lint-amnesty, pylint: disable=model-no-explicit-unicode
+class XModuleStudentInfoField(XBlockFieldBase):  # pylint: disable=model-no-explicit-unicode
     """
     Stores data set in the Scope.preferences scope by an xmodule field
     """
@@ -385,7 +459,7 @@ class XModuleStudentInfoField(XBlockFieldBase):  # lint-amnesty, pylint: disable
         app_label = "courseware"
         unique_together = (('student', 'field_name'),)
 
-    student = models.ForeignKey(User, db_index=True, on_delete=models.CASCADE)
+    student = models.ForeignKey(User, db_index=True, on_delete=models.CASCADE)  # noqa: DJ012
 
 
 class OfflineComputedGrade(models.Model):
@@ -400,7 +474,7 @@ class OfflineComputedGrade(models.Model):
     created = models.DateTimeField(auto_now_add=True, null=True, db_index=True)
     updated = models.DateTimeField(auto_now=True, db_index=True)
 
-    gradeset = models.TextField(null=True, blank=True)  # grades, stored as JSON
+    gradeset = models.TextField(null=True, blank=True)  # grades, stored as JSON  # noqa: DJ001
 
     class Meta:
         app_label = "courseware"
@@ -424,7 +498,7 @@ class OfflineComputedGradeLog(models.Model):
         get_latest_by = "created"
 
     course_id = CourseKeyField(max_length=255, db_index=True)
-    created = models.DateTimeField(auto_now_add=True, null=True, db_index=True)
+    created = models.DateTimeField(auto_now_add=True, null=True, db_index=True)  # noqa: DJ012
     seconds = models.IntegerField(default=0)  # seconds elapsed for computation
     nstudents = models.IntegerField(default=0)
 
@@ -537,7 +611,7 @@ class OrgDynamicUpgradeDeadlineConfiguration(OptOutDynamicUpgradeDeadlineMixin, 
     )
 
 
-class LastSeenCoursewareTimezone(models.Model):
+class LastSeenCoursewareTimezone(models.Model):  # noqa: DJ008
     """
     The timezone in the user's account is frequently not set.
     This model stores a user's recent timezone that can be used as a fallback
@@ -564,6 +638,7 @@ class FinancialAssistanceConfiguration(ConfigurationModel):
         help_text=_('Financial Assistance Backend API Base URL.')
     )
 
+    # pylint: disable-next=pii-invalid-no-pii-annotation  # field does not store user PII data, safe under OEP-30
     service_username = models.CharField(
         max_length=100,
         default='financial_assistance_service_user',

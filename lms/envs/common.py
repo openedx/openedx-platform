@@ -43,28 +43,30 @@ Conventions
 import os
 
 from corsheaders.defaults import default_headers as corsheaders_default_headers
-from path import Path as path
 from django.utils.translation import gettext_lazy as _
+from edx_django_utils.plugins import add_plugins, get_plugin_apps
 from enterprise.constants import (
+    DEFAULT_ENTERPRISE_ENROLLMENT_INTENTIONS_ROLE,
     ENTERPRISE_ADMIN_ROLE,
-    ENTERPRISE_LEARNER_ROLE,
     ENTERPRISE_CATALOG_ADMIN_ROLE,
     ENTERPRISE_DASHBOARD_ADMIN_ROLE,
     ENTERPRISE_ENROLLMENT_API_ADMIN_ROLE,
     ENTERPRISE_FULFILLMENT_OPERATOR_ROLE,
+    ENTERPRISE_LEARNER_ROLE,
+    ENTERPRISE_OPERATOR_ROLE,
     ENTERPRISE_REPORTING_CONFIG_ADMIN_ROLE,
     ENTERPRISE_SSO_ORCHESTRATOR_OPERATOR_ROLE,
-    ENTERPRISE_OPERATOR_ROLE,
-    SYSTEM_ENTERPRISE_PROVISIONING_ADMIN_ROLE,
     PROVISIONING_ENTERPRISE_CUSTOMER_ADMIN_ROLE,
     PROVISIONING_PENDING_ENTERPRISE_CUSTOMER_ADMIN_ROLE,
-    DEFAULT_ENTERPRISE_ENROLLMENT_INTENTIONS_ROLE,
+    SYSTEM_ENTERPRISE_PROVISIONING_ADMIN_ROLE,
 )
+from openedx_content.settings_api import openedx_content_backcompat_apps_to_install
+from path import Path as path
 
+from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType
 from openedx.core.lib.derived import Derived
-from openedx.envs.common import *  # pylint: disable=wildcard-import
-
 from openedx.core.lib.features_setting_proxy import FeaturesProxy
+from openedx.envs.common import *  # pylint: disable=wildcard-import  # noqa: F403
 
 # A proxy for feature flags stored in the settings namespace
 FEATURES = FeaturesProxy(globals())
@@ -95,6 +97,20 @@ DISPLAY_DEBUG_INFO_TO_STAFF = True
 DISPLAY_HISTOGRAMS_TO_STAFF = False  # For large courses this slows down courseware access for staff.
 
 REROUTE_ACTIVATION_EMAIL = False  # nonempty string = address for all activation emails
+
+# .. toggle_name: settings.ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Mount django-oauth-toolkit's self-service application- and
+#   token-management views (applications/, applications/register/, authorized_tokens/, etc.)
+#   under /_o/. These are disabled by default because they are gated by login only, which
+#   lets any authenticated user register an OAuth2 application (GHSA-877g-9m6g-mqrf). When
+#   enabled, the views are mounted but restricted to staff users. Operators should normally
+#   manage applications through Django admin or /api-admin/ and leave this off.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-12-11
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/security/advisories/GHSA-877g-9m6g-mqrf
+ENABLE_OAUTH2_PROVIDER_MANAGEMENT_UI = False
 
 ENABLE_DISCUSSION_HOME_PANEL = False
 
@@ -135,6 +151,16 @@ ENABLE_UNICODE_USERNAME = False
 # .. toggle_tickets: https://github.com/openedx/edx-platform/pull/829
 ENABLE_DJANGO_ADMIN_SITE = True
 ENABLE_LMS_MIGRATION = False
+
+# .. toggle_name: ENABLE_FORUM_DAILY_DIGEST
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Settings for forums/discussions to on/off daily digest
+#   feature. Set this to True if you want to enable users to subscribe and unsubscribe
+#   for daily digest. This setting enables deprecation of daily digest.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2020-03-09
+ENABLE_FORUM_DAILY_DIGEST = False
 
 # .. toggle_name: settings.ENABLE_MASQUERADE
 # .. toggle_implementation: DjangoSetting
@@ -196,10 +222,6 @@ HIDE_DASHBOARD_COURSES_UNTIL_ACTIVATED = False
 # .. toggle_tickets: https://github.com/openedx/edx-platform/commit/8f17e6ae9ed76fa75b3caf867b65ccb632cb6870
 ENABLE_STUDENT_HISTORY_VIEW = True
 
-# Turn on a page that lets staff enter Python code to be run in the
-# sandbox, for testing whether it's enabled properly.
-ENABLE_DEBUG_RUN_PYTHON = False
-
 # Enable instructor dash to submit background tasks
 ENABLE_INSTRUCTOR_BACKGROUND_TASKS = True
 
@@ -255,6 +277,16 @@ SKIP_EMAIL_VALIDATION = False
 # .. toggle_warning: The use case of this feature toggle is uncertain.
 ENABLE_COSMETIC_DISPLAY_PRICE = False
 
+# .. toggle_name: settings.ENABLE_FINANCIAL_ASSISTANCE_FORM
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: When enabled, exposes the financial assistance application form and its URL route,
+#   and shows the "financial assistance" course tool link for eligible learners.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2015-12-04
+# .. toggle_tickets: ECOM-2824
+ENABLE_FINANCIAL_ASSISTANCE_FORM = False
+
 # Automatically approve student identity verification attempts
 # .. toggle_name: settings.AUTOMATIC_VERIFY_STUDENT_IDENTITY_FOR_TESTING
 # .. toggle_implementation: DjangoSetting
@@ -300,6 +332,69 @@ ALLOW_WIKI_ROOT_ACCESS = True
 # .. toggle_creation_date: 2014-09-15
 ENABLE_THIRD_PARTY_AUTH = False
 
+# Third-party auth settings for python-social-auth
+# These are defined unconditionally; they only take effect when
+# AUTHENTICATION_BACKENDS includes social auth backends.
+
+# Where to send the user if there's an error during social authentication
+SOCIAL_AUTH_LOGIN_ERROR_URL = '/'
+# Where to send the user once social authentication is successful
+SOCIAL_AUTH_LOGIN_REDIRECT_URL = '/dashboard'
+# Disable sanitizing of redirect urls in social-auth since the platform
+# already does its own sanitization via the LOGIN_REDIRECT_WHITELIST setting.
+SOCIAL_AUTH_SANITIZE_REDIRECTS = False
+# Adding extra key value pair in the url query string for microsoft as per request
+SOCIAL_AUTH_AZUREAD_OAUTH2_AUTH_EXTRA_ARGUMENTS = {'msafed': 0}
+# Required so that we can use unmodified PSA OAuth2 backends:
+SOCIAL_AUTH_STRATEGY = 'common.djangoapps.third_party_auth.strategy.ConfigurationModelStrategy'
+# We let the user specify their email address during signup.
+SOCIAL_AUTH_PROTECTED_USER_FIELDS = ['email']
+# Disable exceptions by default for prod so you get redirect behavior
+# instead of a Django error page.
+SOCIAL_AUTH_RAISE_EXCEPTIONS = False
+# Clean username to make sure username is compatible with our system requirements
+SOCIAL_AUTH_CLEAN_USERNAME_FUNCTION = 'common.djangoapps.third_party_auth.models.clean_username'
+# Allow users to login using social auth even if their account is not verified yet
+SOCIAL_AUTH_INACTIVE_USER_LOGIN = True
+SOCIAL_AUTH_INACTIVE_USER_URL = '/auth/inactive'
+SOCIAL_AUTH_UUID_LENGTH = 10
+# Whitelisted URL query parameters retained in the pipeline session.
+FIELDS_STORED_IN_SESSION = ['auth_entry', 'next']
+
+# Computed setting: disable clean usernames check when unicode usernames are enabled
+SOCIAL_AUTH_CLEAN_USERNAMES = Derived(
+    lambda settings: not settings.ENABLE_UNICODE_USERNAME
+)
+
+# Social auth pipeline for third-party authentication.
+# Operators can override SOCIAL_AUTH_PIPELINE directly in their settings
+# to customize the pipeline.
+# Note: Enterprise pipeline steps (enterprise_associate_by_email, handle_enterprise_logistration)
+# are inserted dynamically via enterprise/settings/common.py plugin_settings().
+SOCIAL_AUTH_PIPELINE = [
+    'common.djangoapps.third_party_auth.pipeline.parse_query_params',
+    'social_core.pipeline.social_auth.social_details',
+    'social_core.pipeline.social_auth.social_uid',
+    'social_core.pipeline.social_auth.auth_allowed',
+    'social_core.pipeline.social_auth.social_user',
+    # No-op, kept so the step indexes of logins paused across an upgrade still line up.
+    # Remove it through a deprecation.
+    'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_login_api',
+    'common.djangoapps.third_party_auth.pipeline.associate_by_email_if_oauth',
+    'common.djangoapps.third_party_auth.pipeline.get_username',
+    'common.djangoapps.third_party_auth.pipeline.set_pipeline_timeout',
+    'common.djangoapps.third_party_auth.pipeline.ensure_user_information',
+    'social_core.pipeline.user.create_user',
+    'social_core.pipeline.social_auth.associate_user',
+    'social_core.pipeline.social_auth.load_extra_data',
+    'social_core.pipeline.user.user_details',
+    'common.djangoapps.third_party_auth.pipeline.user_details_force_sync',
+    'common.djangoapps.third_party_auth.pipeline.set_id_verification_status',
+    'common.djangoapps.third_party_auth.pipeline.set_logged_in_cookies',
+    'common.djangoapps.third_party_auth.pipeline.login_analytics',
+    'common.djangoapps.third_party_auth.pipeline.ensure_redirect_url_is_safe',
+]
+
 # Prevent concurrent logins per user
 PREVENT_CONCURRENT_LOGINS = True
 
@@ -327,13 +422,14 @@ ENABLE_COURSE_SORTING_BY_START_DATE = True
 
 # .. toggle_name: settings.ENABLE_COURSE_HOME_REDIRECT
 # .. toggle_implementation: DjangoSetting
-# .. toggle_default: True
-# .. toggle_description: When enabled, along with the ENABLE_MKTG_SITE feature toggle, users who attempt to access a
-#   course "about" page will be redirected to the course home url.
+# .. toggle_default: False
+# .. toggle_description: When enabled, users who attempt to access a course "about" page will be redirected to the
+#   course home url. Previously this only took effect when ENABLE_MKTG_SITE was also True; now it is the sole gate.
+#   Operators who relied on ENABLE_MKTG_SITE=True to activate this redirect should set this to True explicitly.
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2019-01-15
 # .. toggle_tickets: https://github.com/openedx/edx-platform/pull/19604
-ENABLE_COURSE_HOME_REDIRECT = True
+ENABLE_COURSE_HOME_REDIRECT = False
 
 # .. toggle_name: settings.ENABLE_COMBINED_LOGIN_REGISTRATION_FOOTER
 # .. toggle_implementation: DjangoSetting
@@ -413,7 +509,11 @@ LOG_POSTPAY_CALLBACKS = True
 # .. toggle_implementation: DjangoSetting
 # .. toggle_default: False
 # .. toggle_description: Set to True to enable custom certificate templates which are configured via Django admin.
-# .. toggle_warning: None
+#   Templates are rendered with Mako.
+# .. toggle_warning: Mako templates can run arbitrary Python on the LMS server. Any user who can add or change a
+#   certificate template in Django admin (the certificates.add_certificatetemplate and
+#   certificates.change_certificatetemplate permissions) can run code as the LMS process. Only grant those permissions
+#   to users you would trust with shell access to the LMS.
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2015-08-13
 # .. toggle_target_removal_date: None
@@ -695,10 +795,36 @@ ENABLE_CROSS_DOMAIN_CSRF_COOKIE = False
 # .. toggle_warning: Requires configuration of third party auth
 ENABLE_REQUIRE_THIRD_PARTY_AUTH = False
 
+# .. toggle_name: ENABLE_AUTO_GENERATED_USERNAME
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Set to True to enable auto-generation of usernames.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2024-02-20
+# .. toggle_warning: Changing this setting may affect user authentication, account management and discussions experience.
+ENABLE_AUTO_GENERATED_USERNAME = False
+
 # Specifies extra XBlock fields that should available when requested via the Course Blocks API
 # Should be a list of tuples of (block_type, field_name), where block_type can also be "*" for all block types.
 # e.g. COURSE_BLOCKS_API_EXTRA_FIELDS = [  ('course', 'other_course_settings'), ("problem", "weight")  ]
 COURSE_BLOCKS_API_EXTRA_FIELDS = []
+
+# .. setting_name: XBLOCK_NOAUTH_HANDLER_ALLOWLIST
+# .. setting_default: LTI 1.1 outcome handlers and the video transcript handler (see below)
+# .. setting_description: Dotted paths to the XBlock handler methods that may be called through the
+#     unauthenticated ``handler_noauth`` URL. Requests for any other handler on that URL get a 404. Handlers
+#     on this URL always run as an anonymous user, so each one must do its own authentication (for example, an
+#     OAuth signature from an LTI tool) or serve only public data. Paths name the class that defines the method,
+#     e.g. ``'my_package.blocks.MyXBlock.my_callback_handler'``. Paths that cannot be imported are skipped.
+XBLOCK_NOAUTH_HANDLER_ALLOWLIST = [
+    # LTI 1.1 tools posting grades back; these verify the OAuth1 body signature.
+    'xblock_lti.block.LTIBlock.grade_handler',
+    'xblock_lti.lti_2_util.LTI20BlockMixin.lti_2_0_result_rest_handler',
+    'lti_consumer.lti_xblock.LtiConsumerXBlock.outcome_service_handler',
+    'lti_consumer.lti_xblock.LtiConsumerXBlock.result_service_handler',
+    # Video transcripts, fetched without a session by the mobile apps.
+    'xblock_video.video_handlers.VideoStudentViewHandlers.transcript',
+]
 
 # Used for A/B testing
 DEFAULT_GROUPS = []
@@ -708,19 +834,41 @@ DEFAULT_GROUPS = []
 # .. setting_description: Sets the number of days after which the gradebook will freeze following the course's end.
 GRADEBOOK_FREEZE_DAYS = 30
 
+# .. setting_name: SUBMISSION_HISTORY_MAX_ENTRIES
+# .. setting_default: 20
+# .. setting_description: The most entries the staff "Submission history" view shows on one page for a learner and
+#   problem, most recent first. A page always shows at least one entry, even if this is 0. None means no limit on
+#   the number of entries. See also SUBMISSION_HISTORY_MAX_STATE_SIZE.
+SUBMISSION_HISTORY_MAX_ENTRIES = 20
+
+# .. setting_name: SUBMISSION_HISTORY_MAX_STATE_SIZE
+# .. setting_default: 10000000
+# .. setting_description: The most problem state, in characters, that the staff "Submission history" view loads
+#   across the entries of one page. Each entry holds the learner's whole state for the problem, and rendering it takes
+#   several times its size in memory, so a long history of a large state could otherwise run a web worker out of
+#   memory. A page always shows at least one entry, even if its state alone is larger.
+SUBMISSION_HISTORY_MAX_STATE_SIZE = 10_000_000
+
 RETRY_CALENDAR_SYNC_EMAIL_MAX_ATTEMPTS = 5
 
 ############################# SET PATH INFORMATION #############################
 
 PROJECT_ROOT = path(__file__).abspath().dirname().dirname()  # /edx-platform/lms
-NODE_MODULES_ROOT = REPO_ROOT / "node_modules"
+REPO_ROOT = PROJECT_ROOT.dirname()
+COMMON_ROOT = REPO_ROOT / "common"
+OPENEDX_ROOT = REPO_ROOT / "openedx"
+XMODULE_ROOT = REPO_ROOT / "xmodule"
+ENV_ROOT = REPO_ROOT.dirname()  # virtualenv dir /edx-platform is in
+COURSES_ROOT = ENV_ROOT / "data"
+NODE_MODULES_ROOT = REPO_ROOT / "node_modules"  # noqa: F405
+MEDIA_ROOT = ENV_ROOT / "media_root"
 
 # Where to look for a status message
-STATUS_MESSAGE_PATH = ENV_ROOT / "status_message.json"
+STATUS_MESSAGE_PATH = ENV_ROOT / "status_message.json"  # noqa: F405
 
 ############################ Global Database Configuration #####################
 
-DATABASE_ROUTERS.append('edx_django_utils.db.read_replica.ReadReplicaRouter')
+DATABASE_ROUTERS.append('edx_django_utils.db.read_replica.ReadReplicaRouter')  # noqa: F405
 
 ################################## DJANGO OAUTH TOOLKIT #######################################
 
@@ -777,10 +925,10 @@ TPA_AUTOMATIC_LOGOUT_ENABLED = False
 
 ################################## TEMPLATE CONFIGURATION #####################################
 
-MAKO_TEMPLATE_DIRS_BASE = lms_mako_template_dirs_base
+MAKO_TEMPLATE_DIRS_BASE = lms_mako_template_dirs_base  # noqa: F405
 
-CONTEXT_PROCESSORS.remove('django.contrib.messages.context_processors.messages')
-CONTEXT_PROCESSORS[5:5] = [
+CONTEXT_PROCESSORS.remove('django.contrib.messages.context_processors.messages')  # noqa: F405
+CONTEXT_PROCESSORS[5:5] = [  # noqa: F405
     # Added for django-wiki
     'django.template.context_processors.media',
     'django.template.context_processors.tz',
@@ -793,12 +941,16 @@ CONTEXT_PROCESSORS[5:5] = [
     # Timezone processor (sends language and time_zone preference)
     'lms.djangoapps.courseware.context_processor.user_timezone_locale_prefs',
 ]
-CONTEXT_PROCESSORS += [
+CONTEXT_PROCESSORS += [  # noqa: F405
     # Mobile App processor (Detects if request is from the mobile app)
     'lms.djangoapps.mobile_api.context_processor.is_from_mobile_app',
 
     # Context processor necessary for the survey report message appear on the admin site
     'openedx.features.survey_report.context_processors.admin_extra_context',
+
+    # Third-party auth context processors for social_django
+    'social_django.context_processors.backends',
+    'social_django.context_processors.login_redirect',
 ]
 
 DEFAULT_TEMPLATE_ENGINE_DIRS = Derived(lambda settings: settings.TEMPLATES[0]['DIRS'][:])
@@ -821,15 +973,18 @@ ELASTICSEARCH_INDEX_PREFIX = ""
 
 EDX_API_KEY = None
 
-LOGIN_REDIRECT_URL = EDX_ROOT_URL + '/login'
-LOGIN_URL = EDX_ROOT_URL + '/login'
+LOGIN_REDIRECT_URL = EDX_ROOT_URL + '/login'  # noqa: F405
+LOGIN_URL = EDX_ROOT_URL + '/login'  # noqa: F405
 
 CERT_QUEUE = 'test-pull'
 
 ALTERNATE_WORKER_QUEUES = 'cms'
 
-DATA_DIR = '/edx/var/edxapp/data'
-
+# .. setting_name: MAINTENANCE_BANNER_TEXT
+# .. setting_default: None
+# .. setting_description: Specifies the text that is rendered on the maintenance banner.
+# .. setting_warning: Depends on the `open_edx_util.display_maintenance_warning` waffle switch.
+#   The banner is only rendered when the switch is activated.
 MAINTENANCE_BANNER_TEXT = None
 
 # Set certificate issued date format. It supports all formats supported by
@@ -851,7 +1006,7 @@ LMS_SEGMENT_KEY = None
 
 DEBUG_TRACK_LOG = False
 
-TRACKING_IGNORE_URL_PATTERNS += [r'^/segmentio/event', r'^/performance']
+TRACKING_IGNORE_URL_PATTERNS += [r'^/segmentio/event', r'^/performance']  # noqa: F405
 
 TRACKING_SEGMENTIO_WEBHOOK_SECRET = None
 TRACKING_SEGMENTIO_ALLOWED_TYPES = ['track']
@@ -878,8 +1033,8 @@ COURSE_LISTINGS = {}
 
 ############# ModuleStore Configuration ##########
 
-CONTENTSTORE['DOC_STORE_CONFIG']['password'] = 'password'
-CONTENTSTORE['DOC_STORE_CONFIG']['read_preference'] = 'SECONDARY_PREFERRED'
+CONTENTSTORE['DOC_STORE_CONFIG']['password'] = 'password'  # noqa: F405
+CONTENTSTORE['DOC_STORE_CONFIG']['read_preference'] = 'SECONDARY_PREFERRED'  # noqa: F405
 
 MODULESTORE_BRANCH = 'published-only'
 
@@ -887,31 +1042,6 @@ HOSTNAME_MODULESTORE_DEFAULT_MAPPINGS = {}
 MONGODB_LOG = {}
 
 #################### Python sandbox ############################################
-
-CODE_JAIL = {
-    # from https://github.com/openedx/codejail/blob/master/codejail/django_integration.py#L24, '' should be same as None
-    'python_bin': '/edx/app/edxapp/venvs/edxapp-sandbox/bin/python',
-    # User to run as in the sandbox.
-    'user': 'sandbox',
-
-    # Configurable limits.
-    'limits': {
-        # How many CPU seconds can jailed code use?
-        'CPU': 1,
-        # Limit the memory of the jailed process to something high but not
-        # infinite (512MiB in bytes)
-        'VMEM': 536870912,
-        # Time in seconds that the jailed process has to run.
-        'REALTIME': 3,
-        'PROXY': 0,
-    },
-
-    # Overrides to default configurable 'limits' (above).
-    # Keys should be course run ids (or, in the special case of code running
-    # on the /debug/run_python page, the key is 'debug_run_python').
-    # Values should be dictionaries that look like 'limits'.
-    "limit_overrides": {},
-}
 
 # .. setting_name: PYTHON_LIB_FILENAME
 # .. setting_default: python_lib.zip
@@ -921,10 +1051,6 @@ CODE_JAIL = {
 PYTHON_LIB_FILENAME = 'python_lib.zip'
 
 ############################### DJANGO BUILT-INS ###############################
-
-# django-session-cookie middleware
-DCS_SESSION_COOKIE_SAMESITE = 'None'
-DCS_SESSION_COOKIE_SAMESITE_FORCE_ALL = True
 
 # LMS base
 LMS_BASE = 'localhost:18000'
@@ -956,9 +1082,9 @@ ACTIVATION_EMAIL_FROM_ADDRESS = ''
 
 # Static content
 STATIC_URL = '/static/'
-STATIC_ROOT = os.environ.get('STATIC_ROOT_LMS', ENV_ROOT / "staticfiles")
+STATIC_ROOT = os.environ.get('STATIC_ROOT_LMS', ENV_ROOT / "staticfiles")  # noqa: F405
 
-STATICFILES_DIRS.insert(2, NODE_MODULES_ROOT / "@edx")
+STATICFILES_DIRS.insert(2, NODE_MODULES_ROOT / "@edx")  # noqa: F405
 
 # Guidelines for translators
 TRANSLATORS_GUIDE = 'https://docs.openedx.org/en/latest/translators/index.html'
@@ -1117,7 +1243,6 @@ MIDDLEWARE = [
 
     # Various monitoring middleware
     'edx_django_utils.monitoring.CachedCustomMonitoringMiddleware',
-    'edx_django_utils.monitoring.CodeOwnerMonitoringMiddleware',
     'edx_django_utils.monitoring.CookieMonitoringMiddleware',
     'edx_django_utils.monitoring.DeploymentMonitoringMiddleware',
     'edx_django_utils.monitoring.FrontendMonitoringMiddleware',
@@ -1182,7 +1307,6 @@ MIDDLEWARE = [
     'django.middleware.locale.LocaleMiddleware',
 
     'lms.djangoapps.discussion.django_comment_client.utils.ViewNameMiddleware',
-    'codejail.django_integration.ConfigureCodeJailMiddleware',
 
     # for expiring inactive sessions
     'openedx.core.djangoapps.session_inactivity_timeout.middleware.SessionInactivityTimeout',
@@ -1211,13 +1335,16 @@ MIDDLEWARE = [
     # Handles automatically storing user ids in django-simple-history tables when possible.
     'simple_history.middleware.HistoryRequestMiddleware',
 
+    # Third-party auth exception handling for social auth redirects
+    'common.djangoapps.third_party_auth.middleware.ExceptionMiddleware',
+
     # This must be last
     'openedx.core.djangoapps.site_configuration.middleware.SessionCookieDomainOverrideMiddleware',
 ]
 
 ############################### PIPELINE #######################################
 
-PIPELINE['JS_COMPRESSOR'] = 'pipeline.compressors.uglifyjs.UglifyJSCompressor'
+PIPELINE['JS_COMPRESSOR'] = 'pipeline.compressors.uglifyjs.UglifyJSCompressor'  # noqa: F405
 
 from openedx.core.lib.rooted_paths import rooted_glob  # pylint: disable=wrong-import-position
 
@@ -1287,7 +1414,7 @@ discussion_js = (
     rooted_glob(PROJECT_ROOT / 'static', 'js/customwmd.js') +
     rooted_glob(PROJECT_ROOT / 'static', 'js/mathjax_accessible.js') +
     rooted_glob(PROJECT_ROOT / 'static', 'js/mathjax_delay_renderer.js') +
-    sorted(rooted_glob(COMMON_ROOT / 'static', 'common/js/discussion/**/*.js'))
+    sorted(rooted_glob(COMMON_ROOT / 'static', 'common/js/discussion/**/*.js'))  # noqa: F405
 )
 
 discussion_vendor_js = [
@@ -1361,7 +1488,7 @@ credit_web_view_js = [
     'js/src/logger.js',
 ]
 
-PIPELINE['STYLESHEETS'] = {
+PIPELINE['STYLESHEETS'] = {  # noqa: F405
     'style-vendor': {
         'source_filenames': [
             'css/vendor/font-awesome.css',
@@ -1499,7 +1626,7 @@ lms_application_js = [
     'js/main.js',
 ]
 
-PIPELINE['JAVASCRIPT'] = {
+PIPELINE['JAVASCRIPT'] = {  # noqa: F405
     'base_application': {
         'source_filenames': base_application_js,
         'output_filename': 'js/lms-base-application.js',
@@ -1605,7 +1732,6 @@ REQUIRE_JS_PATH_OVERRIDES = {
     'js/groups/discussions_management/discussions_dashboard_factory':
         'js/discussions_management/views/discussions_dashboard_factory.js',
     'draggabilly': 'js/vendor/draggabilly.js',
-    'hls': 'common/js/vendor/hls.js'
 }
 
 ############################ SERVICE_VARIANT ##################################
@@ -1681,7 +1807,7 @@ BULK_EMAIL_RETRY_DELAY_BETWEEN_SENDS = 0.02
 ############################# Email Opt In ####################################
 
 # Minimum age for organization-wide email opt in
-EMAIL_OPTIN_MINIMUM_AGE = PARENTAL_CONSENT_AGE_LIMIT
+EMAIL_OPTIN_MINIMUM_AGE = PARENTAL_CONSENT_AGE_LIMIT  # noqa: F405
 
 ################################### APPS ######################################
 
@@ -1779,7 +1905,7 @@ INSTALLED_APPS = [
     # User tours
     'lms.djangoapps.user_tours',
 
-    # New (Learning-Core-based) XBlock runtime
+    # New XBlock runtime, based on openedx_content
     'openedx.core.djangoapps.xblock.apps.LmsXBlockAppConfig',
 
     # Student support tools
@@ -1949,14 +2075,13 @@ INSTALLED_APPS = [
     'lms.djangoapps.course_goals.apps.CourseGoalsConfig',
 
     # Tagging
-    'openedx_tagging.core.tagging.apps.TaggingConfig',
+    'openedx_tagging',
     'openedx.core.djangoapps.content_tagging',
 
     # Features
     'openedx.features.calendar_sync',
     'openedx.features.course_bookmarks',
     'openedx.features.course_experience',
-    'openedx.features.enterprise_support.apps.EnterpriseSupportConfig',
     'openedx.features.course_duration_limits',
     'openedx.features.content_type_gating',
     'openedx.features.discounts',
@@ -1969,7 +2094,8 @@ INSTALLED_APPS = [
     'django_filters',
 
     # API Documentation
-    'drf_yasg',
+    'drf_spectacular',
+    'drf_spectacular_sidecar',
 
     # edx-drf-extensions
     'csrf.apps.CsrfAppConfig',  # Enables frontend apps to retrieve CSRF tokens.
@@ -2017,20 +2143,27 @@ INSTALLED_APPS = [
     # Notifications
     'openedx.core.djangoapps.notifications',
 
+    # Authz
+    'openedx.core.djangoapps.authz',
+
     'openedx_events',
 
-    # Learning Core Apps, used by v2 content libraries (content_libraries app)
-    "openedx_learning.apps.authoring.collections",
-    "openedx_learning.apps.authoring.components",
-    "openedx_learning.apps.authoring.contents",
-    "openedx_learning.apps.authoring.publishing",
-    "openedx_learning.apps.authoring.units",
-    "openedx_learning.apps.authoring.subsections",
-    "openedx_learning.apps.authoring.sections",
+    # Core models to represent courses
+    "openedx_catalog",
+
+    # Competency criteria and student progress models
+    "openedx_learning",
+
+    # Core apps that power libraries
+    "openedx_content",
+    *openedx_content_backcompat_apps_to_install(),
+
+    # Stores course Files in openedx_content (the replacement for the legacy contentstore)
+    "openedx.core.djangoapps.contentstore_shim",
 ]
 
 # Add LMS specific optional apps
-OPTIONAL_APPS += [
+OPTIONAL_APPS += [  # noqa: F405
     # Channel Integrations Apps
     ('channel_integrations.integrated_channel', None),
     ('channel_integrations.degreed2', None),
@@ -2045,35 +2178,37 @@ OPTIONAL_APPS += [
     ('django_object_actions', None),  # https://github.com/crccheck/django-object-actions
 ]
 
-add_optional_apps(OPTIONAL_APPS, INSTALLED_APPS)
+add_optional_apps(OPTIONAL_APPS, INSTALLED_APPS)  # noqa: F405
 
-######################### Django Rest Framework ########################
-
-SWAGGER_SETTINGS = {
-    'DEFAULT_INFO': 'openedx.core.apidocs.api_info',
-    'DEEP_LINKING': True,
+###################### drf-spectacular (LMS enrollment schema) ######################
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'LMS Enrollment API',
+    'VERSION': '0.1.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'PREPROCESSING_HOOKS': ['lms.lib.spectacular.lms_api_filter'],
+    # Mark legacy slashless enrollment addresses deprecated. The enum hook is
+    # drf-spectacular's default, restated because setting this key replaces
+    # the default list.
+    'POSTPROCESSING_HOOKS': [
+        'drf_spectacular.hooks.postprocess_schema_enums',
+        'lms.lib.spectacular.lms_mark_legacy_paths_deprecated',
+        'openedx.core.apidocs.untag_deprecated_operations',
+    ],
+    # Stripped from each path to derive its tags and operationId, so changing
+    # it renames every operationId. Paths themselves are emitted in full.
+    'SCHEMA_PATH_PREFIX': '/api/enrollment',
+    # Serve the Swagger UI and ReDoc assets from drf-spectacular-sidecar rather
+    # than drf-spectacular's default unpinned jsdelivr CDN URLs, keeping them
+    # self-hosted and version-pinned as the drf-yasg bundles were.
+    'SWAGGER_UI_DIST': 'SIDECAR',
+    'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
+    'REDOC_DIST': 'SIDECAR',
+    # SERVERS is environment-specific (LMS_ROOT_URL differs per env) and is
+    # set in devstack.py / production.py.
 }
+# The colliding legacy Enrollment v2 address gets a distinct operationId (lms/lib/spectacular.py).
+REST_FRAMEWORK['DEFAULT_SCHEMA_CLASS'] = 'lms.lib.spectacular.LmsAutoSchema'  # noqa: F405
 
-######################### MARKETING SITE ###############################
-
-MKTG_URL_LINK_MAP.update({
-    'ABOUT': 'about',
-    'CONTACT': 'contact',
-    'FAQ': 'help',
-    'COURSES': 'courses',
-    'ROOT': 'root',
-    'TOS': 'tos',
-    'HONOR': 'honor',  # If your site does not have an honor code, simply delete this line.
-    'TOS_AND_HONOR': 'edx-terms-service',
-    'PRIVACY': 'privacy',
-    'PRESS': 'press',
-    'BLOG': 'blog',
-    'DONATE': 'donate',
-    'SITEMAP.XML': 'sitemap_xml',
-
-    # Verified Certificates
-    'WHAT_IS_VERIFIED_CERT': 'verified-certificate',
-})
 
 STATIC_TEMPLATE_VIEW_DEFAULT_FILE_EXTENSION = 'html'
 
@@ -2091,7 +2226,7 @@ ENTITLEMENT_EXPIRED_ALERT_PERIOD = 90
 
 ############################# SOCIAL MEDIA SHARING #############################
 # Social Media Sharing on Student Dashboard
-SOCIAL_SHARING_SETTINGS.update({
+SOCIAL_SHARING_SETTINGS.update({  # noqa: F405
     'FACEBOOK_BRAND': None,
     'CERTIFICATE_FACEBOOK_TEXT': None,
     'TWITTER_BRAND': None,
@@ -2401,7 +2536,6 @@ ACCOUNT_VISIBILITY_CONFIGURATION["admin_fields"] = (
         "secondary_email_enabled",
         "year_of_birth",
         "phone_number",
-        "activation_key",
         "pending_name_change",
     ]
 )
@@ -2472,9 +2606,11 @@ FIELD_OVERRIDE_PROVIDERS = ()
 # require student context.
 MODULESTORE_FIELD_OVERRIDE_PROVIDERS = ('openedx.features.content_type_gating.'
                                         'field_override.ContentTypeGatingFieldOverride',)
+# .. setting_name: HOMEPAGE_COURSE_MAX
+# .. setting_default: None
+# .. setting_description: Controls the maximum number of courses displayed on the LMS homepage.
+#    If set to None, all available courses will be shown.
 
-# Sets the maximum number of courses listed on the homepage
-# If set to None, all courses will be listed on the homepage
 HOMEPAGE_COURSE_MAX = None
 
 # .. setting_name: COURSE_MEMBER_API_ENROLLMENT_LIMIT
@@ -2529,7 +2665,7 @@ NOTIFICATION_EMAIL_EDX_LOGO = "templates/credit_notifications/edx-logo-header.pn
 ################################ Settings for JWTs ################################
 
 # Allows JWT authentication to find the LMS user id for verification
-EDX_DRF_EXTENSIONS['VERIFY_LMS_USER_ID_PROPERTY_NAME'] = 'id'
+EDX_DRF_EXTENSIONS['VERIFY_LMS_USER_ID_PROPERTY_NAME'] = 'id'  # noqa: F405
 
 ################################ Settings for rss_proxy ################################
 
@@ -2550,16 +2686,22 @@ CCX_MAX_STUDENTS_ALLOWED = 200
 FINANCIAL_ASSISTANCE_MIN_LENGTH = 1250
 FINANCIAL_ASSISTANCE_MAX_LENGTH = 2500
 
-#### Registration form extension. ####
-# Only used if combined login/registration is enabled.
-# This can be used to add fields to the registration page.
-# It must be a path to a valid form, in dot-separated syntax.
-# IE: custom_form_app.forms.RegistrationExtensionForm
-# Note: If you want to use a model to store the results of the form, you will
-# need to add the model's app to the ADDL_INSTALLED_APPS array in your
-# lms.yml file.
+##### User Profile Extension #####
 
-REGISTRATION_EXTENSION_FORM = None
+# PROFILE_EXTENSION_FORM is a Django ModelForm used to add extended user
+# fields to the platform. This setting integrates these fields into both
+# the registration form and the account settings api.
+
+# Usage:
+# - Set this to the dot-separated path of a valid ModelForm class.
+#   Example: PROFILE_EXTENSION_FORM = 'my_custom_app.forms.ExtendedProfileForm'
+#
+# Requirements:
+# 1. Linked Model: The form must be based on a model with a OneToOneField to
+#    the User (typically named 'user').
+# 2. Installed Apps: Ensure the app containing your model is included in
+#    the ADDL_INSTALLED_APPS array.
+PROFILE_EXTENSION_FORM = None
 
 # Identifier included in the User Agent from Open edX mobile apps.
 MOBILE_APP_USER_AGENT_REGEXES = [
@@ -2733,19 +2875,37 @@ RATELIMIT_RATE = '120/m'
 GENERAL_RECOMMENDATION = {}
 
 ############## Settings for Microfrontends  #########################
-# If running a Gradebook container locally,
-# modify lms/envs/private.py to give it a non-null value
-WRITABLE_GRADEBOOK_URL = None
+# The URLs of apps served by the frontend site default to their path on it; see FRONTEND_SITE_URL
+# in openedx/envs/common.py.
+
+# .. setting_name: WRITABLE_GRADEBOOK_URL
+# .. setting_default: FRONTEND_SITE_URL + "/gradebook", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based gradebook.
+WRITABLE_GRADEBOOK_URL = frontend_site_url("/gradebook")  # noqa: F405
 # .. setting_name: PROFILE_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/profile/u/", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based profile page.
 # .. setting_warning: Also set site's ENABLE_PROFILE_MICROFRONTEND and
 #     learner_profile.redirect_to_microfrontend waffle flag
-PROFILE_MICROFRONTEND_URL = None
+PROFILE_MICROFRONTEND_URL = frontend_site_url("/profile/u/")  # noqa: F405
 ORDER_HISTORY_MICROFRONTEND_URL = None
 
-AUTHN_MICROFRONTEND_URL = None
-AUTHN_MICROFRONTEND_DOMAIN = None
+# .. setting_name: AUTHN_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/authn", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based login and registration pages.
+AUTHN_MICROFRONTEND_URL = frontend_site_url("/authn")  # noqa: F405
+# .. setting_name: AUTHN_MICROFRONTEND_DOMAIN
+# .. setting_default: AUTHN_MICROFRONTEND_URL without its scheme, or None when
+#     AUTHN_MICROFRONTEND_URL is not set
+# .. setting_description: AUTHN_MICROFRONTEND_URL without the scheme, used to build the links in
+#     password reset and account recovery emails.
+# AUTHN_MICROFRONTEND_URL is defined above this setting, so it already has its final value when
+# this one is derived.
+AUTHN_MICROFRONTEND_DOMAIN = Derived(
+    lambda settings: (
+        settings.AUTHN_MICROFRONTEND_URL.split("://", 1)[-1] if settings.AUTHN_MICROFRONTEND_URL else None
+    )
+)
 PROGRAM_CONSOLE_MICROFRONTEND_URL = None
 # .. setting_name: ORA_GRADING_MICROFRONTEND_URL
 # .. setting_default: None
@@ -2765,14 +2925,22 @@ ORA_MICROFRONTEND_URL = None
 # .. setting_default: None
 # .. setting_description: Base URL of the exams dashboard micro-frontend for instructors.
 EXAMS_DASHBOARD_MICROFRONTEND_URL = None
-# .. setting_name: CATALOG_MICROFRONTEND_URL
-# .. setting_default: None
-# .. setting_description: Base URL of the micro-frontend-based course catalog page.
-CATALOG_MICROFRONTEND_URL = None
 # .. setting_name: INSTRUCTOR_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/instructor-dashboard", or None when FRONTEND_SITE_URL
+#   is not set
 # .. setting_description: Base URL of the micro-frontend-based instructor app.
-INSTRUCTOR_MICROFRONTEND_URL = None
+INSTRUCTOR_MICROFRONTEND_URL = frontend_site_url("/instructor-dashboard")  # noqa: F405
+# .. setting_name: CCX_COACH_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/ccx-coach", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based CCX Coach app. The CCX Coach
+#   experience is served by the Instructor Dashboard MFE; the CCX Coach v2 API uses this to
+#   build absolute tab URLs returned in the course metadata payload.
+CCX_COACH_MICROFRONTEND_URL = frontend_site_url("/ccx-coach")  # noqa: F405
+# .. setting_name: COMMUNICATIONS_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/communications", or None when FRONTEND_SITE_URL is
+#   not set
+# .. setting_description: Base URL of the micro-frontend-based communications app.
+COMMUNICATIONS_MICROFRONTEND_URL = frontend_site_url("/communications")  # noqa: F405
 # .. setting_name: DISCUSSION_SPAM_URLS
 # .. setting_default: []
 # .. setting_description: Urls to filter from discussion content to avoid spam
@@ -2865,6 +3033,7 @@ ENFORCE_SESSION_EMAIL_MATCH = False
 # Note that all settings are actually defined by the plugin
 # pylint: disable=wrong-import-position
 from openedx.core.djangoapps.ace_common.settings import common as ace_common_settings
+
 ACE_ROUTING_KEY = ace_common_settings.ACE_ROUTING_KEY
 
 ############### Settings for facebook ##############################
@@ -2878,8 +3047,6 @@ USER_STATE_BATCH_SIZE = 5000
 
 ############## Plugin Django Apps #########################
 
-from edx_django_utils.plugins import get_plugin_apps, add_plugins  # pylint: disable=wrong-import-position,wrong-import-order
-from openedx.core.djangoapps.plugins.constants import ProjectType, SettingsType  # pylint: disable=wrong-import-position
 INSTALLED_APPS.extend(get_plugin_apps(ProjectType.LMS))
 add_plugins(__name__, ProjectType.LMS, SettingsType.COMMON)
 
@@ -2947,18 +3114,6 @@ IS_ELIGIBLE_FOR_FINANCIAL_ASSISTANCE_URL = '/core/api/course_eligibility/'
 FINANCIAL_ASSISTANCE_APPLICATION_STATUS_URL = "/core/api/financial_assistance_application/status/"
 CREATE_FINANCIAL_ASSISTANCE_APPLICATION_URL = '/core/api/financial_assistance_applications'
 
-# .. toggle_name: ENABLE_MFE_CONFIG_API
-# .. toggle_implementation: DjangoSetting
-# .. toggle_default: False
-# .. toggle_description: Set to True to enable MFE Config API. This is disabled by
-#   default.
-# .. toggle_use_cases: open_edx
-# .. toggle_creation_date: 2022-05-20
-# .. toggle_target_removal_date: None
-# .. toggle_warnings: None
-# .. toggle_tickets: None
-ENABLE_MFE_CONFIG_API = False
-
 # .. setting_name: MFE_CONFIG
 # .. setting_implementation: DjangoSetting
 # .. setting_default: {}
@@ -2998,6 +3153,25 @@ MFE_CONFIG = {}
 # .. setting_use_cases: open_edx
 # .. setting_creation_date: 2022-08-05
 MFE_CONFIG_OVERRIDES = {}
+
+# .. setting_name: FRONTEND_SITE_CONFIG
+# .. setting_implementation: DjangoSetting
+# .. setting_default: {}
+# .. setting_description: Frontend site configuration in frontend-base's native camelCase
+#   format.  Unlike MFE_CONFIG, values here require no translation and are passed through
+#   to the /api/frontend_site_config/v1/ endpoint as-is, at the highest precedence (overriding any
+#   values translated from MFE_CONFIG).
+#   See https://github.com/openedx/frontend-base/blob/main/types.ts for the expected
+#   SiteConfig schema.
+#   Example: {
+#     "externalRoutes": [
+#       {"role": "learnerDashboard", "url": "https://courses.example.com/dashboard"}
+#     ],
+#     "logoutUrl": "https://courses.example.com/logout"
+#   }
+# .. setting_use_cases: open_edx
+# .. setting_creation_date: 2026-04-04
+FRONTEND_SITE_CONFIG = {}
 
 # .. setting_name: MFE_CONFIG_API_CACHE_TIMEOUT
 # .. setting_default: 60*5
@@ -3044,7 +3218,7 @@ DISABLED_ORGS_FOR_PROGRAM_NUDGE = []
 def _should_send_certificate_events(settings):
     return settings.SEND_LEARNING_CERTIFICATE_LIFECYCLE_EVENTS_TO_BUS
 
-EVENT_BUS_PRODUCER_CONFIG.update({
+EVENT_BUS_PRODUCER_CONFIG.update({  # noqa: F405
     'org.openedx.learning.certificate.created.v1': {
         'learning-certificate-lifecycle':
             {'event_key_field': 'certificate.course.course_key', 'enabled': Derived(_should_send_certificate_events)},

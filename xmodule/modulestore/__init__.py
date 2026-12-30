@@ -15,21 +15,22 @@ from operator import itemgetter
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from opaque_keys.edx.keys import AssetKey, CourseKey
-from opaque_keys.edx.locations import Location  # For import backwards compatibility
+from opaque_keys.edx.keys import AssetKey, CourseKey  # noqa: F401
+from opaque_keys.edx.locations import Location  # For import backwards compatibility  # noqa: F401
 from sortedcontainers import SortedKeyList
 from xblock.core import XBlock
-from xblock.plugin import default_select
+from xblock.plugin import default_select  # noqa: F401
 from xblock.runtime import Mixologist
 
 # The below import is not used within this module, but ir is still needed becuase
 # other modules are imorting EdxJSONEncoder from here
-from openedx.core.lib.json_utils import EdxJSONEncoder
+from openedx.core.lib.json_utils import EdxJSONEncoder  # noqa: F401
 from xmodule.assetstore import AssetMetadata
 from xmodule.errortracker import make_error_tracker
+from xmodule.util.deprecation import deprecated
 from xmodule.util.misc import get_library_or_course_attribute
 
-from .exceptions import InsufficientSpecificationError, InvalidLocationError
+from .exceptions import InsufficientSpecificationError, InvalidLocationError  # noqa: F401
 
 log = logging.getLogger('edx.modulestore')
 
@@ -74,7 +75,7 @@ class ModuleStoreEnum:
     class Branch:
         """
         Branch constants to use for stores, such as Mongo, that have only 2 branches: DRAFT and PUBLISHED
-        Note: These values are taken from server configuration settings, so should not be changed without alerting DevOps  # lint-amnesty, pylint: disable=line-too-long
+        Note: These values are taken from server configuration settings, so should not be changed without alerting DevOps  # pylint: disable=line-too-long
         """
         draft_preferred = 'draft-preferred'
         published_only = 'published-only'
@@ -222,7 +223,7 @@ class BulkOperationsMixin:
                 # Shortcut: check basic equivalence for cases where org/course/run might be None.
                 key_library = get_library_or_course_attribute(key)
                 course_library = get_library_or_course_attribute(course_key)
-                if (key == course_key) or (  # lint-amnesty, pylint: disable=too-many-boolean-expressions
+                if (key == course_key) or (  # pylint: disable=too-many-boolean-expressions
                         (key.org and key.org.lower() == course_key.org.lower()) and
                         (key_library and key_library.lower() == course_library.lower()) and
                         (key.run and key.run.lower() == course_key.run.lower())
@@ -253,7 +254,7 @@ class BulkOperationsMixin:
 
         Implementing classes must override this method; otherwise, the bulk operations are a noop
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     def _begin_bulk_operation(self, course_key, ignore_case=False):
         """
@@ -275,7 +276,7 @@ class BulkOperationsMixin:
 
         Implementing classes must override this method; otherwise, the bulk operations are a noop
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     def _end_bulk_operation(self, structure_key, emit_signals=True, ignore_case=False):
         """
@@ -286,38 +287,43 @@ class BulkOperationsMixin:
         if not bulk_ops_record.active:
             return
 
-        # Send the pre-publish signal within the context of the bulk operation.
-        # Writes performed by signal handlers will be persisted when the bulk
-        # operation ends.
-        if emit_signals and bulk_ops_record.is_root:
-            self.send_pre_publish_signal(bulk_ops_record, structure_key)
+        is_root = bulk_ops_record.is_root
+        try:
+            # Send the pre-publish signal within the context of the bulk operation.
+            # Writes performed by signal handlers will be persisted when the bulk
+            # operation ends.
+            if emit_signals and is_root:
+                self.send_pre_publish_signal(bulk_ops_record, structure_key)
 
-        bulk_ops_record.unnest()
+            bulk_ops_record.unnest()
 
-        # If this wasn't the outermost context, then don't close out the
-        # bulk operation.
-        if bulk_ops_record.active:
-            return
+            # If this wasn't the outermost context, then don't close out the
+            # bulk operation.
+            if bulk_ops_record.active:
+                return
 
-        dirty = self._end_outermost_bulk_operation(bulk_ops_record, structure_key)  # lint-amnesty, pylint: disable=assignment-from-no-return
+            dirty = self._end_outermost_bulk_operation(bulk_ops_record, structure_key)  # pylint: disable=assignment-from-no-return
 
-        # The bulk op has ended. However, the signal tasks below still need to use the
-        # built-up bulk op information (if the signals trigger tasks in the same thread).
-        # So re-nest until the signals are sent.
-        bulk_ops_record.nest()
+            # The bulk op has ended. However, the signal tasks below still need to use the
+            # built-up bulk op information (if the signals trigger tasks in the same thread).
+            # So re-nest until the signals are sent.
+            bulk_ops_record.nest()
 
-        if dirty:
-            # Call any "on commit" callback, regardless of if this was "published" or is still draft:
-            bulk_ops_record.call_commit_callbacks()
-            # Call any "on publish" handlers - emit_signals is usually false for draft-only changes:
-            if emit_signals:
-                self.send_bulk_published_signal(bulk_ops_record, structure_key)
-                self.send_bulk_library_updated_signal(bulk_ops_record, structure_key)
+            if dirty:
+                # Call any "on commit" callback, regardless of if this was "published" or is still draft:
+                bulk_ops_record.call_commit_callbacks()
+                # Call any "on publish" handlers - emit_signals is usually false for draft-only changes:
+                if emit_signals:
+                    self.send_bulk_published_signal(bulk_ops_record, structure_key)
+                    self.send_bulk_library_updated_signal(bulk_ops_record, structure_key)
 
-        # Signals are sent. Now unnest and clear the bulk op for good.
-        bulk_ops_record.unnest()
-
-        self._clear_bulk_ops_record(structure_key)
+            # Signals are sent. Now unnest and clear the bulk op for good.
+            bulk_ops_record.unnest()
+        finally:
+            # Clear the outermost record even if a signal or the write failed. The record lives on the
+            # thread, so if it stayed, the next bulk operation on this course would pick up its cache.
+            if is_root:
+                self._clear_bulk_ops_record(structure_key)
 
     def on_commit_changes_to(self, course_key, fn):
         """
@@ -507,7 +513,7 @@ class BlockData:
         return self.asides
 
     def __repr__(self):
-        return ("{classname}(fields={self.fields}, "
+        return ("{classname}(fields={self.fields}, "  # noqa: UP032
                 "block_type={self.block_type}, "
                 "definition={self.definition}, "
                 "definition_loaded={self.definition_loaded}, "
@@ -537,10 +543,10 @@ class IncorrectlySortedList(Exception):
     """
     Thrown when calling find() on a SortedAssetList not sorted by filename.
     """
-    pass  # lint-amnesty, pylint: disable=unnecessary-pass
+    pass  # pylint: disable=unnecessary-pass
 
 
-class SortedAssetList(SortedKeyList):  # lint-amnesty, pylint: disable=abstract-method
+class SortedAssetList(SortedKeyList):  # pylint: disable=abstract-method
     """
     List of assets that is sorted based on an asset attribute.
     """
@@ -585,9 +591,17 @@ class SortedAssetList(SortedKeyList):  # lint-amnesty, pylint: disable=abstract-
         self.add(metadata_to_insert)
 
 
+ASSET_METADATA_DEPRECATION_MESSAGE = (
+    "Asset metadata in the modulestore is deprecated and will be removed. It is never populated by Studio; "
+    "use xmodule.contentstore.django.contentstore() to access course assets instead."
+)
+
+
 class ModuleStoreAssetBase:
     """
     The methods for accessing assets and their metadata
+
+    The asset metadata methods are deprecated; use ``contentstore()`` to access course assets instead.
     """
     def _find_course_asset(self, asset_key):
         """
@@ -602,12 +616,13 @@ class ModuleStoreAssetBase:
             - AssetMetadata[] for all assets of the given asset_key's type
             - the index of asset in list (None if asset does not exist)
         """
-        course_assets = self._find_course_assets(asset_key.course_key)  # lint-amnesty, pylint: disable=no-member
+        course_assets = self._find_course_assets(asset_key.course_key)  # pylint: disable=no-member
         all_assets = SortedAssetList(iterable=course_assets.setdefault(asset_key.block_type, []))
         idx = all_assets.find(asset_key)
 
         return course_assets, idx
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def find_asset_metadata(self, asset_key, **kwargs):
         """
         Find the metadata for a particular course asset.
@@ -627,7 +642,8 @@ class ModuleStoreAssetBase:
         mdata.from_storable(all_assets[asset_idx])
         return mdata
 
-    def get_all_asset_metadata(self, course_key, asset_type, start=0, maxresults=-1, sort=None, **kwargs):  # lint-amnesty, pylint: disable=unused-argument
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
+    def get_all_asset_metadata(self, course_key, asset_type, start=0, maxresults=-1, sort=None, **kwargs):  # pylint: disable=unused-argument
         """
         Returns a list of asset metadata for all assets of the given asset_type in the course.
 
@@ -644,7 +660,7 @@ class ModuleStoreAssetBase:
         Returns:
             List of AssetMetadata objects.
         """
-        course_assets = self._find_course_assets(course_key)  # lint-amnesty, pylint: disable=no-member
+        course_assets = self._find_course_assets(course_key)  # pylint: disable=no-member
 
         # Determine the proper sort - with defaults of ('displayname', SortOrder.ascending).
         key_func = None
@@ -658,7 +674,7 @@ class ModuleStoreAssetBase:
         if asset_type is None:
             # Add assets of all types to the sorted list.
             all_assets = SortedAssetList(iterable=[], key=key_func)
-            for asset_type, val in course_assets.items():  # lint-amnesty, pylint: disable=redefined-argument-from-local
+            for asset_type, val in course_assets.items():  # pylint: disable=redefined-argument-from-local  # noqa: B007
                 all_assets.update(val)
         else:
             # Add assets of a single type to the sorted list.
@@ -714,7 +730,7 @@ class ModuleStoreAssetWriteInterface(ModuleStoreAssetBase):
         for asset_md in asset_metadata_list:
             if asset_md.asset_id.course_key != course_key:
                 # pylint: disable=logging-format-interpolation
-                log.warning("Asset's course {} does not match other assets for course {} - not saved.".format(
+                log.warning("Asset's course {} does not match other assets for course {} - not saved.".format(  # noqa: UP032  # pylint: disable=line-too-long
                     asset_md.asset_id.course_key, course_key
                 ))
                 continue
@@ -725,6 +741,7 @@ class ModuleStoreAssetWriteInterface(ModuleStoreAssetBase):
             all_assets.insert_or_update(asset_md)
         return assets_by_type
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def save_asset_metadata(self, asset_metadata, user_id, import_only):
         """
         Saves the asset metadata for a particular course's asset.
@@ -739,6 +756,7 @@ class ModuleStoreAssetWriteInterface(ModuleStoreAssetBase):
         """
         raise NotImplementedError()
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def save_asset_metadata_list(self, asset_metadata_list, user_id, import_only):
         """
         Saves a list of asset metadata for a particular course's asset.
@@ -753,18 +771,21 @@ class ModuleStoreAssetWriteInterface(ModuleStoreAssetBase):
         """
         raise NotImplementedError()
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def set_asset_metadata_attrs(self, asset_key, attrs, user_id):
         """
         Base method to over-ride in modulestore.
         """
         raise NotImplementedError()
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def delete_asset_metadata(self, asset_key, user_id):
         """
         Base method to over-ride in modulestore.
         """
         raise NotImplementedError()
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def set_asset_metadata_attr(self, asset_key, attr, value, user_id):
         """
         Add/set the given attr on the asset at the given location. Value can be any type which pymongo accepts.
@@ -781,6 +802,7 @@ class ModuleStoreAssetWriteInterface(ModuleStoreAssetBase):
         """
         return self.set_asset_metadata_attrs(asset_key, {attr: value}, user_id)
 
+    @deprecated(ASSET_METADATA_DEPRECATION_MESSAGE)
     def copy_all_asset_metadata(self, source_course_key, dest_course_key, user_id):
         """
         Copy all the course assets from source_course_key to dest_course_key.
@@ -793,7 +815,7 @@ class ModuleStoreAssetWriteInterface(ModuleStoreAssetBase):
             dest_course_key (CourseKey): identifier of course to copy to
             user_id (int): user ID copying the asset metadata
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
 
 class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
@@ -807,7 +829,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         """
         Returns True if usage_key exists in this ModuleStore.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_item(self, usage_key, depth=0, using_descriptor_system=None, **kwargs):
@@ -827,7 +849,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
             in the request. The depth is counted in the number of calls to
             get_children() to cache. None indicates to cache all descendents
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_course_errors(self, course_key):
@@ -841,7 +863,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         Args:
             course_key (:class:`.CourseKey`): The course to check for errors
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_items(self, course_id, qualifiers=None, **kwargs):
@@ -852,7 +874,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
 
         location: Something that can be passed to Location
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     def _block_matches(self, block, qualifiers):
         """
@@ -937,7 +959,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
 
         This key may represent a course that doesn't exist in this modulestore.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def make_course_usage_key(self, course_key):
@@ -945,7 +967,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         Return a valid :class:`~opaque_keys.edx.keys.UsageKey` for this modulestore
         that matches the supplied course_key.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_courses(self, **kwargs):
@@ -955,7 +977,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         will efficiently apply a filter so that only the courses of the specified
         ORG in the CourseKey will be fetched.
         '''
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_course(self, course_id, depth=0, **kwargs):
@@ -963,7 +985,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         Look for a specific course by its id (:class:`CourseKey`).
         Returns the course block, or None if not found.
         '''
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def has_course(self, course_id, ignore_case=False, **kwargs):
@@ -974,7 +996,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
             ignore_case (boolean): some modulestores are case-insensitive. Use this flag
                 to search for whether a potentially conflicting course exists in that case.
         '''
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_parent_location(self, location, **kwargs):
@@ -982,7 +1004,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         Find the location that is the parent of this location in this
         course.  Needed for path_to_location().
         '''
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_orphans(self, course_key, **kwargs):
@@ -991,7 +1013,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         usually orphaned. NOTE: may include xblocks which still have references via xblocks which don't
         use children to point to their dependents.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_errored_courses(self):
@@ -999,7 +1021,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         Return a dictionary of course_dir -> [(msg, exception_str)], for each
         course_dir where course loading failed.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_modulestore_type(self, course_id):
@@ -1007,7 +1029,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         Returns a type which identifies which modulestore is servicing the given
         course_id. The return can be either "xml" (for XML based courses) or "mongo" for MongoDB backed courses
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def get_courses_for_wiki(self, wiki_slug, **kwargs):
@@ -1016,21 +1038,21 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         :param wiki_slug: the course wiki root slug
         :return: list of course keys
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def has_published_version(self, xblock):
         """
         Returns true if this xblock exists in the published course regardless of whether it's up to date
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def close_connections(self):
         """
         Closes any open connections to the underlying databases
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @contextmanager
     def bulk_operations(self, course_id, emit_signals=True, ignore_case=False):    # pylint: disable=unused-argument
@@ -1047,7 +1069,7 @@ class ModuleStoreRead(ModuleStoreAssetBase, metaclass=ABCMeta):
         This method is intended for use by tests and administrative commands, and not
         to be run during server startup.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
 
 class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclass=ABCMeta):
@@ -1070,7 +1092,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
         :raises VersionConflictError: if org, course, run, and version_guid given and the current
         version head != version_guid and force is not True. (only applicable to version tracking stores)
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def delete_item(self, location, user_id, **kwargs):
@@ -1089,7 +1111,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
         :raises VersionConflictError: if org, course, run, and version_guid given and the current
         version head != version_guid and force is not True. (only applicable to version tracking stores)
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def create_course(self, org, course, run, user_id, fields=None, **kwargs):
@@ -1106,7 +1128,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
 
         Returns: a CourseBlock
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def create_item(self, user_id, course_key, block_type, block_id=None, fields=None, **kwargs):
@@ -1125,7 +1147,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
             fields (dict): A dictionary specifying initial values for some or all fields
                 in the newly created block
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def clone_course(self, source_course_id, dest_course_id, user_id, fields=None):
@@ -1142,7 +1164,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
             ItemNotFoundError: if the source course doesn't exist (or any of its xblocks aren't found)
             DuplicateItemError: if the destination course already exists (with content in some cases)
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def delete_course(self, course_key, user_id, **kwargs):
@@ -1154,7 +1176,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
             course_key (CourseKey): which course to delete
             user_id: id of the user deleting the course
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
     @abstractmethod
     def _drop_database(self, database=True, collections=True, connections=True):
@@ -1169,7 +1191,7 @@ class ModuleStoreWrite(ModuleStoreRead, ModuleStoreAssetWriteInterface, metaclas
 
         If connections is True, then close the connection to the database as well.
         """
-        pass  # lint-amnesty, pylint: disable=unnecessary-pass
+        pass  # pylint: disable=unnecessary-pass
 
 
 # pylint: disable=abstract-method
@@ -1177,7 +1199,7 @@ class ModuleStoreReadBase(BulkOperationsMixin, ModuleStoreRead):
     """
     Implement interface functionality that can be shared.
     """
-    def __init__(  # lint-amnesty, pylint: disable=unused-argument
+    def __init__(  # pylint: disable=unused-argument
         self,
         contentstore=None,
         doc_store_config=None,  # ignore if passed up
@@ -1317,7 +1339,7 @@ class ModuleStoreWriteBase(ModuleStoreReadBase, ModuleStoreWrite):
             result[field.scope][field_name] = value
         return result
 
-    def create_course(self, org, course, run, user_id, fields=None, runtime=None, **kwargs):  # lint-amnesty, pylint: disable=arguments-differ
+    def create_course(self, org, course, run, user_id, fields=None, runtime=None, **kwargs):  # pylint: disable=arguments-differ
         """
         Creates any necessary other things for the course as a side effect and doesn't return
         anything useful. The real subclass should call this before it returns the course.
@@ -1338,7 +1360,7 @@ class ModuleStoreWriteBase(ModuleStoreReadBase, ModuleStoreWrite):
             continue_version=True,
         )
 
-    def clone_course(self, source_course_id, dest_course_id, user_id, fields=None, **kwargs):  # lint-amnesty, pylint: disable=unused-argument
+    def clone_course(self, source_course_id, dest_course_id, user_id, fields=None, **kwargs):  # pylint: disable=unused-argument
         """
         This base method just copies the assets. The lower level impls must do the actual cloning of
         content.
@@ -1391,7 +1413,7 @@ class ModuleStoreWriteBase(ModuleStoreReadBase, ModuleStoreWrite):
             fields (dict): A dictionary specifying initial values for some or all fields
                 in the newly created block
         """
-        item = self.create_item(user_id, parent_usage_key.course_key, block_type, block_id=block_id, fields=fields, **kwargs)  # lint-amnesty, pylint: disable=line-too-long
+        item = self.create_item(user_id, parent_usage_key.course_key, block_type, block_id=block_id, fields=fields, **kwargs)  # pylint: disable=line-too-long
         parent = self.get_item(parent_usage_key)
         parent.children.append(item.location)
         self.update_item(parent, user_id)
@@ -1425,3 +1447,10 @@ class ModuleStoreWriteBase(ModuleStoreReadBase, ModuleStoreWrite):
         """
         if self.signal_handler:
             self.signal_handler.send("item_deleted", usage_key=usage_key, user_id=user_id)
+
+    def _emit_pre_item_delete_signal(self, usage_key, user_id):
+        """
+        Helper method used to emit the pre_item_delete signal.
+        """
+        if self.signal_handler:
+            self.signal_handler.send("pre_item_delete", usage_key=usage_key, user_id=user_id)

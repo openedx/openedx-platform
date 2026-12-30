@@ -10,12 +10,20 @@ from django.test.client import RequestFactory
 
 from common.djangoapps.student.tests.factories import UserFactory
 from openedx.core.djangoapps.content.block_structure.api import clear_course_from_cache
-from xmodule.modulestore import ModuleStoreEnum  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.modulestore.tests.django_utils import SharedModuleStoreTestCase  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.modulestore.tests.factories import SampleCourseFactory, check_mongo_calls  # lint-amnesty, pylint: disable=wrong-import-order
-from xmodule.modulestore.tests.sample_courses import BlockInfo  # lint-amnesty, pylint: disable=wrong-import-order
+from openedx.core.djangolib.testing.utils import AUTHZ_TABLES
+from xmodule.modulestore import ModuleStoreEnum  # pylint: disable=wrong-import-order
+from xmodule.modulestore.tests.django_utils import (
+    SharedModuleStoreTestCase,  # pylint: disable=wrong-import-order
+)
+from xmodule.modulestore.tests.factories import (  # pylint: disable=wrong-import-order
+    SampleCourseFactory,
+    check_mongo_calls,
+)
+from xmodule.modulestore.tests.sample_courses import BlockInfo  # pylint: disable=wrong-import-order
 
 from ..api import get_blocks
+
+QUERY_COUNT_TABLE_IGNORELIST = AUTHZ_TABLES
 
 
 class TestGetBlocks(SharedModuleStoreTestCase):
@@ -53,6 +61,21 @@ class TestGetBlocks(SharedModuleStoreTestCase):
         assert str(self.html_block.location) not in blocks['blocks']
         vertical_block = self.store.get_item(self.course.id.make_usage_key('vertical', 'vertical_x1a'))
         assert str(vertical_block.location) in blocks['blocks']
+
+    def test_include_urls(self):
+        """
+        include_urls=False leaves out the URL fields, and doesn't change anything else.
+        """
+        url_fields = {'lms_web_url', 'legacy_web_url', 'student_view_url'}
+        with_urls = get_blocks(self.request, self.course.location, self.user)
+        without_urls = get_blocks(self.request, self.course.location, self.user, include_urls=False)
+
+        assert without_urls['root'] == with_urls['root']
+        assert without_urls['blocks'].keys() == with_urls['blocks'].keys()
+        for block_id, block in with_urls['blocks'].items():
+            assert url_fields <= block.keys()
+            expected = {key: value for key, value in block.items() if key not in url_fields}
+            assert without_urls['blocks'][block_id] == expected
 
     def test_access_before_api_transformer_order(self):
         """
@@ -141,7 +164,7 @@ class TestGetBlocksVideoUrls(SharedModuleStoreTestCase):
         self.request = RequestFactory().get("/dummy")
         self.request.user = self.user
 
-    @patch('xmodule.video_block.VideoBlock.student_view_data')
+    @patch('xblock_video.VideoBlock.student_view_data')
     def test_video_urls_rewrite(self, video_data_patch):
         """
         Verify the video blocks returned have their URL re-written for
@@ -196,7 +219,7 @@ class TestGetBlocksQueryCountsBase(SharedModuleStoreTestCase):
         get_blocks on the given course.
         """
         with check_mongo_calls(expected_mongo_queries):
-            with self.assertNumQueries(expected_sql_queries):
+            with self.assertNumQueries(expected_sql_queries, table_ignorelist=QUERY_COUNT_TABLE_IGNORELIST):
                 get_blocks(self.request, course.location, self.user)
 
 
@@ -212,11 +235,11 @@ class TestGetBlocksQueryCounts(TestGetBlocksQueryCountsBase):
         self._get_blocks(
             course,
             expected_mongo_queries=0,
-            expected_sql_queries=14,
+            expected_sql_queries=16,
         )
 
     @ddt.data(
-        (ModuleStoreEnum.Type.split, 2, 24),
+        (ModuleStoreEnum.Type.split, 2, 25),
     )
     @ddt.unpack
     def test_query_counts_uncached(self, store_type, expected_mongo_queries, num_sql_queries):

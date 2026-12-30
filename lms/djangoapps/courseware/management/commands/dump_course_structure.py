@@ -24,8 +24,8 @@ from django.core.management.base import BaseCommand, CommandError
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
 from xblock.fields import Scope
+from xblock_discussion import DiscussionXBlock
 
-from xmodule.discussion_block import DiscussionXBlock
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.inheritance import compute_inherited_metadata, own_metadata
 
@@ -33,7 +33,7 @@ FILTER_LIST = ['xml_attributes']
 INHERITED_FILTER_LIST = ['children', 'xml_attributes']
 
 
-class Command(BaseCommand):  # lint-amnesty, pylint: disable=missing-class-docstring
+class Command(BaseCommand):  # pylint: disable=missing-class-docstring
     help = dedent(__doc__).strip()
 
     def add_arguments(self, parser):
@@ -60,7 +60,7 @@ class Command(BaseCommand):  # lint-amnesty, pylint: disable=missing-class-docst
         try:
             course_key = CourseKey.from_string(options['course_id'])
         except InvalidKeyError:
-            raise CommandError("Invalid course_id")  # lint-amnesty, pylint: disable=raise-missing-from
+            raise CommandError("Invalid course_id")  # pylint: disable=raise-missing-from  # noqa: B904
 
         course = store.get_course(course_key)
         if course is None:
@@ -116,7 +116,7 @@ def dump_block(block, destination=None, inherited=False, defaults=False):
             else:
                 return field.values != field.default
 
-        inherited_metadata = {field.name: field.read_json(block) for field in block.fields.values() if is_inherited(field)}  # lint-amnesty, pylint: disable=line-too-long
+        inherited_metadata = {field.name: field.read_json(block) for field in block.fields.values() if is_inherited(field)}  # pylint: disable=line-too-long
         destination[str(block.location)]['inherited_metadata'] = inherited_metadata
 
     for child in block.get_children():

@@ -2,11 +2,9 @@
 <%namespace name='static' file='../static_content.html'/>
 
 <%
-  import hashlib
   import copy
   import json
   from xmodule.modulestore import EdxJSONEncoder
-  hlskey = hashlib.md5(str(module.location).encode('utf-8')).hexdigest()
 %>
 
 ## js templates
@@ -15,25 +13,45 @@
         <%static:include path="js/${template_name}.underscore" />
     </script>
 % endfor
-% for template_name in ["metadata-number-entry", "metadata-string-entry", "metadata-option-entry", "metadata-option-public-access", "metadata-list-entry", "metadata-dict-entry", "metadata-file-uploader-entry", "metadata-file-uploader-item"]:
+% for template_name in ["metadata-number-entry", "metadata-string-entry", "metadata-option-entry", "metadata-list-entry", "metadata-dict-entry", "metadata-file-uploader-entry", "metadata-file-uploader-item"]:
     <script id="${template_name}" type="text/template">
         <%static:include path="js/${template_name}.underscore" />
     </script>
 % endfor
 
-<% showHighLevelSource='source_code' in editable_metadata_fields and editable_metadata_fields['source_code']['explicitly_set'] and enable_latex_compiler %>
 <% metadata_field_copy = copy.copy(editable_metadata_fields) %>
 ## Delete 'source_code' field (if it exists) so metadata editor view does not attempt to render it.
 % if 'source_code' in editable_metadata_fields:
-    ## source-edit.html needs access to the 'source_code' value, so delete from a copy.
+    ## Delete it from a copy, so the original fields aren't changed.
     <% del metadata_field_copy['source_code'] %>
 % endif
 
-% if showHighLevelSource:
-    <div class="launch-latex-compiler">
-      <a href="#hls-modal-${hlskey}" id="hls-trig-${hlskey}">${_("Launch Latex Source Compiler")}</a>
+## It is used to display a warning if a block (i.e. a LibraryContentBlock) uses the deprecated
+## legacy libraries feature.
+% if show_deprecated_warning:
+    <div class="wrapper wrapper-alert wrapper-alert-warning is-shown" role="alert">
+      <div class="alert announcement">
+        <span class="feedback-symbol fa fa-warning" aria-hidden="true"></span>
+        <span class="sr">${_("Warning")}</span>
+        <div class="copy">
+          <h2 class="title deprecated-title title-3 warning-heading-text">
+            ${_("You are creating content in a deprecated format.")}
+          </h2>
+          <p>
+            ${_(
+              "Legacy libraries will be unsupported in Willow. Any content you create in a"
+              " legacy library will soon need to be migrated. Consider using the "
+            )}
+            % if libraries_list_url:
+                <a href="${library_url}" target="_blank">${_("Libraries feature")}</a>
+            % else:
+                ${_("Libraries feature")}
+            % endif
+            ${_(" instead.")}
+          </p>
+        </div>
+      </div>
     </div>
-    <%include file="source-edit.html" />
 % endif
 
 <div class="wrapper-comp-settings metadata_edit" id="settings-tab" data-metadata='${json.dumps(metadata_field_copy, cls=EdxJSONEncoder) | h}'></div>

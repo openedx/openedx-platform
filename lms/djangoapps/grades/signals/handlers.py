@@ -3,13 +3,17 @@ Grades related signals.
 """
 import json
 from contextlib import contextmanager
+from contextvars import ContextVar
 from logging import getLogger
 
 from django.dispatch import receiver
-from opaque_keys.edx.keys import CourseKey, LearningContextKey, UsageKey
 from opaque_keys import InvalidKeyError
-from openedx_events.learning.signals import EXTERNAL_GRADER_SCORE_SUBMITTED
-from openedx_events.learning.signals import EXAM_ATTEMPT_REJECTED, EXAM_ATTEMPT_VERIFIED
+from opaque_keys.edx.keys import CourseKey, LearningContextKey, UsageKey
+from openedx_events.learning.signals import (
+    EXAM_ATTEMPT_REJECTED,
+    EXAM_ATTEMPT_VERIFIED,
+    EXTERNAL_GRADER_SCORE_SUBMITTED,
+)
 from submissions.models import score_reset, score_set
 from xblock.scorable import ScorableXBlockMixin, Score
 
@@ -21,12 +25,12 @@ from lms.djangoapps.courseware.model_data import get_score, set_score
 from lms.djangoapps.grades.tasks import (
     RECALCULATE_GRADE_DELAY_SECONDS,
     recalculate_course_and_subsection_grades_for_user,
-    recalculate_subsection_grade_v3
+    recalculate_subsection_grade_v3,
 )
 from openedx.core.djangoapps.course_groups.signals.signals import COHORT_MEMBERSHIP_UPDATED
-from openedx.core.djangoapps.signals.signals import (  # lint-amnesty, pylint: disable=wrong-import-order
+from openedx.core.djangoapps.signals.signals import (  # pylint: disable=wrong-import-order
     COURSE_GRADE_NOW_FAILED,
-    COURSE_GRADE_NOW_PASSED
+    COURSE_GRADE_NOW_PASSED,
 )
 from openedx.core.lib.grade_utils import is_score_higher_or_equal
 from xmodule.modulestore.django import modulestore
@@ -41,10 +45,16 @@ from .signals import (
     PROBLEM_WEIGHTED_SCORE_CHANGED,
     SCORE_PUBLISHED,
     SUBSECTION_OVERRIDE_CHANGED,
-    SUBSECTION_SCORE_CHANGED
+    SUBSECTION_SCORE_CHANGED,
 )
 
 log = getLogger(__name__)
+
+# The submissions signals that the two handlers below should ignore on the
+# current thread. We do this instead of disconnecting the receivers because
+# receivers are shared by every thread in the process, so disconnecting one
+# also drops the scores that other requests save in the meantime.
+_suppressed_submissions_signals = ContextVar('suppressed_submissions_signals', default=frozenset())
 
 
 @receiver(score_set, dispatch_uid='submissions_score_set_handler')
@@ -63,6 +73,8 @@ def submissions_score_set_handler(sender, **kwargs):  # pylint: disable=unused-a
       - 'course_id': unicode,
       - 'item_id': unicode
     """
+    if score_set in _suppressed_submissions_signals.get():
+        return
     points_possible = kwargs['points_possible']
     points_earned = kwargs['points_earned']
     course_id = kwargs['course_id']
@@ -101,6 +113,8 @@ def submissions_score_reset_handler(sender, **kwargs):  # pylint: disable=unused
       - 'course_id': unicode,
       - 'item_id': unicode
     """
+    if score_reset in _suppressed_submissions_signals.get():
+        return
     course_id = kwargs['course_id']
     usage_id = kwargs['item_id']
     user = user_by_anonymous_id(kwargs['anonymous_user_id'])
@@ -124,26 +138,20 @@ def submissions_score_reset_handler(sender, **kwargs):  # pylint: disable=unused
 @contextmanager
 def disconnect_submissions_signal_receiver(signal):
     """
-    Context manager to be used for temporarily disconnecting edx-submission's set or reset signal.
+    Context manager to be used for temporarily ignoring edx-submission's set or reset signal.
 
     Clear Student State on ORA problems currently results in a set->reset signal pair getting fired
     from submissions which leads to tasks being enqueued, one of which can never succeed. This context manager
-    fixes the issue by disconnecting the "set" handler during the clear_state operation.
+    fixes the issue by skipping the "set" handler during the clear_state operation, only in the current thread.
     """
-    if signal == score_set:
-        handler = submissions_score_set_handler
-        dispatch_uid = 'submissions_score_set_handler'
-    else:
-        if signal != score_reset:
-            raise ValueError("This context manager only handles score_set and score_reset signals.")
-        handler = submissions_score_reset_handler
-        dispatch_uid = 'submissions_score_reset_handler'
+    if signal not in (score_set, score_reset):
+        raise ValueError("This context manager only handles score_set and score_reset signals.")
 
-    signal.disconnect(dispatch_uid=dispatch_uid)
+    token = _suppressed_submissions_signals.set(_suppressed_submissions_signals.get() | {signal})
     try:
         yield
     finally:
-        signal.connect(handler, dispatch_uid=dispatch_uid)
+        _suppressed_submissions_signals.reset(token)
 
 
 @receiver(SCORE_PUBLISHED)
@@ -162,7 +170,7 @@ def score_published_handler(sender, block, user, raw_earned, raw_possible, only_
             if not is_score_higher_or_equal(prev_raw_earned, prev_raw_possible, raw_earned, raw_possible):
                 update_score = False
                 log.warning(
-                    "Grades: Rescore is not higher than previous: "
+                    "Grades: Rescore is not higher than previous: "  # noqa: UP032
                     "user: {}, block: {}, previous: {}/{}, new: {}/{} ".format(
                         user, block.location, prev_raw_earned, prev_raw_possible, raw_earned, raw_possible,
                     )
@@ -417,7 +425,6 @@ def handle_external_grader_score(signal, sender, score, **kwargs):
 
     # pylint: disable=broad-exception-caught
     try:
-        # Use our new function instead of load_single_xblock
         # NOTE: Importing this at module level causes a circular import because
         # score_render → block_render → grades signals → back into this module.
         # Keeping it inside the handler avoids that by loading it only when needed.
@@ -427,7 +434,7 @@ def handle_external_grader_score(signal, sender, score, **kwargs):
                                                    usage_key,
                                                    course=course)
 
-        # Call the handler method (mirroring the original xqueue_callback)
+        # Pass the grader's result to the problem's score_update handler
         instance.handle_ajax('score_update', data)
 
         # Save any state changes

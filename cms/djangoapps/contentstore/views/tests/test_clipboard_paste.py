@@ -5,23 +5,25 @@ APIs.
 """
 import ddt
 from opaque_keys.edx.keys import UsageKey
-from rest_framework.test import APIClient
+from openedx_content import models_api as content_models
+from openedx_content.api import signals as content_signals
 from openedx_events.content_authoring.signals import (
     LIBRARY_BLOCK_DELETED,
     XBLOCK_CREATED,
     XBLOCK_DELETED,
     XBLOCK_UPDATED,
 )
-from openedx_events.tests.utils import OpenEdxEventsTestMixin
-from openedx_tagging.core.tagging.models import Tag
+from openedx_events.testing import OpenEdxEventsTestMixin
+from openedx_tagging.models import ObjectTag, Tag
 from organizations.models import Organization
-from xmodule.modulestore.django import contentstore, modulestore
-from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase, upload_file_to_course, ImmediateOnCommitMixin
-from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, ToyCourseFactory, LibraryFactory
+from rest_framework.test import APIClient
 
 from cms.djangoapps.contentstore.utils import reverse_usage_url
 from openedx.core.djangoapps.content_libraries import api as library_api
 from openedx.core.djangoapps.content_tagging import api as tagging_api
+from xmodule.modulestore.django import contentstore, modulestore
+from xmodule.modulestore.tests.django_utils import ImmediateOnCommitMixin, ModuleStoreTestCase, upload_file_to_course
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory, LibraryFactory, ToyCourseFactory
 
 CLIPBOARD_ENDPOINT = "/api/content-staging/v1/clipboard/"
 XBLOCK_ENDPOINT = "/xblock/"
@@ -255,16 +257,19 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
                 tags=["tag_1", "tag_2"],
             )
 
-        # Tag our blocks using a taxonomy that isn't enabled for any orgs -- these tags won't be pasted
+        # Tag our blocks using a taxonomy that isn't enabled for any orgs -- these tags won't be pasted.
         taxonomy_no_org = tagging_api.create_taxonomy("test_taxonomy_no_org", "Test Taxonomy No Org")
         Tag.objects.create(taxonomy=taxonomy_no_org, value="tag_1")
         Tag.objects.create(taxonomy=taxonomy_no_org, value="tag_2")
+        # We have to temporarily make it apply to "all orgs", then we can apply the tags then change back to "no orgs":
+        tagging_api.set_taxonomy_orgs(taxonomy_no_org, all_orgs=True)
         for object_key in all_block_keys.values():
             tagging_api.tag_object(
                 object_id=str(object_key),
                 taxonomy=taxonomy_no_org,
                 tags=["tag_1", "tag_2"],
             )
+        tagging_api.set_taxonomy_orgs(taxonomy_no_org, all_orgs=False, orgs=[])
 
         return all_block_keys
 
@@ -280,8 +285,28 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
             dest_chapter = BlockFactory.create(parent=dest_course, category='chapter', display_name='Section')
             dest_sequential = BlockFactory.create(parent=dest_chapter, category='sequential', display_name='Subsection')
 
-        # Copy the unit
         unit_key = source_block_keys['vertical']
+
+        # Disable a taxonomy; disabled is not archived, so its tags are still pasted.
+        taxonomy_disabled = tagging_api.create_taxonomy(
+            "test_taxonomy_disabled",
+            "Test Taxonomy Disabled",
+            export_id="DISABLED",
+        )
+        tagging_api.set_taxonomy_orgs(taxonomy_disabled, all_orgs=True)
+        tagging_api.add_tag_to_taxonomy(taxonomy_disabled, "tag_1")
+        tagging_api.tag_object(object_id=str(unit_key), taxonomy=taxonomy_disabled, tags=["tag_1"])
+        taxonomy_disabled.enabled = False
+        taxonomy_disabled.save()
+
+        # Archive one of the unit's object tags, to test that it isn't pasted.
+        ObjectTag.objects.filter(
+            object_id=str(unit_key),
+            taxonomy__export_id='ALL_ORGS',
+            _value='tag_2',
+        ).update(archived=True)
+
+        # Copy the unit
         copy_response = client.post(CLIPBOARD_ENDPOINT, {"usage_key": str(unit_key)}, format="json")
         assert copy_response.status_code == 200
 
@@ -298,9 +323,15 @@ class ClipboardPasteTestCase(ModuleStoreTestCase):
 
         # Only tags from the taxonomy that is associated with the dest org should be copied
         tags = list(tagging_api.get_object_tags(str(dest_unit_key)))
-        assert len(tags) == 2
+        assert len(tags) == 1
         assert str(tags[0]) == f'<ObjectTag> {dest_unit_key}: test_taxonomy=tag_1'
-        assert str(tags[1]) == f'<ObjectTag> {dest_unit_key}: test_taxonomy=tag_2'
+
+        # get_object_tags() hides the disabled taxonomy, so read the rows directly.
+        disabled_values = ObjectTag.objects.filter(
+            object_id=str(dest_unit_key),
+            taxonomy__export_id="DISABLED",
+        ).values_list("_value", flat=True)
+        assert list(disabled_values) == ["tag_1"]
 
         # Ensure that the pasted child blocks were tagged too.
         dest_tags, _ = tagging_api.get_all_object_tags(dest_course.id)
@@ -405,6 +436,7 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
     Test Clipboard Paste functionality with a "new" (as of Sumac) library
     """
     ENABLED_OPENEDX_EVENTS = [
+        content_signals.ENTITIES_DRAFT_CHANGED.event_type,  # Required for library events to work
         LIBRARY_BLOCK_DELETED.event_type,
         XBLOCK_CREATED.event_type,
         XBLOCK_DELETED.event_type,
@@ -491,7 +523,8 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
             assert object_tag.is_copied
 
         # If we delete the upstream library block...
-        library_api.delete_library_block(self.lib_block_key)
+        with self.captureOnCommitCallbacks(execute=True):  # make event handlers fire now, within TestCase transaction
+            library_api.delete_library_block(self.lib_block_key)
 
         # ...the copied tags remain, but should no longer be marked as "copied"
         object_tags = tagging_api.get_object_tags(new_block_key)
@@ -499,6 +532,48 @@ class ClipboardPasteFromV2LibraryTestCase(OpenEdxEventsTestMixin, ImmediateOnCom
         for object_tag in object_tags:
             assert object_tag.value in self.lib_block_tags
             assert not object_tag.is_copied
+
+    def test_paste_from_library_unit_leaves_archived_tags_out(self):
+        # Neither the pasted unit nor its child carries an archived tag.
+        # If we're working with Containers in test cases, we need this line:
+        self.addCleanup(content_models.Container.reset_cache)
+        taxonomy = tagging_api.get_taxonomy_by_export_id("ALL_ORGS")
+        unit = library_api.create_container(
+            library_key=self.library.key,
+            container_cls=content_models.Unit,
+            slug="unit-1",
+            title="Unit 1",
+            user_id=None,
+        )
+        library_api.update_container_children(unit.container_key, [self.lib_block_key], None)
+        library_api.publish_changes(self.library.key)
+        unit_id = str(unit.container_key)
+        child_id = str(self.lib_block_key)
+        tagging_api.tag_object(unit_id, taxonomy, ["tag_2", "tag_3"])
+        # The child already has the tags from setUp.
+        ObjectTag.objects.filter(object_id=unit_id, _value="tag_3").update(archived=True)
+        ObjectTag.objects.filter(object_id=child_id, _value="tag_5").update(archived=True)
+
+        library_api.copy_container(unit.container_key, self.user.id)
+        with self.store.bulk_operations(self.course.id):
+            chapter = BlockFactory.create(parent=self.course, category='chapter', display_name='Section')
+            sequential = BlockFactory.create(parent=chapter, category='sequential', display_name='Subsection')
+        paste_response = self.client.post(XBLOCK_ENDPOINT, {
+            "parent_locator": str(sequential.location),
+            "staged_content": "clipboard",
+        }, format="json")
+        assert paste_response.status_code == 200
+
+        pasted_unit_key = UsageKey.from_string(paste_response.json()["locator"])
+        pasted_children = self.store.get_item(pasted_unit_key).children
+        assert len(pasted_children) == 1
+
+        def stored_values(key):
+            # Unfiltered, so that an archived copy would be found too.
+            return sorted(ObjectTag.objects.filter(object_id=str(key)).values_list("_value", flat=True))
+
+        assert stored_values(pasted_unit_key) == ["tag_2"]
+        assert stored_values(pasted_children[0]) == ["tag_1"]
 
     def test_paste_from_library_copies_asset(self):
         """
@@ -622,7 +697,7 @@ class ClipboardPasteFromV1LibraryTestCase(ModuleStoreTestCase):
         Creates and returns a legacy content library with 1 problem
         """
         library = LibraryFactory.create(display_name='Library')
-        lib_block = BlockFactory.create(
+        lib_block = BlockFactory.create(  # noqa: F841
             parent_location=library.usage_key,
             category="problem",
             display_name="MCQ",

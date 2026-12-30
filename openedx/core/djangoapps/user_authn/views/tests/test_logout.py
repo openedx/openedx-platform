@@ -4,17 +4,19 @@ Tests for logout
 
 import urllib
 from unittest import mock
+
 import ddt
 import nh3
 from django.conf import settings
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.urls import reverse
+from oauth2_provider.models import Application
 
-from openedx.core.djangoapps.oauth_dispatch.tests.factories import ApplicationFactory
-from openedx.core.djangolib.testing.utils import skip_unless_lms
 from common.djangoapps.student.tests.factories import UserFactory
 from common.test.utils import assert_dict_contains_subset
+from openedx.core.djangoapps.oauth_dispatch.tests.factories import ApplicationFactory
+from openedx.core.djangolib.testing.utils import skip_unless_lms
 
 
 @skip_unless_lms
@@ -30,7 +32,11 @@ class LogoutTests(TestCase):
 
     def _create_oauth_client(self):
         """ Creates a trusted OAuth client. """
-        return ApplicationFactory(redirect_uris='https://www.example.com/logout/', skip_authorization=True)
+        return ApplicationFactory(
+            redirect_uris='https://www.example.com/logout/',
+            skip_authorization=True,
+            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+        )
 
     def _assert_session_logged_out(self, oauth_client, **logout_headers):
         """ Authenticates a user via OAuth 2.0, logs out, and verifies the session is logged out. """
@@ -102,6 +108,32 @@ class LogoutTests(TestCase):
             'target': '/',
         }
         assert_dict_contains_subset(self, expected, response.context_data)
+
+    @ddt.data(
+        ('https://www.example.com/logout/', 'https://www.example.com/logout/'),
+        # Not registered: a truncation of the registered URI that names a different host.
+        ('https://www.example.co', '/'),
+    )
+    @ddt.unpack
+    def test_logout_redirect_to_oauth_client(self, redirect_url, expected_target):
+        """ Only an exact match of one of the client's registered redirect URIs is a valid target. """
+        client = self._create_oauth_client()
+        response = self.client.get(
+            reverse('logout'),
+            {'redirect_url': redirect_url, 'client_id': client.client_id},
+            secure=True,
+        )
+        assert response.context_data['target'] == expected_target
+
+    def test_logout_redirect_unknown_oauth_client(self):
+        """ An unknown client_id falls back to the default target. """
+        response = self.client.get(
+            reverse('logout'),
+            {'redirect_url': 'https://www.example.com/logout/', 'client_id': 'no-such-client'},
+            secure=True,
+        )
+        assert response.status_code == 200
+        assert response.context_data['target'] == '/'
 
     def test_client_logout(self):
         """ Verify the context includes a list of the logout URIs of the authenticated OpenID Connect clients.
@@ -243,3 +275,47 @@ class LogoutTests(TestCase):
             'target': nh3.clean(urllib.parse.unquote(redirect_url)),
         }
         assert_dict_contains_subset(self, expected, response.context_data)
+
+
+@skip_unless_lms
+@ddt.ddt
+class EnterpriseLogoutTests(TestCase):
+    """
+    Tests for LogoutView._is_enterprise_target.
+
+    Relocated here from ``openedx/features/enterprise_support/tests/`` when that package
+    moved to edx-enterprise (ENT-11576). The behaviour is the LMS's own: the target is
+    matched by a regex over the redirect path, and ``logout.html`` branches on the
+    result. Nothing in this path consults the enterprise app, so the original's enterprise
+    API mocks, customer fixtures and learner factory are not reproduced.
+    """
+
+    def setUp(self):
+        """ Create a user, then log in. """
+        super().setUp()
+        self.user = UserFactory()
+        self.client.login(username=self.user.username, password='test')
+
+    @ddt.data(
+        ('https%3A%2F%2Ftest.edx.org%2Fcourses', False),
+        ('/courses/course-v1:ARTS+D1+2018_T/course/', False),
+        ('invalid-url', False),
+        ('/enterprise/c5dad9a7-741c-4841-868f-850aca3ff848/course/Microsoft+DAT206x/enroll/', True),
+        ('%2Fenterprise%2Fc5dad9a7-741c-4841-868f-850aca3ff848%2Fcourse%2FMicrosoft%2BDAT206x%2Fenroll%2F', True),
+        ('/enterprise/handle_consent_enrollment/efd91463-dc40-4882-aeb9-38202131e7b2/course', True),
+        ('%2Fenterprise%2Fhandle_consent_enrollment%2Fefd91463-dc40-4882-aeb9-38202131e7b2%2Fcourse', True),
+    )
+    @ddt.unpack
+    def test_logout_enterprise_target(self, redirect_url, enterprise_target):
+        url = '{logout_path}?redirect_url={redirect_url}'.format(
+            logout_path=reverse('logout'),
+            redirect_url=redirect_url
+        )
+        response = self.client.get(url, HTTP_HOST='testserver')
+        expected = {
+            'enterprise_target': enterprise_target,
+        }
+        assert_dict_contains_subset(self, expected, response.context_data)
+
+        if enterprise_target:
+            self.assertContains(response, 'We are signing you in.')

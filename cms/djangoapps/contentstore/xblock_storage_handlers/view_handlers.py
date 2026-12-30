@@ -9,7 +9,7 @@ contentstore/views/block.py to this file, because the logic is reused in another
 Along with it, we moved the business logic of the other views in that file, since that is related.
 """
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from attrs import asdict
@@ -20,8 +20,6 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse, HttpResponseBadRequest
 from django.utils.translation import gettext as _
 from edx_django_utils.plugins import pluggable_override
-from openedx.core.djangoapps.content_libraries.api import ContainerMetadata, ContainerType, LibraryXBlockMetadata
-from openedx.core.djangoapps.content_tagging.api import get_object_tag_counts
 from edx_proctoring.api import (
     does_backend_support_onboarding,
     get_exam_by_content_id,
@@ -29,11 +27,21 @@ from edx_proctoring.api import (
 )
 from edx_proctoring.exceptions import ProctoredExamNotFoundException
 from help_tokens.core import HelpUrlExpert
+from opaque_keys.edx.keys import UsageKey
 from opaque_keys.edx.locator import LibraryUsageLocator, LibraryUsageLocatorV2
-from pytz import UTC
+from openedx_authz import api as authz_api
+from openedx_authz.authz import (
+    COURSES_EDIT_COURSE_CONTENT,
+    COURSES_MANAGE_COURSE_UPDATES,
+    COURSES_MANAGE_PAGES_AND_RESOURCES,
+    COURSES_PUBLISH_COURSE_CONTENT,
+    COURSES_VIEW_COURSE,
+    COURSES_VIEW_COURSE_UPDATES,
+)
+from openedx_content import api as content_api
+from openedx_content import models_api as content_models
 from xblock.core import XBlock
 from xblock.fields import Scope
-from .xblock_helpers import get_block_key_string
 
 from cms.djangoapps.contentstore.helpers import StaticFileNotices
 from cms.djangoapps.models.settings.course_grading import CourseGradingModel
@@ -42,19 +50,21 @@ from cms.lib.xblock.upstream_sync import BadUpstream, UpstreamLink
 from cms.lib.xblock.upstream_sync_block import sync_from_upstream_block
 from cms.lib.xblock.upstream_sync_container import sync_from_upstream_container
 from common.djangoapps.static_replace import replace_static_urls
-from common.djangoapps.student.auth import (
-    has_studio_read_access,
-    has_studio_write_access,
-)
+from common.djangoapps.student.auth import has_studio_read_access, has_studio_write_access
 from common.djangoapps.util.date_utils import get_default_time_display
 from common.djangoapps.util.json_request import JsonResponse, expect_json
 from common.djangoapps.util.proctoring import show_review_rules
+from openedx.core import toggles as core_toggles
+from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
+from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.djangoapps.bookmarks import api as bookmarks_api
+from openedx.core.djangoapps.content_libraries.api import ContainerMetadata, LibraryXBlockMetadata
+from openedx.core.djangoapps.content_tagging.api import get_object_tag_counts
 from openedx.core.djangoapps.content_tagging.toggles import is_tagging_feature_disabled
 from openedx.core.djangoapps.discussions.models import DiscussionsConfiguration
 from openedx.core.djangoapps.video_config.toggles import PUBLIC_VIDEO_SHARE
-from openedx.core.lib.gating import api as gating_api
 from openedx.core.lib.cache_utils import request_cached
+from openedx.core.lib.gating import api as gating_api
 from openedx.core.lib.xblock_utils import get_icon
 from openedx.core.toggles import ENTRANCE_EXAMS
 from xmodule.course_block import DEFAULT_START_DATE
@@ -65,23 +75,6 @@ from xmodule.modulestore.exceptions import InvalidLocationError, ItemNotFoundErr
 from xmodule.modulestore.inheritance import own_metadata
 from xmodule.tabs import CourseTabList
 
-from ..utils import (
-    ancestor_has_staff_lock,
-    find_release_date_source,
-    find_staff_lock_source,
-    get_split_group_display_name,
-    get_user_partition_info,
-    get_visibility_partition_info,
-    has_children_visible_to_specific_partition_groups,
-    is_currently_visible_to_students,
-    is_self_paced,
-    get_taxonomy_tags_widget_url,
-    load_services_for_studio,
-    duplicate_block,
-)
-
-from .create_xblock import create_xblock
-from .xblock_helpers import usage_key_with_run
 from ..helpers import (
     concat_static_file_notices,
     get_parent_xblock,
@@ -94,10 +87,32 @@ from ..helpers import (
     xblock_studio_url,
     xblock_type_display_name,
 )
+from ..utils import (
+    ancestor_has_staff_lock,
+    duplicate_block,
+    find_release_date_source,
+    find_staff_lock_source,
+    get_split_group_display_name,
+    get_taxonomy_tags_widget_url,
+    get_user_partition_info,
+    get_visibility_partition_info,
+    has_children_visible_to_specific_partition_groups,
+    is_currently_visible_to_students,
+    is_self_paced,
+    load_services_for_studio,
+)
+from .create_xblock import create_xblock
+from .xblock_helpers import get_block_key_string, usage_key_with_run
 
 log = logging.getLogger(__name__)
 
 CREATE_IF_NOT_FOUND = ["course_info"]
+
+# Request body fields that indicate substantive content changes (as opposed to pure publish actions)
+_CONTENT_FIELDS = frozenset({
+    'metadata', 'data', 'children', 'fields', 'nullout', 'graderType',
+    'isPrereq', 'prereqUsageKey', 'prereqMinScore', 'prereqMinCompletion',
+})
 
 # Useful constants for defining predicates
 NEVER = lambda x: False
@@ -156,6 +171,121 @@ def _get_block_parent_children(xblock):
     return response
 
 
+def _get_xblock_authz_permission(request, usage_key, category=None):
+    """
+    Determine the required authz permission for an xblock operation.
+
+    Args:
+        request: The HTTP request
+        usage_key: The UsageKey for the xblock
+        category: Optional category for block creation (when usage_key is the parent)
+
+    Returns:
+        str: The openedx-authz permission identifier (e.g., 'courses.view_course'),
+             or None if the operation is not covered by openedx-authz.
+    """
+    # Libraries v1 use LibraryUsageLocator keys, which we filter out here. They will
+    # authorize with the legacy role-based checks (has_studio_{read/write}_access).
+    # Libraries v2 use newer REST API endpoints which do not use this function.
+    if isinstance(usage_key, LibraryUsageLocator):
+        return None
+
+    # Ensure the authz feature flag is enabled for this course.
+    if not core_toggles.AUTHZ_COURSE_AUTHORING_FLAG.is_enabled(usage_key.course_key):
+        return None
+
+    # Determine block type from usage_key or category parameter
+    block_type = category if category else usage_key.block_type
+
+    # Determine permission based on HTTP method and block type
+    if request.method == "GET":
+        if block_type == "course_info":
+            return COURSES_VIEW_COURSE_UPDATES.identifier
+        return COURSES_VIEW_COURSE.identifier
+
+    elif request.method == "DELETE":
+        if block_type == "static_tab":
+            return COURSES_MANAGE_PAGES_AND_RESOURCES.identifier
+        return COURSES_EDIT_COURSE_CONTENT.identifier
+
+    elif request.method in ("POST", "PUT", "PATCH"):
+        if block_type == "course_info":
+            return COURSES_MANAGE_COURSE_UPDATES.identifier
+
+        if block_type == "static_tab":
+            return COURSES_MANAGE_PAGES_AND_RESOURCES.identifier
+
+        # Check for publish action in request body
+        request_data = getattr(request, 'json', {}) or {}
+        publish_action = request_data.get("publish")
+
+        # A pure publish action (no content changes) requires publish permission;
+        # everything else (edits, edits+republish, unknown actions) requires edit permission.
+        if publish_action:
+            has_content_changes = any(field in request_data for field in _CONTENT_FIELDS)
+            is_pure_publish = (
+                publish_action == "discard_changes"
+                or (publish_action in ("make_public", "republish") and not has_content_changes)
+            )
+            if is_pure_publish:
+                return COURSES_PUBLISH_COURSE_CONTENT.identifier
+
+        return COURSES_EDIT_COURSE_CONTENT.identifier
+
+    # Fallback
+    return COURSES_VIEW_COURSE.identifier
+
+
+def _check_xblock_permission(request, usage_key, category=None):
+    """
+    Check authz or legacy permission for an xblock operation. Raises PermissionDenied if denied.
+
+    Returns:
+        str or None: The resolved permission identifier, or None if legacy checks were used.
+    """
+    permission = _get_xblock_authz_permission(request, usage_key, category=category)
+
+    if permission is not None:
+        if not authz_api.is_user_allowed(request.user.username, permission, str(usage_key.course_key)):
+            raise PermissionDenied()
+    else:
+        access_check = (
+            has_studio_read_access
+            if request.method == "GET"
+            else has_studio_write_access
+        )
+        if not access_check(request.user, usage_key.course_key):
+            raise PermissionDenied()
+
+    return permission
+
+
+def _check_duplicate_source_view_access(user: User, source_usage_key: UsageKey) -> None:
+    """
+    Check that the user can view the course (or v1 library) a block is duplicated from.
+
+    For courses, checks the authz ``courses.view_course`` permission when authz is enabled for the source course,
+    and legacy Studio read access otherwise. v1 libraries are not covered by authz, so they always use the legacy
+    check, even when the authz flag is enabled globally.
+
+    Args:
+        user (User): The user requesting the duplication.
+        source_usage_key (UsageKey): The usage key of the block being duplicated.
+
+    Raises:
+        PermissionDenied: If the user cannot view the source course or library.
+    """
+    source_course_key = source_usage_key.course_key
+    if isinstance(source_usage_key, LibraryUsageLocator):
+        allowed = has_studio_read_access(user, source_course_key)
+    else:
+        allowed = user_has_course_permission(
+            user, COURSES_VIEW_COURSE.identifier, source_course_key, LegacyAuthoringPermission.READ
+        )
+    if not allowed:
+        raise PermissionDenied()
+
+
 def handle_xblock(request, usage_key_string=None):
     """
     Service method with all business logic for handling xblock requests.
@@ -166,13 +296,8 @@ def handle_xblock(request, usage_key_string=None):
 
         usage_key = usage_key_with_run(usage_key_string)
 
-        access_check = (
-            has_studio_read_access
-            if request.method == "GET"
-            else has_studio_write_access
-        )
-        if not access_check(request.user, usage_key.course_key):
-            raise PermissionDenied()
+        # Check authz permission
+        _check_xblock_permission(request, usage_key)
 
         if request.method == "GET":
             accept_header = request.META.get("HTTP_ACCEPT", "application/json")
@@ -209,43 +334,7 @@ def handle_xblock(request, usage_key_string=None):
 
     elif request.method in ("PUT", "POST"):
         if "duplicate_source_locator" in request.json:
-            parent_usage_key = usage_key_with_run(request.json["parent_locator"])
-            duplicate_source_usage_key = usage_key_with_run(
-                request.json["duplicate_source_locator"]
-            )
-            source_course = duplicate_source_usage_key.course_key
-            dest_course = parent_usage_key.course_key
-            if not has_studio_write_access(
-                request.user, dest_course
-            ) or not has_studio_read_access(request.user, source_course):
-                raise PermissionDenied()
-
-            # Libraries have a maximum component limit enforced on them
-            if isinstance(
-                parent_usage_key, LibraryUsageLocator
-            ) and _is_library_component_limit_reached(parent_usage_key):
-                return JsonResponse(
-                    {
-                        "error": _(
-                            "Libraries cannot have more than {limit} components"
-                        ).format(limit=settings.MAX_BLOCKS_PER_CONTENT_LIBRARY)
-                    },
-                    status=400,
-                )
-
-            dest_usage_key = duplicate_block(
-                parent_usage_key,
-                duplicate_source_usage_key,
-                request.user,
-                display_name=request.json.get('display_name'),
-            )
-
-            return JsonResponse(
-                {
-                    "locator": str(dest_usage_key),
-                    "courseKey": str(dest_usage_key.course_key),
-                }
-            )
+            return _duplicate_xblock(request)
         else:
             return _create_block(request)
     elif request.method == "PATCH":
@@ -257,12 +346,10 @@ def handle_xblock(request, usage_key_string=None):
                 request.json.get("parent_locator")
             )
             target_index = request.json.get("target_index")
-            if not has_studio_write_access(
-                request.user, target_parent_usage_key.course_key
-            ) or not has_studio_read_access(
-                request.user, target_parent_usage_key.course_key
-            ):
-                raise PermissionDenied()
+
+            # Check authz permission
+            _check_xblock_permission(request, target_parent_usage_key)
+
             return _move_item(
                 move_source_usage_key,
                 target_parent_usage_key,
@@ -279,6 +366,118 @@ def handle_xblock(request, usage_key_string=None):
             "Only instance creation is supported without a usage key.",
             content_type="text/plain",
         )
+
+
+# ---------------------------------------------------------------------------
+# Public per-verb helpers for XblockViewSet (v1 — ADR 0028)
+# These replace handle_xblock's internal method-dispatch so each ViewSet action
+# calls the correct logic directly, satisfying REST semantics.
+# ---------------------------------------------------------------------------
+
+def _duplicate_xblock(request):
+    """
+    Shared duplicate-block logic used by both handle_xblock and create_xblock_response.
+
+    Expects request.json to contain ``parent_locator`` and ``duplicate_source_locator``.
+    """
+    parent_usage_key = usage_key_with_run(request.json["parent_locator"])
+    duplicate_source_usage_key = usage_key_with_run(
+        request.json["duplicate_source_locator"]
+    )
+
+    # Write access on the destination, and view access on the source.
+    _check_xblock_permission(request, parent_usage_key)
+    _check_duplicate_source_view_access(request.user, duplicate_source_usage_key)
+
+    # Libraries have a maximum component limit enforced on them
+    if isinstance(
+        parent_usage_key, LibraryUsageLocator
+    ) and _is_library_component_limit_reached(parent_usage_key):
+        return JsonResponse(
+            {
+                "error": _(
+                    "Libraries cannot have more than {limit} components"
+                ).format(limit=settings.MAX_BLOCKS_PER_CONTENT_LIBRARY)
+            },
+            status=400,
+        )
+
+    dest_usage_key = duplicate_block(
+        parent_usage_key,
+        duplicate_source_usage_key,
+        request.user,
+        display_name=request.json.get('display_name'),
+    )
+    return JsonResponse(
+        {
+            "locator": str(dest_usage_key),
+            "courseKey": str(dest_usage_key.course_key),
+        }
+    )
+
+
+def create_xblock_response(request):
+    """
+    Public entry point for POST (create). Called by XblockViewSet.create.
+
+    Handles both duplication (duplicate_source_locator present) and normal creation.
+    """
+    if "duplicate_source_locator" in request.json:
+        return _duplicate_xblock(request)
+    return _create_block_core(request)
+
+
+def retrieve_xblock_response(request, usage_key_string):
+    """
+    Public entry point for GET on a specific xblock. Called by XblockViewSet.retrieve.
+    """
+    usage_key = usage_key_with_run(usage_key_string)
+    _check_xblock_permission(request, usage_key)
+
+    accept_header = request.META.get("HTTP_ACCEPT", "application/json")
+    if "application/json" not in accept_header:
+        return HttpResponse(status=406)
+
+    fields = request.GET.get("fields", "").split(",")
+    if "graderType" in fields:
+        return JsonResponse(CourseGradingModel.get_section_grader_type(usage_key))
+    if "ancestorInfo" in fields:
+        xblock = get_xblock(usage_key, request.user)
+        return JsonResponse(_create_xblock_ancestor_info(xblock, is_concise=True))
+    with modulestore().bulk_operations(usage_key.course_key):
+        response = get_block_info(get_xblock(usage_key, request.user))
+        if "customReadToken" in fields:
+            parent_children = _get_block_parent_children(get_xblock(usage_key, request.user))
+            response.update(parent_children)
+    return JsonResponse(response)
+
+
+def update_xblock_response(request, usage_key_string):
+    """
+    Public entry point for PUT/PATCH on a specific xblock. Called by XblockViewSet.update/partial_update.
+
+    For PATCH with ``move_source_locator``, routes to the move-item path (permission check
+    is against the target parent, not the URL's usage key).
+    """
+    if request.method == "PATCH" and "move_source_locator" in request.json:
+        move_source_usage_key = usage_key_with_run(request.json.get("move_source_locator"))
+        target_parent_usage_key = usage_key_with_run(request.json.get("parent_locator"))
+        target_index = request.json.get("target_index")
+        _check_xblock_permission(request, target_parent_usage_key)
+        return _move_item(move_source_usage_key, target_parent_usage_key, request.user, target_index)
+    usage_key = usage_key_with_run(usage_key_string)
+    _check_xblock_permission(request, usage_key)
+    return modify_xblock(usage_key, request)
+
+
+def delete_xblock_response(request, usage_key_string):
+    """
+    Public entry point for DELETE on a specific xblock. Called by XblockViewSet.destroy.
+    """
+    usage_key = usage_key_with_run(usage_key_string)
+    _check_xblock_permission(request, usage_key)
+    _delete_item(usage_key, request.user)
+    return JsonResponse()
 
 
 def modify_xblock(usage_key, request):
@@ -299,6 +498,26 @@ def modify_xblock(usage_key, request):
         fields=request_data.get("fields"),
         summary_configuration_enabled=request_data.get("summary_configuration_enabled"),
     )
+
+
+def _get_metadata_with_problem_defaults(xblock):
+    """
+    Returns own_metadata for the xblock, injecting a ``weight`` default for
+    problem blocks whose weight has never been explicitly saved.
+
+    Without this, the frontend falls back to displaying 1 (its own default)
+    even when the problem's actual point value differs. If ``max_score()``
+    returns a positive number, we inject it so the correct value is shown.
+    """
+    metadata = own_metadata(xblock)
+    if xblock.scope_ids.block_type == 'problem' and 'weight' not in metadata:
+        try:
+            max_score_value = xblock.max_score()
+            if max_score_value and max_score_value > 0:
+                metadata['weight'] = float(max_score_value)
+        except Exception:  # pylint: disable=broad-except
+            pass
+    return metadata
 
 
 def save_xblock_with_callback(xblock, user, old_metadata=None, old_content=None):
@@ -333,7 +552,7 @@ def _save_xblock(
     publish=None,
     fields=None,
     summary_configuration_enabled=None,
-):  # lint-amnesty, pylint: disable=too-many-statements
+):  # pylint: disable=too-many-statements
     """
     Saves xblock w/ its fields. Has special processing for grader_type, publish, and nullout and Nones in metadata.
     nullout means to truly set the field to None whereas nones in metadata mean to unset them (so they revert
@@ -558,7 +777,7 @@ def sync_library_content(
         with store.bulk_operations(downstream.usage_key.context_key):
             upstream_children = sync_from_upstream_container(downstream=downstream, user=request.user)
             downstream_children = downstream.get_children()
-            downstream_children_keys = [child.upstream for child in downstream_children]
+            downstream_children_key_strings: list[str] = [child.upstream for child in downstream_children]
             # Sync the children:
             notices = []
             # Store final children keys to update order of items in containers
@@ -568,22 +787,19 @@ def sync_library_content(
 
             for i, upstream_child in enumerate(upstream_children):
                 if isinstance(upstream_child, LibraryXBlockMetadata):
-                    upstream_key = str(upstream_child.usage_key)
+                    upstream_child_key_string = str(upstream_child.usage_key)
                     block_type = upstream_child.usage_key.block_type
                 elif isinstance(upstream_child, ContainerMetadata):
-                    upstream_key = str(upstream_child.container_key)
-                    match upstream_child.container_type:
-                        case ContainerType.Unit:
-                            block_type = "vertical"
-                        case ContainerType.Subsection:
-                            block_type = "sequential"
-                        case _:
-                            # We don't support other container types for now.
-                            log.error(
-                                "Unexpected upstream child container type: %s",
-                                upstream_child.container_type,
-                            )
-                            continue
+                    upstream_child_key_string = str(upstream_child.container_key)
+                    if upstream_child.container_type_code not in (
+                        content_models.Unit.type_code,
+                        content_models.Subsection.type_code,
+                    ):
+                        # We don't support other container types for now.
+                        log.error("Unexpected upstream child container type: %s", upstream_child.container_type_code)
+                        continue
+                    # convert "unit" -> "vertical", "subsection" -> "sequential"
+                    block_type = content_api.get_container_subclass(upstream_child.container_type_code).olx_tag_name
                 else:
                     log.error(
                         "Unexpected type of upstream child: %s",
@@ -591,7 +807,7 @@ def sync_library_content(
                     )
                     continue
 
-                if upstream_key not in downstream_children_keys:
+                if upstream_child_key_string not in downstream_children_key_strings:
                     # This upstream_child is new, create it.
                     downstream_child = store.create_child(
                         parent_usage_key=downstream.usage_key,
@@ -601,14 +817,14 @@ def sync_library_content(
                         # TODO: Can we generate a unique but friendly block_id, perhaps using upstream block_id
                         block_id=f"{block_type}{uuid4().hex[:8]}",
                         fields={
-                            "upstream": upstream_key,
+                            "upstream": upstream_child_key_string,
                             "top_level_downstream_parent_key": get_block_key_string(
                                 top_level_downstream_parent.usage_key,
                             ),
                         },
                     )
                 else:
-                    downstream_child_old_index = downstream_children_keys.index(upstream_key)
+                    downstream_child_old_index = downstream_children_key_strings.index(upstream_child_key_string)
                     downstream_child = downstream_children[downstream_child_old_index]
 
                 children.append(downstream_child.usage_key)
@@ -632,14 +848,18 @@ def sync_library_content(
     return static_file_notices
 
 
-@login_required
-@expect_json
-def _create_block(request):
-    """View for create blocks."""
+def _create_block_core(request):
+    """
+    Core xblock creation logic, usable without @login_required / @expect_json decorators.
+
+    Called by both _create_block (legacy view) and create_xblock_response (v1 ViewSet).
+    """
     parent_locator = request.json["parent_locator"]
     usage_key = usage_key_with_run(parent_locator)
-    if not has_studio_write_access(request.user, usage_key.course_key):
-        raise PermissionDenied()
+    category = request.json.get("category")
+
+    # Check authz permission, passing category for block creation
+    _check_xblock_permission(request, usage_key, category=category)
 
     if request.json.get("staged_content") == "clipboard":
         # Paste from the user's clipboard (content_staging app clipboard, not browser clipboard) into 'usage_key':
@@ -650,7 +870,7 @@ def _create_block(request):
             )
         except Exception:  # pylint: disable=broad-except
             log.exception(
-                "Could not paste component into location {}".format(usage_key)
+                "Could not paste component into location {}".format(usage_key)  # noqa: UP032
             )
             return JsonResponse(
                 {"error": _("There was a problem pasting your component.")}, status=400
@@ -671,7 +891,7 @@ def _create_block(request):
         # Only these categories are supported at this time.
         if category not in ["html", "problem", "video"]:
             return HttpResponseBadRequest(
-                "Category '%s' not supported for Libraries" % category,
+                "Category '%s' not supported for Libraries" % category,  # noqa: UP031
                 content_type="text/plain",
             )
 
@@ -685,38 +905,46 @@ def _create_block(request):
                 status=400,
             )
 
-    created_block = create_xblock(
-        parent_locator=parent_locator,
-        user=request.user,
-        category=category,
-        display_name=request.json.get("display_name"),
-        boilerplate=request.json.get("boilerplate"),
-    )
+    store = modulestore()
+    with store.bulk_operations(usage_key.course_key):
+        created_block = create_xblock(
+            parent_locator=parent_locator,
+            user=request.user,
+            category=category,
+            display_name=request.json.get("display_name"),
+            boilerplate=request.json.get("boilerplate"),
+        )
 
-    response = {
-        "locator": str(created_block.location),
-        "courseKey": str(created_block.location.course_key),
-    }
-    # If it contains library_content_key, the block is being imported from a v2 library
-    # so it needs to be synced with upstream block.
-    if upstream_ref := request.json.get("library_content_key"):
-        # Set `created_block.upstream` and then sync this with the upstream (library) version.
-        created_block.upstream = upstream_ref
-        try:
-            store = modulestore()
-            static_file_notices = sync_library_content(created_block, request, store)
-        except BadUpstream as exc:
-            _delete_item(created_block.location, request.user)
-            log.exception(
-                f"Could not sync to new block at '{created_block.usage_key}' "
-                f"using provided library_content_key='{upstream_ref}'"
-            )
-            return JsonResponse({"error": str(exc)}, status=400)
-        response["upstreamRef"] = upstream_ref
-        response["static_file_notices"] = asdict(static_file_notices)
-        response["parent_locator"] = parent_locator
+        response = {
+            "locator": str(created_block.location),
+            "courseKey": str(created_block.location.course_key),
+        }
+        # If it contains library_content_key, the block is being imported from a v2 library
+        # so it needs to be synced with upstream block.
+        if upstream_ref := request.json.get("library_content_key"):
+            # Set `created_block.upstream` and then sync this with the upstream (library) version.
+            created_block.upstream = upstream_ref
+            try:
+                static_file_notices = sync_library_content(created_block, request, store)
+            except BadUpstream as exc:
+                _delete_item(created_block.location, request.user)
+                log.exception(
+                    f"Could not sync to new block at '{created_block.usage_key}' "
+                    f"using provided library_content_key='{upstream_ref}'"
+                )
+                return JsonResponse({"error": str(exc)}, status=400)
+            response["upstreamRef"] = upstream_ref
+            response["static_file_notices"] = asdict(static_file_notices)
+            response["parent_locator"] = parent_locator
 
     return JsonResponse(response)
+
+
+@login_required
+@expect_json
+def _create_block(request):
+    """View for create blocks."""
+    return _create_block_core(request)
 
 
 def _get_source_index(source_usage_key, source_parent):
@@ -978,10 +1206,16 @@ def get_block_info(
         xblock_info = create_xblock_info(
             xblock,
             data=data,
-            metadata=own_metadata(xblock),
+            metadata=_get_metadata_with_problem_defaults(xblock),
             include_ancestor_info=include_ancestor_info,
             include_children_predicate=include_children_predicate
         )
+        handout = getattr(xblock, "handout", None)
+        if handout:
+            # Where to download a video's handout from: a portable /static/ handout resolves to this course's file.
+            xblock_info["handout_url"] = replace_static_urls(
+                f'"{handout}"', None, course_id=xblock.location.course_key
+            )[1:-1]
         if include_publishing_info:
             add_container_page_publishing_info(xblock, xblock_info)
 
@@ -1026,7 +1260,7 @@ def _get_gating_info(course, xblock):
 
 
 @pluggable_override("OVERRIDE_CREATE_XBLOCK_INFO")
-def create_xblock_info(  # lint-amnesty, pylint: disable=too-many-statements
+def create_xblock_info(  # pylint: disable=too-many-statements
     xblock,
     data=None,
     metadata=None,
@@ -1202,12 +1436,15 @@ def create_xblock_info(  # lint-amnesty, pylint: disable=too-many-statements
                 "edited_on": get_default_time_display(xblock.subtree_edited_on)
                 if xblock.subtree_edited_on
                 else None,
+                "edited_on_raw": str(xblock.subtree_edited_on)
+                if xblock.subtree_edited_on
+                else None,
                 "published": published,
                 "published_on": published_on,
                 "studio_url": xblock_studio_url(xblock, parent_xblock),
                 "lms_url": xblock_lms_url(xblock),
                 "embed_lms_url": xblock_embed_lms_url(xblock),
-                "released_to_students": datetime.now(UTC) > xblock.start,
+                "released_to_students": datetime.now(timezone.utc) > xblock.start,  # noqa: UP017
                 "release_date": release_date,
                 "visibility_state": visibility_state,
                 "has_explicit_staff_lock": xblock.fields[
@@ -1227,7 +1464,7 @@ def create_xblock_info(  # lint-amnesty, pylint: disable=too-many-statements
                 "user_partitions": user_partitions,
                 "show_correctness": xblock.show_correctness,
                 "hide_from_toc": xblock.hide_from_toc,
-                "enable_hide_from_toc_ui": settings.FEATURES.get("ENABLE_HIDE_FROM_TOC_UI", False),
+                "enable_hide_from_toc_ui": settings.ENABLE_HIDE_FROM_TOC_UI,
                 "xblock_type": get_icon(xblock),
             }
         )
@@ -1265,7 +1502,7 @@ def create_xblock_info(  # lint-amnesty, pylint: disable=too-many-statements
             )
 
         # update xblock_info with special exam information if the feature flag is enabled
-        if settings.FEATURES.get("ENABLE_SPECIAL_EXAMS"):
+        if settings.ENABLE_SPECIAL_EXAMS:
             if xblock.category == "course":
                 xblock_info.update(
                     {
@@ -1331,7 +1568,7 @@ def create_xblock_info(  # lint-amnesty, pylint: disable=too-many-statements
             # Disable adding or removing children component if xblock is imported from library
             xblock_actions["childAddable"] = False
             # Enable unlinking only for top level imported components
-            xblock_actions["unlinkable"] = not upstream_info["has_top_level_parent"]
+            xblock_actions["unlinkable"] = not upstream_info["top_level_parent_key"]
 
         if is_xblock_unit:
             # if xblock is a Unit we add the discussion_enabled option
@@ -1546,7 +1783,7 @@ def _compute_visibility_state(
         return VisibilityState.needs_attention
 
     is_unscheduled = xblock.start == DEFAULT_START_DATE
-    is_live = is_course_self_paced or datetime.now(UTC) > xblock.start
+    is_live = is_course_self_paced or datetime.now(timezone.utc) > xblock.start  # noqa: UP017
     if child_info and child_info.get("children", []):  # pylint: disable=too-many-nested-blocks
         all_staff_only = True
         all_unscheduled = True

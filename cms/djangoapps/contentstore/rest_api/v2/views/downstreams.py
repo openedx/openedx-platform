@@ -23,6 +23,7 @@ https://github.com/openedx/edx-platform/issues/35653):
       }
       200: Downstream block's upstream link successfully edited (and synced, if requested). Returns UpstreamLink.
       400: upstream_ref is malformed, missing, or inaccessible.
+      403: User lacks permission to view the source library.
       400: Content at upstream_ref does not support syncing.
       404: Downstream block not found or user lacks permission to edit it.
 
@@ -33,11 +34,13 @@ https://github.com/openedx/edx-platform/issues/35653):
       400: Downstream block is not linked to upstream content.
       400: Upstream is malformed, missing, or inaccessible.
       400: Upstream block does not support syncing.
+      403: User lacks permission to view the source library.
       404: Downstream block not found or user lacks permission to edit it.
 
     DELETE: Decline an available sync for a downstream block.
       204: Sync successfuly dismissed. No response body.
       400: Downstream block is not linked to upstream content.
+      403: User lacks permission to view the source library.
       404: Downstream block not found or user lacks permission to edit it.
 
   /api/contentstore/v2/upstream/{usage_key_string}/downstream-links
@@ -53,17 +56,21 @@ https://github.com/openedx/edx-platform/issues/35653):
   /api/contentstore/v2/downstreams/<course_key>/summary
       GET: List summary of links by course key
         200: A list of summary of links by course key
+        `can_view_upstream_library` tells whether the current user can view the source library,
+        which is required to accept or ignore its updates. It is false if the library no longer exists.
         Example:
         [
             {
                 "upstream_context_title": "CS problems 3",
                 "upstream_context_key": "lib:OpenedX:CSPROB3",
+                "can_view_upstream_library": true,
                 "ready_to_sync_count": 11,
                 "total_count": 14
             },
             {
                 "upstream_context_title": "CS problems 2",
                 "upstream_context_key": "lib:OpenedX:CSPROB2",
+                "can_view_upstream_library": false,
                 "ready_to_sync_count": 15,
                 "total_count": 24
             },
@@ -81,20 +88,24 @@ UpstreamLink response schema:
 """
 
 import logging
+from itertools import chain
 
 from attrs import asdict as attrs_asdict
-from django.db.models import QuerySet
 from django.contrib.auth.models import User  # pylint: disable=imported-auth-user
+from django.db.models import QuerySet
 from edx_rest_framework_extensions.paginators import DefaultPagination
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey, UsageKey
-from opaque_keys.edx.locator import LibraryUsageLocatorV2, LibraryContainerLocator, LibraryLocatorV2
-from rest_framework.exceptions import NotFound, ValidationError, PermissionDenied
+from opaque_keys.edx.locator import LibraryContainerLocator, LibraryLocatorV2, LibraryUsageLocatorV2
+from openedx_authz.authz import (
+    COURSES_MANAGE_LIBRARY_UPDATES,
+    COURSES_VIEW_LIBRARY_UPDATES,
+)
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.fields import BooleanField
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from itertools import chain
 from xblock.core import XBlock
 
 from cms.djangoapps.contentstore.models import ComponentLink, ContainerLink, EntityLinkBase
@@ -109,20 +120,19 @@ from cms.lib.xblock.upstream_sync import (
     NoUpstream,
     UpstreamLink,
     UpstreamLinkException,
+    can_view_upstream_library,
     decline_sync,
+    require_upstream_view_permission,
     sever_upstream_link,
 )
 from cms.lib.xblock.upstream_sync_block import fetch_customizable_fields_from_block
 from cms.lib.xblock.upstream_sync_container import fetch_customizable_fields_from_container
-from common.djangoapps.student.auth import has_studio_read_access, has_studio_write_access
-from openedx.core.lib.api.view_utils import (
-    DeveloperErrorViewMixin,
-    view_auth_classes,
-)
+from openedx.core.djangoapps.authz.decorators import LegacyAuthoringPermission, user_has_course_permission
 from openedx.core.djangoapps.content_libraries import api as lib_api
+from openedx.core.djangoapps.video_config.transcripts_utils import clear_transcripts
+from openedx.core.lib.api.view_utils import DeveloperErrorViewMixin, view_auth_classes
 from xmodule.modulestore.django import modulestore
 from xmodule.modulestore.exceptions import ItemNotFoundError
-from openedx.core.djangoapps.video_config.transcripts_utils import clear_transcripts
 
 logger = logging.getLogger(__name__)
 
@@ -199,7 +209,12 @@ class DownstreamListView(DeveloperErrorViewMixin, APIView):
             except InvalidKeyError as exc:
                 raise ValidationError(detail=f"Malformed course key: {course_key_string}") from exc
 
-            if not has_studio_read_access(request.user, course_key):
+            if not user_has_course_permission(
+                request.user,
+                COURSES_VIEW_LIBRARY_UPDATES.identifier,
+                course_key,
+                LegacyAuthoringPermission.READ
+            ):
                 raise PermissionDenied
         if ready_to_sync is not None:
             link_filter["ready_to_sync"] = BooleanField().to_internal_value(ready_to_sync)
@@ -282,11 +297,16 @@ class DownstreamSummaryView(DeveloperErrorViewMixin, APIView):
     def get(self, request: _AuthenticatedRequest, course_key_string: str):
         """
         Fetches publishable entity links summary for given course key
+
+        `can_view_upstream_library` tells whether the current user can view the source library,
+        which is required to accept or ignore its updates. It is false if the library no longer exists.
+
         Example:
         [
             {
                 "upstream_context_title": "CS problems 3",
                 "upstream_context_key": "lib:OpenedX:CSPROB3",
+                "can_view_upstream_library": true,
                 "ready_to_sync_count": 11,
                 "total_count": 14
                 "last_published_at": "2025-05-02T20:20:44.989042Z"
@@ -294,6 +314,7 @@ class DownstreamSummaryView(DeveloperErrorViewMixin, APIView):
             {
                 "upstream_context_title": "CS problems 2",
                 "upstream_context_key": "lib:OpenedX:CSPROB2",
+                "can_view_upstream_library": false,
                 "ready_to_sync_count": 15,
                 "total_count": 24,
                 "last_published_at": "2025-05-03T21:20:44.989042Z"
@@ -305,7 +326,12 @@ class DownstreamSummaryView(DeveloperErrorViewMixin, APIView):
         except InvalidKeyError as exc:
             raise ValidationError(detail=f"Malformed course key: {course_key_string}") from exc
 
-        if not has_studio_read_access(request.user, course_key):
+        if not user_has_course_permission(
+            request.user,
+            COURSES_VIEW_LIBRARY_UPDATES.identifier,
+            course_key,
+            LegacyAuthoringPermission.READ
+        ):
             raise PermissionDenied
 
         # Gets all links of the Course, using the
@@ -338,10 +364,17 @@ class DownstreamSummaryView(DeveloperErrorViewMixin, APIView):
                 result[context_key] = {
                     "upstream_context_key": context_key,
                     "upstream_context_title": link.upstream_context_title,
+                    "can_view_upstream_library": can_view_upstream_library(
+                        LibraryLocatorV2.from_string(context_key), request.user,
+                    ),
                     "ready_to_sync_count": 0,
                     "total_count": 0,
                     "last_published_at": None,
                 }
+
+            # A link whose upstream no longer exists has no title, so take it from another link of the library.
+            if not result[context_key]["upstream_context_title"]:
+                result[context_key]["upstream_context_title"] = link.upstream_context_title
 
             # Total count
             result[context_key]["total_count"] += 1
@@ -423,6 +456,8 @@ class DownstreamView(DeveloperErrorViewMixin, APIView):
                 # Even if we're not syncing (i.e., updating the downstream's values with the upstream's), we still need
                 # to fetch the upstream's customizable values and store them as hidden fields on the downstream. This
                 # ensures that downstream authors can restore defaults based on the upstream.
+                # Containers are fetched without a permission check, so require library view access up front.
+                require_upstream_view_permission(downstream, request.user)
                 link = UpstreamLink.get_for_block(downstream)
                 if isinstance(link.upstream_key, LibraryUsageLocatorV2):
                     fetch_customizable_fields_from_block(downstream=downstream, user=request.user)
@@ -508,6 +543,8 @@ class SyncFromUpstreamView(DeveloperErrorViewMixin, APIView):
         """
         downstream = _load_accessible_block(request.user, usage_key_string, require_write_access=True)
         try:
+            # Check before changing anything, so that a rejected request leaves the course as it was.
+            require_upstream_view_permission(downstream, request.user)
             if downstream.usage_key.block_type == "video":
                 # Delete all transcripts so we can copy new ones from upstream
                 clear_transcripts(downstream)
@@ -537,6 +574,7 @@ class SyncFromUpstreamView(DeveloperErrorViewMixin, APIView):
         if downstream.upstream is None:
             raise ValidationError(str(NoUpstream()))
         try:
+            require_upstream_view_permission(downstream, request.user)
             decline_sync(downstream, request.user.id)
         except (NoUpstream, BadUpstream, BadDownstream) as exc:
             # This is somewhat unexpected. If the upstream link is missing or invalid, then the downstream author
@@ -564,10 +602,22 @@ def _load_accessible_block(user: User, usage_key_string: str, *, require_write_a
         usage_key = UsageKey.from_string(usage_key_string)
     except InvalidKeyError as exc:
         raise ValidationError(detail=f"Malformed block usage key: {usage_key_string}") from exc
-    if require_write_access and not has_studio_write_access(user, usage_key.context_key):
+
+    context_key = usage_key.context_key
+    if not isinstance(context_key, CourseKey):
         raise not_found
-    if not has_studio_read_access(user, usage_key.context_key):
-        raise not_found
+
+    if require_write_access:
+        if not user_has_course_permission(
+            user, COURSES_MANAGE_LIBRARY_UPDATES.identifier, context_key, LegacyAuthoringPermission.WRITE
+        ):
+            raise not_found
+    else:
+        if not user_has_course_permission(
+            user, COURSES_VIEW_LIBRARY_UPDATES.identifier, context_key, LegacyAuthoringPermission.READ
+        ):
+            raise not_found
+
     try:
         block = modulestore().get_item(usage_key)
     except ItemNotFoundError as exc:

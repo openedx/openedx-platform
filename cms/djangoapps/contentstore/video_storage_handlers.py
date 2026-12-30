@@ -8,18 +8,17 @@ import csv
 import io
 import json
 import logging
-import os
-import requests
-import shutil
-import pathlib
+import mimetypes
 import zipfile
-import boto3
-
 from contextlib import closing
 from datetime import datetime, timedelta
 from uuid import uuid4
+
+import boto3
 from django.conf import settings
+from django.contrib.auth.models import AbstractBaseUser
 from django.contrib.staticfiles.storage import staticfiles_storage
+from django.core.exceptions import PermissionDenied
 from django.http import FileResponse, HttpResponseNotFound, StreamingHttpResponse
 from django.shortcuts import redirect
 from django.utils.translation import gettext as _
@@ -32,40 +31,41 @@ from edxval.api import (
     create_video,
     get_3rd_party_transcription_plans,
     get_available_transcript_languages,
-    get_video_transcript_url,
     get_transcript_preferences,
+    get_video_transcript_url,
     get_videos_for_course,
     remove_transcript_preferences,
     remove_video_for_course,
     update_video_image,
-    update_video_status
+    update_video_status,
 )
-from fs.osfs import OSFS
 from opaque_keys import InvalidKeyError
 from opaque_keys.edx.keys import CourseKey
-from path import Path as path
+from openedx_authz.authz import (
+    COURSES_CREATE_FILES,
+    COURSES_DELETE_FILES,
+    COURSES_EDIT_FILES,
+    COURSES_VIEW_FILES,
+)
 from pytz import UTC
 from rest_framework import status as rest_status
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-from tempfile import NamedTemporaryFile, mkdtemp
-from wsgiref.util import FileWrapper
 
-from common.djangoapps.edxmako.shortcuts import render_to_response
 from common.djangoapps.util.json_request import JsonResponse
+from openedx.core.djangoapps.authz.constants import LegacyAuthoringPermission
+from openedx.core.djangoapps.authz.decorators import user_has_course_permission
 from openedx.core.djangoapps.video_config.models import VideoTranscriptEnabledFlag
 from openedx.core.djangoapps.video_config.toggles import PUBLIC_VIDEO_SHARE
-from openedx.core.djangoapps.video_pipeline.config.waffle import (
-    DEPRECATE_YOUTUBE,
-    ENABLE_DEVSTACK_VIDEO_UPLOADS,
-)
+from openedx.core.djangoapps.video_pipeline.config.waffle import DEPRECATE_YOUTUBE, ENABLE_DEVSTACK_VIDEO_UPLOADS
 from openedx.core.djangoapps.waffle_utils import CourseWaffleFlag
-from xmodule.modulestore.django import modulestore  # lint-amnesty, pylint: disable=wrong-import-order
+from openedx.core.lib.url_utils import UnsafeURLError, safe_get, validate_safe_url
+from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 
 from .models import VideoUploadConfig
-from .toggles import use_new_video_uploads_page, use_mock_video_uploads
-from .utils import get_video_uploads_url, get_course_videos_context
+from .toggles import use_mock_video_uploads
+from .utils import get_video_uploads_url
 from .video_utils import validate_video_image
-from .views.course import get_course_and_check_access
 
 LOGGER = logging.getLogger(__name__)
 
@@ -73,14 +73,14 @@ LOGGER = logging.getLogger(__name__)
 WAFFLE_NAMESPACE = 'videos'
 
 # Waffle switch for enabling/disabling video image upload feature
-VIDEO_IMAGE_UPLOAD_ENABLED = WaffleSwitch(  # lint-amnesty, pylint: disable=toggle-missing-annotation
+VIDEO_IMAGE_UPLOAD_ENABLED = WaffleSwitch(  # pylint: disable=toggle-missing-annotation
     f'{WAFFLE_NAMESPACE}.video_image_upload_enabled', __name__
 )
 
 # Waffle flag namespace for studio
 WAFFLE_STUDIO_FLAG_NAMESPACE = 'studio'
 
-ENABLE_VIDEO_UPLOAD_PAGINATION = CourseWaffleFlag(  # lint-amnesty, pylint: disable=toggle-missing-annotation
+ENABLE_VIDEO_UPLOAD_PAGINATION = CourseWaffleFlag(  # pylint: disable=toggle-missing-annotation
     f'{WAFFLE_STUDIO_FLAG_NAMESPACE}.enable_video_upload_pagination', __name__
 )
 # Default expiration, in seconds, of one-time URLs used for uploading videos.
@@ -207,7 +207,17 @@ def handle_videos(request, course_key_string, edx_video_id=None):
     DELETE
         soft deletes a video for particular course
     """
-    course = _get_and_validate_course(course_key_string, request.user)
+    if request.method == "GET":
+        permission = COURSES_VIEW_FILES.identifier
+    elif request.method == "DELETE":
+        permission = COURSES_DELETE_FILES.identifier
+    elif _is_pagination_context_update_request(request):
+        # Only stores a display preference in the session; it modifies no video.
+        permission = COURSES_VIEW_FILES.identifier
+    else:
+        permission = COURSES_CREATE_FILES.identifier
+
+    course = get_and_validate_course(course_key_string, request.user, permission)
 
     if (not course and not use_mock_video_uploads()):
         return HttpResponseNotFound()
@@ -230,51 +240,177 @@ def handle_videos(request, course_key_string, edx_video_id=None):
         return JsonResponse(data, status=status)
 
 
-def send_zip(zip_file, size=None):
+def get_course_video_download_urls(course_key_string):
     """
-    Generates a streaming http response for the zip file
+    Return the set of encoded-video URLs that legitimately belong to the given
+    course, as recorded in VAL.
+
+    The video download endpoint only ever needs to fetch URLs that were already
+    surfaced to the client by the video listing. Restricting fetches to this set
+    prevents server-side request forgery (SSRF) via attacker-supplied URLs.
     """
-    wrapper = FileWrapper(zip_file, settings.COURSE_EXPORT_DOWNLOAD_CHUNK_SIZE)
-    response = StreamingHttpResponse(wrapper, content_type='application/zip')
-    response['Content-Dispositon'] = 'attachment; filename=%s' % os.path.basename(zip_file.name)
-    response['Content-Length'] = size
-    return response
+    videos, __ = get_videos_for_course(
+        course_key_string,
+        VideoSortField.created,
+        SortDirection.desc,
+        None,
+    )
+    return {
+        encoding['url']
+        for video in videos
+        for encoding in video['encoded_videos']
+        if encoding.get('url')
+    }
+
+
+# requests follows up to 30 redirects on its own; a signed-URL or CDN chain is
+# one or two hops, so the download gives up well before that.
+VIDEO_DOWNLOAD_MAX_REDIRECTS = 5
+
+
+def _video_download_url_policy():
+    """
+    Keyword arguments for ``validate_safe_url`` / ``safe_get`` on video download URLs.
+
+    By default only HTTPS URLs on public addresses are fetched.
+    ``VIDEO_DOWNLOAD_URL_ALLOW_HTTP`` also allows plain-HTTP URLs and
+    ``VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS`` also allows private addresses,
+    for deployments whose video storage is on their own network (devstack
+    sets both). Loopback, link-local and cloud metadata addresses are refused
+    either way.
+    """
+    return {
+        'require_https': not settings.VIDEO_DOWNLOAD_URL_ALLOW_HTTP,
+        'allow_private_ips': settings.VIDEO_DOWNLOAD_URL_ALLOW_PRIVATE_IPS,
+    }
+
+
+def get_refused_video_download_urls(course_key_string, urls):
+    """
+    Return the URLs in ``urls`` that the video download may not fetch, in order.
+
+    A URL is allowed only if it is one of the course's encoded-video URLs
+    (SSRF protection) and points at an address the server may fetch
+    (``validate_safe_url``). Course staff can put any URL into VAL through
+    course import, so the allowlist alone is not enough.
+    """
+    allowed_urls = get_course_video_download_urls(course_key_string)
+    policy = _video_download_url_policy()
+    refused = []
+    for url in urls:
+        if url not in allowed_urls:
+            refused.append(url)
+            continue
+        try:
+            validate_safe_url(url, **policy)
+        except UnsafeURLError:
+            refused.append(url)
+    return refused
+
+
+class _ZipStreamBuffer(io.RawIOBase):
+    """
+    File-like sink for ``zipfile.ZipFile`` output that lets the writer drain
+    bytes incrementally. Used so we can emit a zip archive directly into a
+    streaming HTTP response without staging anything to disk or holding the
+    whole archive in memory.
+    """
+
+    def __init__(self):
+        self._buf = bytearray()
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        self._buf.extend(data)
+        return len(data)
+
+    def drain(self):
+        chunk = bytes(self._buf)
+        self._buf.clear()
+        return chunk
+
+
+def _stream_video_zip(files):
+    """
+    Yield bytes of a zip archive containing the requested videos.
+
+    Each video is fetched with ``stream=True`` and piped into its zip entry
+    chunk-by-chunk, so peak memory is roughly the chunk size rather than the
+    file size, and no temp files are written to disk. ``ZIP_STORED`` (no
+    compression) is used because the underlying video files are already
+    compressed; running them through DEFLATE just burns CPU.
+    """
+    buf = _ZipStreamBuffer()
+    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_STORED) as zf:
+        for file in files:
+            # Each redirect hop is checked against the same policy before it
+            # is fetched; a bad hop raises mid-stream and truncates the zip,
+            # as a bad upstream status already does.
+            response = safe_get(
+                file['url'],
+                stream=True,
+                timeout=(10, 60),
+                max_redirects=VIDEO_DOWNLOAD_MAX_REDIRECTS,
+                **_video_download_url_policy(),
+            )
+            response.raise_for_status()
+            try:
+                # If the caller's name lacks an extension, derive one from
+                # the upstream Content-Type so the entry in the zip has a
+                # sensible filename. mimetypes handles the unknown-type
+                # case (returns None) cleanly.
+                file_name = file['name']
+                content_type = response.headers.get('Content-Type', '').split(';', 1)[0].strip()
+                extension = mimetypes.guess_extension(content_type) if content_type else None
+                if extension and not file_name.endswith(extension):
+                    file_name += extension
+                # force_zip64=True so a single >4 GiB video doesn't trip
+                # ZIP32 size limits.
+                with zf.open(zipfile.ZipInfo(file_name), mode='w', force_zip64=True) as entry:
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        entry.write(chunk)
+                        drained = buf.drain()
+                        if drained:
+                            yield drained
+            finally:
+                response.close()
+            drained = buf.drain()
+            if drained:
+                yield drained
+    # ZipFile.__exit__ writes the central directory; emit the trailing bytes.
+    final = buf.drain()
+    if final:
+        yield final
 
 
 def create_video_zip(course_key_string, files):
     """
-    Generates the video zip, or returns None if there was an error.
+    Return a streaming HTTP response that delivers the requested course
+    videos as a single zip archive.
 
-    Updates the context with any error information if applicable.
+    Validates that each file URL belongs to the course (SSRF protection via
+    ``get_course_video_download_urls``) and that it points at an address the
+    server may fetch (``validate_safe_url``): course staff can put any URL
+    into VAL through course import, so the allowlist alone is not enough. The
+    zip is then streamed directly to the response without buffering anything
+    to disk. Per-request wall-clock is bounded by the WSGI server's request
+    timeout and per-user frequency by the ``VideoDownloadThrottle`` on the
+    view; no explicit batch-size limit is enforced here.
     """
-    name = course_key_string + '_videos'
-    video_folder_zip = NamedTemporaryFile(prefix=name + '_',
-                                          suffix=".zip")  # lint-amnesty, pylint: disable=consider-using-with
-    root_dir = path(mkdtemp())
-    video_dir = root_dir + '/' + name
-    zip_folder = None
-    try:
-        for file in files:
-            url = file['url']
-            file_name = file['name']
-            response = requests.get(url, allow_redirects=True)
-            file_type = '.' + response.headers['Content-Type'][6:]
-            if file_type not in file_name:
-                file_name = file['name'] + file_type
-            if not os.path.isdir(video_dir):
-                os.makedirs(video_dir)
-            with OSFS(video_dir).open(file_name, mode="wb") as f:
-                f.write(response.content)
-        directory = pathlib.Path(video_dir)
-        with zipfile.ZipFile(video_folder_zip, mode="w") as archive:
-            for file_path in directory.iterdir():
-                archive.write(file_path, arcname=file_path.name)
-        zip_folder = open(video_folder_zip.name, '+rb')
+    refused = get_refused_video_download_urls(course_key_string, [file['url'] for file in files])
+    if refused:
+        raise ValidationError(f"Invalid video download url: {refused[0]}")
 
-        return send_zip(zip_folder, video_folder_zip.tell())
-    finally:
-        if os.path.exists(root_dir / name):
-            shutil.rmtree(root_dir / name)
+    response = StreamingHttpResponse(
+        _stream_video_zip(files),
+        content_type='application/zip',
+    )
+    response['Content-Disposition'] = (
+        f'attachment; filename={course_key_string}_videos.zip'
+    )
+    return response
 
 
 def get_video_usage_path(course_key, edx_video_id):
@@ -318,7 +454,7 @@ def handle_generate_video_upload_link(request, course_key_string):
     API for creating a video upload.  Returns an edx_video_id and a presigned URL that can be used
     to upload the video to AWS S3.
     """
-    course = _get_and_validate_course(course_key_string, request.user)
+    course = get_and_validate_course(course_key_string, request.user, COURSES_CREATE_FILES.identifier)
     if not course:
         return Response(data='Course Not Found', status=rest_status.HTTP_400_BAD_REQUEST)
 
@@ -328,6 +464,13 @@ def handle_generate_video_upload_link(request, course_key_string):
 
 def handle_video_images(request, course_key_string, edx_video_id=None):
     """Function to handle image files"""
+    if not user_has_course_permission(
+        request.user,
+        COURSES_CREATE_FILES.identifier,
+        CourseKey.from_string(course_key_string),
+        LegacyAuthoringPermission.READ,
+    ):
+        raise PermissionDenied()
 
     # respond with a 404 if image upload is not enabled.
     if not VIDEO_IMAGE_UPLOAD_ENABLED.is_enabled() and not use_mock_video_uploads():
@@ -389,7 +532,7 @@ def validate_transcript_preferences(provider, cielo24_fidelity, cielo24_turnarou
 
     # validate transcription providers
     transcription_plans = get_3rd_party_transcription_plans()
-    if provider in list(transcription_plans.keys()):   # lint-amnesty, pylint: disable=consider-iterating-dictionary
+    if provider in list(transcription_plans.keys()):   # pylint: disable=consider-iterating-dictionary
 
         # Further validations for providers
         if provider == TranscriptProvider.CIELO24:
@@ -462,6 +605,10 @@ def handle_transcript_preferences(request, course_key_string):
     Returns: valid json response or 400 with error message
     """
     course_key = CourseKey.from_string(course_key_string)
+    if not user_has_course_permission(
+        request.user, COURSES_EDIT_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+    ):
+        raise PermissionDenied()
     is_video_transcript_enabled = VideoTranscriptEnabledFlag.feature_enabled(course_key)
     if not is_video_transcript_enabled:
         return HttpResponseNotFound()
@@ -497,7 +644,7 @@ def get_video_encodings_download(request, course_key_string):
     Video ID,Name,Status,Profile1 URL,Profile2 URL
     aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa,video.mp4,Complete,http://example.com/prof1.mp4,http://example.com/prof2.mp4
     """
-    course = _get_and_validate_course(course_key_string, request.user)
+    course = get_and_validate_course(course_key_string, request.user)
 
     if not course:
         return HttpResponseNotFound()
@@ -566,19 +713,36 @@ def get_video_encodings_download(request, course_key_string):
     return FileResponse(buffer, as_attachment=True, filename=filename, content_type="text/csv")
 
 
-def _get_and_validate_course(course_key_string, user):
+def get_and_validate_course(
+    course_key_string: str,
+    user: AbstractBaseUser,
+    authz_permission: str = COURSES_VIEW_FILES.identifier,
+):
     """
     Given a course key, return the course if it exists, the given user has
-    access to it, and it is properly configured for video uploads
+    access to it, and it is properly configured for video uploads.
+
+    Args:
+        course_key_string (str): String form of the course key.
+        user (AbstractBaseUser): User performing the operation.
+        authz_permission (str): AuthZ permission identifier the operation requires.
+            When AuthZ is disabled for the course, the legacy Studio read access
+            check applies instead, exactly as it did before AuthZ.
+
+    Returns:
+        CourseBlock | None: The course, or None if it does not exist or is not
+            configured for video uploads.
+
+    Raises:
+        PermissionDenied: If the user lacks the required permission.
     """
     course_key = CourseKey.from_string(course_key_string)
-
-    # For now, assume all studio users that have access to the course can upload videos.
-    # In the future, we plan to add a new org-level role for video uploaders.
-    course = get_course_and_check_access(course_key, user)
+    if not user_has_course_permission(user, authz_permission, course_key, LegacyAuthoringPermission.READ):
+        raise PermissionDenied()
+    course = modulestore().get_course(course_key, depth=0)
 
     if (
-        settings.FEATURES["ENABLE_VIDEO_UPLOAD_PIPELINE"] and
+        settings.ENABLE_VIDEO_UPLOAD_PIPELINE and
         getattr(settings, "VIDEO_UPLOAD_PIPELINE", None) and
         course and
         course.video_pipeline_configured
@@ -588,29 +752,32 @@ def _get_and_validate_course(course_key_string, user):
         return None
 
 
-def convert_video_status(video, is_video_encodes_ready=False):
+def convert_video_status(video, is_video_encodes_ready=False, update_status=True):
     """
     Convert status of a video. Status can be converted to one of the following:
 
         *   FAILED if video is in `upload` state for more than 24 hours
         *   `YouTube Duplicate` if status is `invalid_token`
         *   user-friendly video status
+
+    A video stuck in `upload` is also marked failed in VAL, unless `update_status` is False.
     """
     now = datetime.now(video.get('created', datetime.now().replace(tzinfo=UTC)).tzinfo)
 
     if video['status'] == 'upload' and (now - video['created']) > timedelta(hours=MAX_UPLOAD_HOURS):
         new_status = 'upload_failed'
         status = StatusDisplayStrings.get(new_status)
-        message = 'Video with id [{}] is still in upload after [{}] hours, setting status to [{}]'.format(
-            video['edx_video_id'], MAX_UPLOAD_HOURS, new_status
-        )
-        send_video_status_update([
-            {
-                'edxVideoId': video['edx_video_id'],
-                'status': new_status,
-                'message': message
-            }
-        ])
+        if update_status:
+            message = 'Video with id [{}] is still in upload after [{}] hours, setting status to [{}]'.format(
+                video['edx_video_id'], MAX_UPLOAD_HOURS, new_status
+            )
+            send_video_status_update([
+                {
+                    'edxVideoId': video['edx_video_id'],
+                    'status': new_status,
+                    'message': message
+                }
+            ])
     elif video['status'] == 'invalid_token':
         status = StatusDisplayStrings.get('youtube_duplicate')
     elif is_video_encodes_ready:
@@ -631,6 +798,15 @@ def _get_videos(course, pagination_conf=None):
         SortDirection.desc,
         pagination_conf
     )
+    return convert_videos(course, videos), pagination_context
+
+
+def convert_videos(course, videos, update_status=True):
+    """
+    Add Studio's display status, transcription status and transcript details to VAL videos of `course`.
+
+    `update_status` is passed to `convert_video_status`.
+    """
     videos = list(videos)
 
     # This is required to see if edx video pipeline is enabled while converting the video status.
@@ -657,11 +833,11 @@ def _get_videos(course, pagination_conf=None):
             )
         # Convert the video status.
         # Legacy frontend expects the status to be translated unlike MFEs which handle translation themselves.
-        video['status_nontranslated'] = convert_video_status(video, is_video_encodes_ready)
+        video['status_nontranslated'] = convert_video_status(video, is_video_encodes_ready, update_status)
         # pylint: disable=translation-of-non-string
         video['status'] = _(video['status_nontranslated'])
 
-    return videos, pagination_context
+    return videos
 
 
 def _get_default_video_image_url():
@@ -676,37 +852,37 @@ def _get_index_videos(course, pagination_conf=None):
     Returns the information about each video upload required for the video list
     """
     course_id = str(course.id)
+    videos, pagination_context = _get_videos(course, pagination_conf)
+    return [get_index_video_values(video, course_id) for video in videos], pagination_context
+
+
+def get_index_video_values(video, course_id):
+    """
+    Get the video list attributes of one video converted by `convert_videos`.
+    """
     attrs = [
         'edx_video_id', 'client_video_id', 'created', 'duration', 'status_nontranslated',
         'status', 'courses', 'encoded_videos', 'transcripts', 'transcription_status',
         'transcript_urls', 'error_description'
     ]
-
-    def _get_values(video, course):
-        """
-        Get data for predefined video attributes.
-        """
-        values = {}
-        for attr in attrs:
-            if attr == 'courses':
-                current_course = [c for c in video['courses'] if course_id in c]
-                if current_course:
-                    values['course_video_image_url'] = current_course[0][course_id]
-                else:
-                    values['course_video_image_url'] = None
-            elif attr == 'encoded_videos':
-                values['download_link'] = ''
-                values['file_size'] = 0
-                for encoding in video['encoded_videos']:
-                    if encoding['profile'] == 'desktop_mp4':
-                        values['download_link'] = encoding['url']
-                        values['file_size'] = encoding['file_size']
+    values = {}
+    for attr in attrs:
+        if attr == 'courses':
+            current_course = [c for c in video['courses'] if course_id in c]
+            if current_course:
+                values['course_video_image_url'] = current_course[0][course_id]
             else:
-                values[attr] = video[attr]
-        return values
-
-    videos, pagination_context = _get_videos(course, pagination_conf)
-    return [_get_values(video, course) for video in videos], pagination_context
+                values['course_video_image_url'] = None
+        elif attr == 'encoded_videos':
+            values['download_link'] = ''
+            values['file_size'] = 0
+            for encoding in video['encoded_videos']:
+                if encoding['profile'] == 'desktop_mp4':
+                    values['download_link'] = encoding['url']
+                    values['file_size'] = encoding['file_size']
+        else:
+            values[attr] = video[attr]
+    return values
 
 
 def get_all_transcript_languages():
@@ -740,13 +916,7 @@ def videos_index_html(course, pagination_conf=None):
     """
     Returns an HTML page to display previous video uploads and allow new ones
     """
-    if use_new_video_uploads_page(course.id):
-        return redirect(get_video_uploads_url(course.id))
-    context = get_course_videos_context(
-        course,
-        pagination_conf,
-    )
-    return render_to_response('videos_index.html', context)
+    return redirect(get_video_uploads_url(course.id))
 
 
 def videos_index_json(course):
@@ -821,7 +991,7 @@ def videos_post(course, request):
         try:
             file_name.encode('ascii')
         except UnicodeEncodeError:
-            error_msg = 'The file name for %s must contain only ASCII characters.' % file_name
+            error_msg = 'The file name for %s must contain only ASCII characters.' % file_name  # noqa: UP031
             return {'error': error_msg}, 400
 
         edx_video_id = str(uuid4())
@@ -967,15 +1137,32 @@ def _update_pagination_context(request):
     return JsonResponse()
 
 
-def get_course_youtube_edx_video_ids(course_id):
+def get_course_youtube_edx_video_ids(course_id: str, user: AbstractBaseUser | None = None) -> JsonResponse:
     """
-    Get a list of youtube edx_video_ids
-    """
-    invalid_key_error_msg = "Invalid course_key: '%s'." % course_id
-    unexpected_error_msg = "Unexpected error occurred for course_id: '%s'." % course_id
+    Get a list of youtube edx_video_ids.
 
-    try:  # lint-amnesty, pylint: disable=too-many-nested-blocks
+    When ``user`` is given, they must be able to view the course's files.
+
+    Args:
+        course_id (str): String form of the course key.
+        user (AbstractBaseUser | None): User making the request. If None, no
+            permission check is done.
+
+    Returns:
+        JsonResponse: The YouTube edx_video_ids of the course, or an error response.
+
+    Raises:
+        PermissionDenied: If ``user`` cannot view the course's files.
+    """
+    invalid_key_error_msg = "Invalid course_key: '%s'." % course_id  # noqa: UP031
+    unexpected_error_msg = "Unexpected error occurred for course_id: '%s'." % course_id  # noqa: UP031
+
+    try:  # pylint: disable=too-many-nested-blocks
         course_key = CourseKey.from_string(course_id)
+        if user is not None and not user_has_course_permission(
+            user, COURSES_VIEW_FILES.identifier, course_key, LegacyAuthoringPermission.READ
+        ):
+            raise PermissionDenied()
         course = modulestore().get_course(course_key)
 
         blocks = []

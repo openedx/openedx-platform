@@ -1,4 +1,4 @@
-# lint-amnesty, pylint: disable=missing-module-docstring
+# pylint: disable=missing-module-docstring
 
 import logging
 import sys
@@ -20,10 +20,11 @@ from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.modulestore.inheritance import InheritanceMixin, inheriting_field_data
 from xmodule.modulestore.split_mongo import BlockKey, CourseEnvelope
 from xmodule.modulestore.split_mongo.definition_lazy_loader import DefinitionLazyLoader
+from xmodule.modulestore.split_mongo.flat_structure import FlatBlocks
 from xmodule.modulestore.split_mongo.id_manager import SplitMongoIdManager
 from xmodule.modulestore.split_mongo.split_mongo_kvs import SplitMongoKVS
 from xmodule.util.misc import get_library_or_course_attribute
-from xmodule.x_module import XModuleMixin, ModuleStoreRuntime
+from xmodule.x_module import ModuleStoreRuntime, XModuleMixin
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
 
     Computes the settings (nee 'metadata') inheritance upon creation.
     """
-    def __init__(self, modulestore, course_entry, default_class, module_data, lazy, **kwargs):  # lint-amnesty, pylint: disable=redefined-outer-name
+    def __init__(self, modulestore, course_entry, default_class, module_data, lazy, **kwargs):  # pylint: disable=redefined-outer-name
         """
         Computes the settings inheritance and sets up the cache.
 
@@ -51,7 +52,7 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         # needed by capa_problem (as runtime.resources_fs via this.resources_fs)
         course_library = get_library_or_course_attribute(course_entry.course_key)
         if course_library:
-            root = modulestore.fs_root / course_entry.course_key.org / course_library / course_entry.course_key.run  # lint-amnesty, pylint: disable=line-too-long
+            root = modulestore.fs_root / course_entry.course_key.org / course_library / course_entry.course_key.run  # pylint: disable=line-too-long
         else:
             root = modulestore.fs_root / str(course_entry.structure['_id'])
         root.makedirs_p()  # create directory if it doesn't exist
@@ -83,12 +84,22 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         self.block_field_datas = weakref.WeakKeyDictionary()
 
     @lazy
-    def _parent_map(self):  # lint-amnesty, pylint: disable=missing-function-docstring
+    def _parent_map(self):  # pylint: disable=missing-function-docstring
         parent_map = {}
         for block_key, block in self.course_entry.structure['blocks'].items():
             for child in block.fields.get('children', []):
                 parent_map[child] = block_key
         return parent_map
+
+    def _get_parent_key(self, block_key):
+        """
+        The BlockKey of the block's parent, or None.
+        """
+        blocks = self.course_entry.structure['blocks']
+        if isinstance(blocks, FlatBlocks) and blocks.has_parent_index:
+            # read the parent from the flat structure instead of building every block for _parent_map
+            return blocks.last_parent_of(block_key)
+        return self._parent_map.get(block_key)
 
     def _load_item(self, usage_key, course_entry_override=None, **kwargs):
         """
@@ -107,7 +118,7 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
                 try:
                     return self.local_modules[usage_key]
                 except KeyError:
-                    raise ItemNotFoundError  # lint-amnesty, pylint: disable=raise-missing-from
+                    raise ItemNotFoundError  # pylint: disable=raise-missing-from  # noqa: B904
             else:
                 block_key = BlockKey.from_usage_key(usage_key)
                 version_guid = self.course_entry.course_key.version_guid
@@ -264,8 +275,8 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
 
         converted_fields = convert_fields(block_data.fields)
         converted_defaults = convert_fields(block_data.defaults)
-        if block_key in self._parent_map:
-            parent_key = self._parent_map[block_key]
+        parent_key = self._get_parent_key(block_key)
+        if parent_key is not None:
             parent = course_key.make_usage_key(parent_key.type, parent_key.id)
         else:
             parent = None
@@ -323,13 +334,13 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         """
         See :meth: cms.lib.xblock.runtime.EditInfoRuntimeMixin.get_edited_by
         """
-        return xblock._edited_by  # lint-amnesty, pylint: disable=protected-access
+        return xblock._edited_by  # pylint: disable=protected-access
 
     def get_edited_on(self, xblock):
         """
         See :class: cms.lib.xblock.runtime.EditInfoRuntimeMixin
         """
-        return xblock._edited_on  # lint-amnesty, pylint: disable=protected-access
+        return xblock._edited_on  # pylint: disable=protected-access
 
     def get_subtree_edited_by(self, xblock):
         """

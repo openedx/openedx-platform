@@ -6,10 +6,10 @@ import copy
 from django.conf import settings
 from rest_framework.views import APIView
 
+from common.djangoapps.student.models import UserProfile
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.djangoapps.user_authn.api import form_fields
-from openedx.core.djangoapps.user_authn.views.registration_form import get_registration_extension_form
-from common.djangoapps.student.models import UserProfile
+from openedx.core.djangoapps.user_authn.views.registration_form import get_profile_extension_form
 
 
 class RegistrationFieldsContext(APIView):
@@ -44,9 +44,12 @@ class RegistrationFieldsContext(APIView):
         """
         Returns the order in which fields must appear on registration form
         """
-        field_order = configuration_helpers.get_value('REGISTRATION_FIELD_ORDER')
-        if not field_order:
-            field_order = settings.REGISTRATION_FIELD_ORDER or self.EXTRA_FIELDS
+        # Copy the configured order: every request shares the setting, so it must not be changed in place.
+        field_order = list(
+            configuration_helpers.get_value('REGISTRATION_FIELD_ORDER')
+            or settings.REGISTRATION_FIELD_ORDER
+            or self.EXTRA_FIELDS
+        )
 
         # Check that all of the EXTRA_FIELDS are in the field order and vice versa,
         # if not append missing fields at end of field order
@@ -74,7 +77,7 @@ class RegistrationFieldsContext(APIView):
             field for field in ordered_extra_fields if self._fields_setting.get(field) == self.field_type
         ]
 
-        custom_form = get_registration_extension_form()
+        custom_form = get_profile_extension_form()
         if custom_form:
             for field_name, field in custom_form.fields.items():
                 # If the field_type is required make sure the custom field is required in the form and if the
@@ -100,8 +103,8 @@ class RegistrationFieldsContext(APIView):
         """
         Returns the required or optional fields configured in REGISTRATION_EXTRA_FIELDS settings.
         """
-        # Custom form fields can be added via the form set in settings.REGISTRATION_EXTENSION_FORM
-        custom_form = get_registration_extension_form() or {}
+        # Custom form fields can be added via the form set in settings.PROFILE_EXTENSION_FORM
+        custom_form = get_profile_extension_form() or {}
         response = {}
         for field in self.valid_fields:
             if field == 'confirm_email' and self.field_type == 'optional' or not self._field_can_be_saved(field):

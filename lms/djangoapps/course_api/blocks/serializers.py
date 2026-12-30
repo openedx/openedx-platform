@@ -143,7 +143,7 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
 
         return value if (value is not None) else default
 
-    def to_representation(self, block_key):  # lint-amnesty, pylint: disable=arguments-differ
+    def to_representation(self, block_key):  # pylint: disable=arguments-differ
         """
         Return a serializable representation of the requested block
         """
@@ -153,28 +153,28 @@ class BlockSerializer(serializers.Serializer):  # pylint: disable=abstract-metho
         authorization_denial_reason = block_structure.get_xblock_field(block_key, 'authorization_denial_reason')
         authorization_denial_message = block_structure.get_xblock_field(block_key, 'authorization_denial_message')
 
-        jump_to_courseware_url = reverse(
-            'jump_to',
-            kwargs={
-                'course_id': str(block_key.course_key),
-                'location': str(block_key),
-            },
-            request=self.context['request'],
-        )
-
         data = {
             'id': str(block_key),
             'block_id': str(block_key.block_id),
-            'lms_web_url': jump_to_courseware_url,
-            'legacy_web_url': jump_to_courseware_url + '?experience=legacy',
-            'student_view_url': reverse(
+        }
+        if self.context.get('include_urls', True):
+            jump_to_courseware_url = reverse(
+                'jump_to',
+                kwargs={
+                    'course_id': str(block_key.course_key),
+                    'location': str(block_key),
+                },
+                request=self.context['request'],
+            )
+            data['lms_web_url'] = jump_to_courseware_url
+            data['legacy_web_url'] = jump_to_courseware_url + '?experience=legacy'
+            data['student_view_url'] = reverse(
                 'render_xblock',
                 kwargs={'usage_key_string': str(block_key)},
                 request=self.context['request'],
-            ),
-        }
+            )
 
-        if settings.FEATURES.get("ENABLE_LTI_PROVIDER") and 'lti_url' in self.context['requested_fields']:
+        if settings.ENABLE_LTI_PROVIDER and 'lti_url' in self.context['requested_fields']:
             data['lti_url'] = reverse(
                 'lti_provider_launch',
                 kwargs={'course_id': str(block_key.course_key), 'usage_id': str(block_key)},

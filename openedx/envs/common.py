@@ -25,34 +25,30 @@ def center_with_hashes(text: str, width: int = 76):
     print(f"{f' {text} ':#^{width}}")
 ```
 """
-import os
 import importlib.util
-from path import Path as path
+import os
 
 from django.utils.translation import gettext_lazy as _
+from path import Path as path
 
-from openedx.core.lib.derived import Derived
-from openedx.core.release import doc_version
-from openedx.core.djangoapps.theming.helpers_dirs import (
-    get_themes_unchecked,
-    get_theme_base_dirs_from_settings
-)
+from lms.djangoapps.lms_xblock.mixin import LmsBlockMixin
 
 # We have legacy components that reference these constants via the settings module.
 # New code should import them directly from `openedx.core.constants` instead.
 from openedx.core.constants import (  # pylint: disable=unused-import
-    ASSET_KEY_PATTERN,
-    COURSE_KEY_REGEX,
-    COURSE_KEY_PATTERN,
-    COURSE_ID_PATTERN,
-    USAGE_KEY_PATTERN,
-    USAGE_ID_PATTERN,
+    ASSET_KEY_PATTERN,  # noqa: F401
+    COURSE_ID_PATTERN,  # noqa: F401
+    COURSE_KEY_PATTERN,  # noqa: F401
+    COURSE_KEY_REGEX,  # noqa: F401
+    USAGE_ID_PATTERN,  # noqa: F401
+    USAGE_KEY_PATTERN,  # noqa: F401
 )
-
+from openedx.core.djangoapps.theming.helpers_dirs import get_theme_base_dirs_from_settings, get_themes_unchecked
+from openedx.core.lib.derived import Derived
+from openedx.core.release import doc_version
 from xmodule.modulestore.edit_info import EditInfoMixin
 from xmodule.modulestore.inheritance import InheritanceMixin
 from xmodule.x_module import XModuleMixin
-from lms.djangoapps.lms_xblock.mixin import LmsBlockMixin
 
 ################ Shared Functions for Derived Configuration ################
 
@@ -115,7 +111,6 @@ USE_TZ = True
 TIME_ZONE = 'UTC'
 
 # User-uploaded content
-MEDIA_ROOT = '/edx/var/edxapp/media/'
 MEDIA_URL = '/media/'
 
 # Dummy secret key for dev/test
@@ -455,7 +450,6 @@ TEMPLATES = [
         'DIRS': [
             Derived(lambda settings: settings.PROJECT_ROOT / "templates"),
             COMMON_ROOT / 'templates',
-            XMODULE_ROOT / 'capa' / 'templates',
             COMMON_ROOT / 'djangoapps' / 'pipeline_mako' / 'templates',
             COMMON_ROOT / 'static',  # required to statically include common Underscore templates
         ],
@@ -519,7 +513,7 @@ MAKO_TEMPLATE_DIRS_BASE = [
 # Since the CMS uses the LMS's list of mako template directories for the "preview"
 # template engine, we define the list here
 lms_mako_template_dirs_base = list(MAKO_TEMPLATE_DIRS_BASE)
-lms_mako_template_dirs_base.insert(2, XMODULE_ROOT / 'capa' / 'templates')
+lms_mako_template_dirs_base.append(REPO_ROOT / 'lms' / 'djangoapps' / 'teams' / 'templates')
 lms_mako_template_dirs_base.append(OPENEDX_ROOT / 'features' / 'course_experience' / 'templates')
 
 CONTEXT_PROCESSORS = [
@@ -535,6 +529,25 @@ CONTEXT_PROCESSORS = [
 ]
 
 DEFAULT_TEMPLATE_ENGINE = TEMPLATES[0]
+
+############################### WSGI Startup ###############################
+
+# .. toggle_name: WSGI_WARM_UP_SERVICE_AND_FREEZE_GC
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: True
+# .. toggle_description: When True, LMS and Studio web workers load the URLconf and the
+#   modulestore classes before they serve their first request, then freeze every object
+#   created during startup (gc.freeze()) so that later garbage collections skip them, and
+#   make garbage collection run less often. Set this to False to skip all of that. See
+#   openedx/core/lib/wsgi_warmup.py for the details.
+# .. toggle_use_cases: open_edx, temporary
+# .. toggle_creation_date: 2026-11-28
+# .. toggle_target_removal_date: 2027-03-01
+# .. toggle_warning: This only applies to WSGI servers that load lms/wsgi.py or
+#   cms/wsgi.py. It has no effect on Apache deployments that load lms/wsgi_apache_lms.py,
+#   or on runserver, Celery workers, or management commands.
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/issues/39486
+WSGI_WARM_UP_SERVICE_AND_FREEZE_GC = True
 
 ############################## Site Settings ###############################
 
@@ -745,6 +758,19 @@ ALL_LANGUAGES = [
 
 LANGUAGE_DICT = dict(LANGUAGES)
 
+# .. setting_name: COURSE_ACCESS_DURATION_MIN_WEEKS
+# .. setting_default: 4
+# .. setting_description: Minimum course duration in weeks when Discovery service data is unavailable or course has no
+# .. weeks_to_complete value. Used as fallback for course access duration calculations (e.g., audit access expiration
+# .. and discussion notification filtering).
+COURSE_ACCESS_DURATION_MIN_WEEKS = 4
+
+# .. setting_name: COURSE_ACCESS_DURATION_MAX_WEEKS
+# .. setting_default: 18
+# .. setting_description: Maximum course duration in weeks. Course access duration is bounded by this upper limit
+# .. regardless of Discovery service data.
+COURSE_ACCESS_DURATION_MAX_WEEKS = 18
+
 ############################## Optional Apps ###############################
 
 OPTIONAL_APPS = [
@@ -763,9 +789,8 @@ OPTIONAL_APPS = [
     # edxval
     ('edxval', 'openedx.core.djangoapps.content.course_overviews.apps.CourseOverviewsConfig'),
 
-    # Enterprise Apps (http://github.com/openedx/edx-enterprise)
-    ('enterprise', None),
-    ('consent', None),
+    # Deprecated apps from the edx-enterprise package. We're working on removing these as part of
+    # pluginifying edx-enterprise (<https://discuss.openedx.org/t/18316>)
     ('integrated_channels.integrated_channel', None),
     ('integrated_channels.degreed', None),
     ('integrated_channels.degreed2', None),
@@ -829,6 +854,7 @@ REST_FRAMEWORK = {
         'registration_validation': '30/minute',
         'high_service_user': '2000/minute',
     },
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
 }
 
 # .. setting_name: REGISTRATION_VALIDATION_RATELIMIT
@@ -888,6 +914,24 @@ CELERY_DEFAULT_EXCHANGE = Derived(lambda settings: f'edx.{settings.SERVICE_VARIA
 
 CELERY_DEFAULT_QUEUE = Derived(lambda settings: settings.DEFAULT_PRIORITY_QUEUE)
 CELERY_DEFAULT_ROUTING_KEY = CELERY_DEFAULT_QUEUE = Derived(lambda settings: settings.DEFAULT_PRIORITY_QUEUE)
+
+# .. toggle_name: CELERY_WORKER_WARM_UP_AND_FREEZE_GC
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: True
+# .. toggle_description: When True, a Celery worker's main process builds the URL reverse-lookup
+#   table and loads the modulestore classes once it has loaded the application, then freezes every
+#   object created so far (gc.freeze()) so that later garbage collections skip them. It does this
+#   before it starts its pool, so every pool process forked from it inherits it, and keeps sharing
+#   the frozen objects' memory with it instead of copying it. Set this to False to skip all of that.
+#   See openedx/core/lib/celery/worker_warmup.py for the details.
+# .. toggle_use_cases: open_edx, temporary
+# .. toggle_creation_date: 2026-11-30
+# .. toggle_target_removal_date: 2027-03-01
+# .. toggle_warning: This only applies to ``celery worker`` processes. It has no effect on web
+#   servers, management commands, ``celery beat``, or tasks run eagerly. Pool processes that
+#   aren't forked from the main process (worker_pool_start_method = "spawn") don't inherit it.
+# .. toggle_tickets: https://github.com/openedx/openedx-platform/issues/39517
+CELERY_WORKER_WARM_UP_AND_FREEZE_GC = True
 
 # Checks run in normal mode by the heartbeat djangoapp
 HEARTBEAT_CHECKS = [
@@ -964,6 +1008,16 @@ EDX_DRF_EXTENSIONS = {
     # Set this value to an empty dict in order to prevent automatically updating
     # user data from values in (possibly stale) JWTs.
     'JWT_PAYLOAD_USER_ATTRIBUTE_MAPPING': {},
+
+    # .. setting_name: EDX_DRF_EXTENSIONS['STANDARDIZED_ERROR_BASE_HANDLER']
+    # .. setting_default: openedx.core.lib.request_utils.ignored_error_exception_handler
+    # .. setting_description: The exception handler that the ADR 0029 standardized
+    #      error-response handler (``edx_rest_framework_extensions.errors
+    #      .standardized_error_exception_handler``) delegates to before shaping the
+    #      error envelope. Pointing it at ``ignored_error_exception_handler``
+    #      preserves the platform's ignored-error logging and monitoring on every
+    #      endpoint that opts into the standardized envelope.
+    'STANDARDIZED_ERROR_BASE_HANDLER': 'openedx.core.lib.request_utils.ignored_error_exception_handler',
 }
 
 ################################# Features #################################
@@ -1042,6 +1096,14 @@ AUTOPLAY_VIDEOS = False
 # auto-advance.
 ENABLE_AUTOADVANCE_VIDEOS = False
 
+# .. toggle_name: DISPLAY_COURSE_MODES_ON_DASHBOARD
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: True
+# .. toggle_description: When True, course modes (verified, honor, etc.) are shown as pills on the learner dashboard.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2017-09-13
+DISPLAY_COURSE_MODES_ON_DASHBOARD = True
+
 # .. toggle_name: CUSTOM_COURSES_EDX
 # .. toggle_implementation: DjangoSetting
 # .. toggle_default: False
@@ -1057,6 +1119,24 @@ CUSTOM_COURSES_EDX = False
 
 # Settings for course import olx validation
 ENABLE_COURSE_OLX_VALIDATION = False
+
+# .. toggle_name: ENABLE_PROCTORED_EXAMS
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Global gate on the proctoring app. When True, the proctoring
+#   app advertises itself as available for all courses; per-course opt-in is a
+#   separate check.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2015-07-24
+ENABLE_PROCTORED_EXAMS = False
+
+# .. setting_name: XQA_SERVER
+# .. setting_default: 'http://your_xqa_server.com'
+# .. setting_description: URL of the XQA staff debug/inspection server linked from the
+#   staff-only markup rendered by openedx.core.lib.xblock_utils.add_staff_markup. Set
+#   to a real endpoint if operating an XQA-compatible service; leave the placeholder
+#   default to effectively disable the link.
+XQA_SERVER = 'http://your_xqa_server.com'
 
 # .. toggle_name: AUTOMATIC_AUTH_FOR_TESTING
 # .. toggle_implementation: DjangoSetting
@@ -1096,16 +1176,6 @@ RESTRICT_AUTOMATIC_AUTH = True
 # .. toggle_tickets: https://github.com/openedx/edx-platform/pull/2749
 EMBARGO = False
 
-# .. toggle_name: ENABLE_MKTG_SITE
-# .. toggle_implementation: DjangoSetting
-# .. toggle_default: False
-# .. toggle_description: Toggle to enable alternate urls for marketing links.
-# .. toggle_use_cases: open_edx
-# .. toggle_creation_date: 2014-03-24
-# .. toggle_warning: When this is enabled, the MKTG_URLS setting should be defined. The use case of this feature
-#   toggle is uncertain.
-ENABLE_MKTG_SITE = False
-
 # Expose Mobile REST API.
 ENABLE_MOBILE_REST_API = False
 
@@ -1142,6 +1212,22 @@ ENABLE_PREREQUISITE_COURSES = False
 # .. toggle_tickets: https://github.com/openedx/edx-platform/pull/7315
 LICENSING = False
 
+# .. setting_name: THIRD_PARTY_AUTH_HINT
+# .. setting_default: ''
+# .. setting_description: Default third-party auth provider hint (tpa_hint) to append to login/registration
+#   redirect URLs site-wide. Usually left empty and overridden per-site via site configuration.
+THIRD_PARTY_AUTH_HINT = ''
+
+# .. setting_name: COURSEWARE_SEARCH_INCLUSION_DATE
+# .. setting_default: None
+# .. setting_description: YYYY-MM-DD cutoff date used to roll out courseware search to newer courses.
+#   In the LMS, the courseware-search-enabled endpoint exposes search for any course whose start date
+#   is after this date (in addition to any course where the courseware.mfe_courseware_search waffle
+#   flag is enabled); leaving it None disables this date-based rollout. The Studio
+#   `reindex_course --from_inclusion_date` command reindexes courses starting on/after this date,
+#   flooring an unset value at 2020-01-01 so the standalone command still has a bound to filter by.
+COURSEWARE_SEARCH_INCLUSION_DATE = None
+
 # .. toggle_name: CERTIFICATES_HTML_VIEW
 # .. toggle_implementation: DjangoSetting
 # .. toggle_default: False
@@ -1173,6 +1259,17 @@ SHOW_BUMPER_PERIODICITY = 7 * 24 * 3600
 # .. toggle_tickets: https://github.com/openedx/edx-platform/pull/9744
 ENABLE_SPECIAL_EXAMS = False
 
+# .. toggle_name: ENABLE_EXAM_SETTINGS_HTML_VIEW
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Enable the "Exam Settings" view in Studio's course settings. When enabled,
+#   the corresponding legacy proctored/timed-exam fields on the course are marked deprecated in the
+#   advanced settings editor so they are edited via the dedicated view instead.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2020-07-09
+# .. toggle_tickets: https://github.com/openedx/edx-platform/pull/24405
+ENABLE_EXAM_SETTINGS_HTML_VIEW = False
+
 # .. toggle_name: SHOW_HEADER_LANGUAGE_SELECTOR
 # .. toggle_implementation: DjangoSetting
 # .. toggle_default: False
@@ -1186,7 +1283,7 @@ SHOW_HEADER_LANGUAGE_SELECTOR = False
 
 # At edX it's safe to assume that English transcripts are always available
 # This is not the case for all installations.
-# The default value here and in xmodule/tests/test_video.py should be consistent.
+# The default value here and in xblocks-core src/xblock_video/tests/test_video.py should be consistent.
 FALLBACK_TO_ENGLISH_TRANSCRIPTS = True
 
 # .. toggle_name: SHOW_FOOTER_LANGUAGE_SELECTOR
@@ -1347,15 +1444,6 @@ MARK_LIBRARY_CONTENT_BLOCK_COMPLETE_ON_VIEW = False
 # .. toggle_tickets: 'https://github.com/open-craft/edx-platform/pull/429'
 DISABLE_UNENROLLMENT = False
 
-# .. toggle_name: ENABLE_GRADING_METHOD_IN_PROBLEMS
-# .. toggle_implementation: DjangoSetting
-# .. toggle_default: False
-# .. toggle_description: Enables the grading method feature in capa problems.
-# .. toggle_use_cases: open_edx
-# .. toggle_creation_date: 2024-03-22
-# .. toggle_tickets: https://github.com/openedx/edx-platform/pull/33911
-ENABLE_GRADING_METHOD_IN_PROBLEMS = False
-
 # .. toggle_name: BADGES_ENABLED
 # .. toggle_implementation: DjangoSetting
 # .. toggle_default: False
@@ -1412,16 +1500,8 @@ ENABLE_MAX_FAILED_LOGIN_ATTEMPTS: bool
 
 ###################### CAPA External Code Evaluation #######################
 
-# Used with XQueue
+# Seconds a learner must wait between submissions to a problem graded by an external grader.
 XQUEUE_WAITTIME_BETWEEN_REQUESTS = 5  # seconds
-XQUEUE_INTERFACE = {
-    'url': 'http://localhost:18040',
-    'basic_auth': ['edx', 'edx'],
-    'django_auth': {
-        'username': 'lms',
-        'password': 'password'
-    }
-}
 
 ################################### CSRF ###################################
 
@@ -1582,7 +1662,7 @@ VIDEO_IMAGE_SETTINGS = dict(
     # STORAGE_CLASS='storages.backends.s3boto3.S3Boto3Storage',
     # STORAGE_KWARGS=dict(bucket='video-image-bucket'),
     STORAGE_KWARGS=dict(
-        location=MEDIA_ROOT,
+        location=Derived(lambda settings: settings.MEDIA_ROOT),
     ),
     DIRECTORY_PREFIX='video-images/',
     BASE_URL=MEDIA_URL,
@@ -1599,7 +1679,7 @@ VIDEO_TRANSCRIPTS_SETTINGS = dict(
     # STORAGE_CLASS='storages.backends.s3boto3.S3Boto3Storage',
     # STORAGE_KWARGS=dict(bucket='video-transcripts-bucket'),
     STORAGE_KWARGS=dict(
-        location=MEDIA_ROOT,
+        location=Derived(lambda settings: settings.MEDIA_ROOT),
     ),
     DIRECTORY_PREFIX='video-transcripts/',
     BASE_URL=MEDIA_URL,
@@ -1866,25 +1946,63 @@ MODULESTORE = {
 # require student context.
 MODULESTORE_FIELD_OVERRIDE_PROVIDERS = ()
 
+# .. toggle_name: SPLIT_MONGO_FLAT_STRUCTURE_CACHE
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: When True, the split modulestore stores course structures in the
+#   'course_structure_cache' in a flat format (xmodule/modulestore/split_mongo/flat_structure.py)
+#   instead of as a pickle. A cache hit then reads one buffer and builds only the blocks a request
+#   uses, rather than rebuilding every block as Python objects that the garbage collector has to
+#   scan. Flat values are stored under their own cache keys, so LMS and Studio can turn this on
+#   separately and in either order.
+#   Rollout plan: False by default in the Willow release, True by default in the Xylon release,
+#   and removed in the Yucca release.
+# .. toggle_use_cases: temporary
+# .. toggle_creation_date: 2026-12-02
+# .. toggle_target_removal_date: 2027-12-05
+# .. toggle_warning: Turning this on starts with nothing cached in the flat format, so each structure
+#   is read from MongoDB once more, the next time it's used. The pickle-format values stay in the
+#   cache until they expire (the 'course_structure_cache' TIMEOUT, a week by default), so the cache
+#   needs room for both until then.
+SPLIT_MONGO_FLAT_STRUCTURE_CACHE = False
+
 ############################# Micro-frontends ##############################
 
-# .. setting_name: ACCOUNT_MICROFRONTEND_URL
+# .. setting_name: FRONTEND_SITE_URL
 # .. setting_default: None
+# .. setting_description: Origin (scheme, host and port, no path or trailing slash) of the
+#     frontend site that serves the apps built on frontend-base, each under its own path. When
+#     set, the URL setting of every app the site serves defaults to that app's path on the site,
+#     e.g. LEARNING_MICROFRONTEND_URL to FRONTEND_SITE_URL + "/learning". Setting one of those
+#     URL settings directly still overrides its default.
+FRONTEND_SITE_URL = None
+
+
+def frontend_site_url(url_path):
+    """
+    Return a Derived setting for `url_path` on the frontend site, or None when FRONTEND_SITE_URL is not set.
+    """
+    return Derived(lambda settings: f"{settings.FRONTEND_SITE_URL}{url_path}" if settings.FRONTEND_SITE_URL else None)
+
+
+# .. setting_name: ACCOUNT_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/account/", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based account settings page.
 # .. setting_warning: Also set site's ENABLE_ACCOUNT_MICROFRONTEND and
 #     account.redirect_to_microfrontend waffle flag
-ACCOUNT_MICROFRONTEND_URL = None
+ACCOUNT_MICROFRONTEND_URL = frontend_site_url("/account/")
 
 # .. setting_name: LEARNING_MICROFRONTEND_URL
-# .. setting_default: None
-# .. setting_description: Base URL of the micro-frontend-based courseware page.
-LEARNING_MICROFRONTEND_URL = None
+# .. setting_default: FRONTEND_SITE_URL + "/learning", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based courseware page, with no trailing
+#     slash, because other URLs are built by appending to it.
+LEARNING_MICROFRONTEND_URL = frontend_site_url("/learning")
 
 # .. setting_name: DISCUSSIONS_MICROFRONTEND_URL
-# .. setting_default: None
+# .. setting_default: FRONTEND_SITE_URL + "/discussions", or None when FRONTEND_SITE_URL is not set
 # .. setting_description: Base URL of the micro-frontend-based discussions page.
 # .. setting_warning: Also set site's courseware.discussions_mfe waffle flag.
-DISCUSSIONS_MICROFRONTEND_URL = None
+DISCUSSIONS_MICROFRONTEND_URL = frontend_site_url("/discussions")
 
 # .. setting_name: DISCUSSIONS_MFE_FEEDBACK_URL
 # .. setting_default: None
@@ -1903,9 +2021,25 @@ DISCUSSIONS_MFE_FEEDBACK_URL = None
 ENABLE_DYNAMIC_REGISTRATION_FIELDS = False
 
 # .. setting_name: LEARNER_HOME_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/learner-dashboard/", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based learner home page. The trailing
+#     slash is needed for the page to load.
+LEARNER_HOME_MICROFRONTEND_URL = frontend_site_url("/learner-dashboard/")
+
+# .. setting_name: COURSE_AUTHORING_MICROFRONTEND_URL
 # .. setting_default: None
-# .. setting_description: Base URL of the micro-frontend-based learner home page.
-LEARNER_HOME_MICROFRONTEND_URL = None
+# .. setting_description: Base URL of the micro-frontend-based course authoring (Studio) page.
+COURSE_AUTHORING_MICROFRONTEND_URL = None
+
+# .. setting_name: ADMIN_CONSOLE_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/admin-console", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based admin console page.
+ADMIN_CONSOLE_MICROFRONTEND_URL = frontend_site_url("/admin-console")
+
+# .. setting_name: CATALOG_MICROFRONTEND_URL
+# .. setting_default: FRONTEND_SITE_URL + "/catalog", or None when FRONTEND_SITE_URL is not set
+# .. setting_description: Base URL of the micro-frontend-based course catalog page.
+CATALOG_MICROFRONTEND_URL = frontend_site_url("/catalog")
 
 ################################## Swift ###################################
 
@@ -1926,6 +2060,22 @@ SOCIAL_AUTH_SAML_SP_PRIVATE_KEY = ""
 SOCIAL_AUTH_SAML_SP_PUBLIC_CERT = ""
 SOCIAL_AUTH_SAML_SP_PRIVATE_KEY_DICT = {}
 SOCIAL_AUTH_SAML_SP_PUBLIC_CERT_DICT = {}
+
+# .. toggle_name: SAML_METADATA_URL_ALLOW_PRIVATE_IPS
+# .. toggle_default: False
+# .. toggle_description: When False (the default), fetching SAML metadata from
+#   private IP address ranges (RFC 1918: 10.x, 172.16.x, 192.168.x) is blocked
+#   as a defense against SSRF attacks. Set to True only in deployments where the
+#   SAML Identity Provider is hosted on the same private network as the Open edX
+#   server. Note: loopback (127.x) and link-local (169.254.x) addresses remain
+#   blocked regardless of this toggle. Hostnames, including those reached through
+#   redirects, are resolved and checked the same way. Operators are also encouraged
+#   to enforce network-level egress filtering as a complementary control,
+#   particularly against DNS records that change between validation and connection.
+# .. toggle_implementation: DjangoSetting
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2026-04-24
+SAML_METADATA_URL_ALLOW_PRIVATE_IPS = False
 
 ########################### django-fernet-fields ###########################
 
@@ -1964,7 +2114,7 @@ OAUTH2_PROVIDER_APPLICATION_MODEL = 'oauth2_provider.Application'
 PROFILE_IMAGE_BACKEND = {
     'class': 'openedx.core.storage.OverwriteStorage',
     'options': {
-        'location': os.path.join(MEDIA_ROOT, 'profile-images/'),
+        'location': Derived(lambda settings: os.path.join(settings.MEDIA_ROOT, 'profile-images/')),
         'base_url': os.path.join(MEDIA_URL, 'profile-images/'),
     },
 }
@@ -2028,94 +2178,6 @@ XBLOCK_MIXINS = (
     EditInfoMixin,
 )
 
-######################## Built-in Blocks Extraction ########################
-
-# The following Django settings flags have been introduced temporarily to facilitate
-# the rollout of the extracted built-in Blocks. Flags will use to toggle between
-# the old and new block quickly without putting course content or user state at risk.
-#
-# Ticket: https://github.com/openedx/edx-platform/issues/35308
-
-# .. toggle_name: USE_EXTRACTED_WORD_CLOUD_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Word Cloud XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until https://github.com/openedx/edx-platform/issues/34840 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_WORD_CLOUD_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_ANNOTATABLE_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted annotatable XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until https://github.com/openedx/edx-platform/issues/34841 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_ANNOTATABLE_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_POLL_QUESTION_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted poll question XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until https://github.com/openedx/edx-platform/issues/34839 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_POLL_QUESTION_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_LTI_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted LTI XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_LTI_BLOCK = False
-
-# .. toggle_name: USE_EXTRACTED_HTML_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted HTML XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_HTML_BLOCK = True
-
-# .. toggle_name: USE_EXTRACTED_DISCUSSION_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Discussion XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_DISCUSSION_BLOCK = False
-
-# .. toggle_name: USE_EXTRACTED_PROBLEM_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Problem XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_PROBLEM_BLOCK = False
-
-# .. toggle_name: USE_EXTRACTED_VIDEO_BLOCK
-# .. toggle_default: False
-# .. toggle_implementation: DjangoSetting
-# .. toggle_description: Enables the use of the extracted Video XBlock, which has been shifted to the 'openedx/xblocks-contrib' repo.
-# .. toggle_use_cases: temporary
-# .. toggle_warning: Not production-ready until relevant subtask https://github.com/openedx/edx-platform/issues/34827 is done.
-# .. toggle_creation_date: 2024-11-10
-# .. toggle_target_removal_date: 2025-06-01
-USE_EXTRACTED_VIDEO_BLOCK = False
-
 ############################## Marketing Site ##############################
 
 EDXMKTG_LOGGED_IN_COOKIE_NAME = 'edxloggedin'
@@ -2124,7 +2186,6 @@ EDXMKTG_USER_INFO_COOKIE_VERSION = 1
 
 MKTG_URLS = {}
 MKTG_URL_OVERRIDES = {}
-MKTG_URL_LINK_MAP = {}
 
 SUPPORT_SITE_LINK = ''
 
@@ -2173,54 +2234,20 @@ ZENDESK_GROUP_ID_MAPPING = {}
 
 ############################## Python sandbox ##############################
 
-CODE_JAIL = {
-    # from https://github.com/openedx/codejail/blob/master/codejail/django_integration.py#L24, '' should be same as None
-    'python_bin': '/edx/app/edxapp/venvs/edxapp-sandbox/bin/python',
-    # User to run as in the sandbox.
-    'user': 'sandbox',
 
-    # Configurable limits.
-    'limits': {
-        # How many CPU seconds can jailed code use?
-        'CPU': 1,
-        # Limit the memory of the jailed process to something high but not
-        # infinite (512MiB in bytes)
-        'VMEM': 536870912,
-        # Time in seconds that the jailed process has to run.
-        'REALTIME': 3,
-        'PROXY': 0,
-    },
-
-    # Overrides to default configurable 'limits' (above).
-    # Keys should be course run ids (or, in the special case of code running
-    # on the /debug/run_python page, the key is 'debug_run_python').
-    # Values should be dictionaries that look like 'limits'.
-    "limit_overrides": {},
-}
-
-# Some courses are allowed to run unsafe code. This is a list of regexes, one
-# of them must match the course id for that course to run unsafe code.
-#
-# For example:
-#
-#   COURSES_WITH_UNSAFE_CODE = [
-#       r"Harvard/XY123.1/.*"
-#   ]
-COURSES_WITH_UNSAFE_CODE = []
-
-# Code jail REST service
-ENABLE_CODEJAIL_REST_SERVICE = False
+# CodeJail REST service
 
 # .. setting_name: CODE_JAIL_REST_SERVICE_REMOTE_EXEC
-# .. setting_default: 'xmodule.capa.safe_exec.remote_exec.send_safe_exec_request_v0'
+# .. setting_default: 'xblock_problem.capa.safe_exec.remote_exec.send_safe_exec_request_v0'
 # .. setting_description: Set the python package.module.function that is reponsible of
 #   calling the remote service in charge of jailed code execution
-CODE_JAIL_REST_SERVICE_REMOTE_EXEC = 'xmodule.capa.safe_exec.remote_exec.send_safe_exec_request_v0'
+CODE_JAIL_REST_SERVICE_REMOTE_EXEC = 'xblock_problem.capa.safe_exec.remote_exec.send_safe_exec_request_v0'
 
 # .. setting_name: CODE_JAIL_REST_SERVICE_HOST
-# .. setting_default: 'http://127.0.0.1:8550'
-# .. setting_description: Set the codejail remote service host
-CODE_JAIL_REST_SERVICE_HOST = 'http://127.0.0.1:8550'
+# .. setting_default: None
+# .. setting_description: Set the codejail remote service host. When not set problem blocks may return an
+#   ImproperlyConfigured error.
+CODE_JAIL_REST_SERVICE_HOST = None
 
 # .. setting_name: CODE_JAIL_REST_SERVICE_CONNECT_TIMEOUT
 # .. setting_default: 0.5
@@ -2672,8 +2699,17 @@ NOTIFICATION_IMMEDIATE_EMAIL_BUFFER_MINUTES = 15  # in minutes
 NOTIFICATION_TYPE_ICONS = {}
 DEFAULT_NOTIFICATION_ICON_URL = ""
 
+# Digest email delivery schedule settings (all times in UTC).
+# Instance operators can override these to control when daily/weekly digest emails are sent.
+NOTIFICATION_DAILY_DIGEST_DELIVERY_HOUR = 17   # Hour of day (0-23) to send daily digest (default: 5 PM UTC)
+NOTIFICATION_DAILY_DIGEST_DELIVERY_MINUTE = 0  # Minute of hour (0-59) to send daily digest
+NOTIFICATION_WEEKLY_DIGEST_DELIVERY_DAY = 0    # Day of week (0=Monday, 6=Sunday) to send weekly digest
+NOTIFICATION_WEEKLY_DIGEST_DELIVERY_HOUR = 17  # Hour of day (0-23) to send weekly digest (default: 5 PM UTC)
+NOTIFICATION_WEEKLY_DIGEST_DELIVERY_MINUTE = 0 # Minute of hour (0-59) to send weekly digest
+
 # These settings are used to override the default notification preferences values for apps and types.
-# Here is complete documentation about how to use them: openedx/core/djangoapps/notifications/docs/settings.md
+# Here is complete documentation about how to use them:
+# https://docs.openedx.org/en/latest/site_ops/how-tos/enable_notifications.html#how-to-override-default-notification-preferences
 NOTIFICATION_APPS_OVERRIDE = {}
 NOTIFICATION_TYPES_OVERRIDE = {}
 

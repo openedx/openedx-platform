@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       version:
-        description: "Version number to upgrade to in constraints.txt (only needed if pinned)"
+        description: "Version number to upgrade to, if pinned in [tool.edx_lint].uv_constraints (only needed if pinned)"
         default: ""
         type: string
       change_desc:
@@ -32,21 +32,23 @@ jobs:
 
     steps:
       - name: Check out target branch
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: "${{ inputs.branch }}"
 
-      - name: Set up Python environment
-        uses: actions/setup-python@v6
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: "3.11"
+          enable-cache: true
+          python-version: "3.12"
 
       - name: Update any pinned dependencies
         env:
           NEW_VERSION: "${{ inputs.version }}"
           PACKAGE: "${{ inputs.package }}"
         run: |
-          sed 's/^\('$PACKAGE'[^#]*\)==[^ #]\+/\1=='$NEW_VERSION'/' -i requirements/constraints.txt
+          test -z "$NEW_VERSION" && exit 0
+          uv run --no-project --with tomlkit python3 scripts/update_uv_constraint_version.py
 
       - name: Run make upgrade-package
         env:
@@ -88,7 +90,11 @@ jobs:
           branch-suffix: short-commit-hash
           add-paths: |
             requirements
+            scripts/**/pyproject.toml
+            scripts/**/uv.lock
             scripts/**/requirements*
+            pyproject.toml
+            uv.lock
           commit-message: |
             feat: Upgrade Python dependency ${{ inputs.package }}
 
