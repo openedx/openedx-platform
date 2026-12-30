@@ -219,13 +219,12 @@ def default_enable_flexible_peer_openassessments(course_key):
 # .. toggle_name: ENABLE_CONTENT_LIBRARIES
 # .. toggle_implementation: SettingToggle
 # .. toggle_default: True
-# .. toggle_description: Enables use of the legacy and v2 libraries waffle flags.
-#    Note that legacy content libraries are only supported in courses using split mongo.
+# .. toggle_description: Enables use of the v2 libraries waffle flag.
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2015-03-06
 # .. toggle_target_removal_date: 2025-04-09
-# .. toggle_warning: This flag is deprecated in Sumac, and will be removed in favor of the disable_legacy_libraries and
-#    disable_new_libraries waffle flags.
+# .. toggle_warning: This flag is deprecated in Sumac, and will be removed in favor of the disable_new_libraries
+#    waffle flag.
 ENABLE_CONTENT_LIBRARIES = SettingToggle(
     "ENABLE_CONTENT_LIBRARIES", default=True, module_name=__name__
 )
