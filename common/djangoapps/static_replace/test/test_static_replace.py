@@ -8,6 +8,8 @@ from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 import ddt
 import pytest
 from django.test import override_settings
+from django.utils.safestring import SafeString
+from markupsafe import Markup
 from opaque_keys.edx.keys import CourseKey
 from PIL import Image
 from web_fragments.fragment import Fragment
@@ -265,6 +267,42 @@ def test_static_url_with_xblock_resource_on_cdn(mock_modulestore, mock_storage):
     pre_text = 'EMBED src ="https://example.com/static/xblock/resources/tehehe.xblock/public/images/woo.png"'
     post_text = pre_text
     assert replace_static_urls(pre_text, DATA_DIRECTORY, COURSE_KEY) == post_text
+
+
+@pytest.mark.parametrize('string_type', [str, SafeString, Markup])
+@pytest.mark.parametrize('html', [
+    '<p>Nothing to replace &amp; nothing "quoted"</p>',
+    '<a href="https://example.com/">Another site</a> /static/ /course/ /jump_to_id/',
+    '<img src="/static/a.png"> <a href="/course/b">b</a> <a href="/jump_to_id/c">c</a>',
+])
+def test_replacements_return_plain_strings(string_type, html):
+    """
+    The result is never marked as safe, whether or not there was anything to replace.
+
+    The Problem block's template relies on this to escape the problem's HTML.
+    """
+    results = [
+        replace_static_urls(string_type(html), DATA_DIRECTORY, static_asset_path='assets'),
+        replace_course_urls(string_type(html), COURSE_KEY),
+        replace_jump_to_id_urls(string_type(html), COURSE_KEY, '/base/'),
+    ]
+
+    assert [result.__class__ for result in results] == [str] * 3
+    if 'src=' not in html:
+        assert results == [html] * 3
+    else:
+        assert '"/static/a.png"' not in results[0]
+        assert f'"/courses/{COURSE_KEY}/b"' in results[1]
+        assert '"/base/c"' in results[2]
+
+
+@override_settings(STATIC_URL='https://cdn.example.com/files/')
+def test_process_static_urls_with_only_static_url():
+    """
+    URLs that start with STATIC_URL are replaced, even if there's no `/static/` in the text.
+    """
+    result = process_static_urls('"https://cdn.example.com/files/a.png"', lambda *args: 'replaced')
+    assert result == 'replaced'
 
 
 @ddt.ddt
