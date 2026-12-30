@@ -85,6 +85,7 @@ SUPERSEDED_USER_PATHS = (
     "/api/user/v1/accounts/retirement_cleanup/",  # → /api/user/v2/retirement_cleanups/
     "/api/user/v1/account/registration/",  # → /api/user/v2/registrations/
     "/api/user/v2/account/registration/",  # → /api/user/v2/registrations/
+    "/api/user/v1/validation/registration",  # → /api/user/v2/registration_validations/
 )
 
 # Conforming user addresses. Other apps also serve under /api/user/, so the
