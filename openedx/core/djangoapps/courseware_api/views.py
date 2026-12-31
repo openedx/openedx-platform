@@ -226,11 +226,16 @@ class CoursewareMeta:
         Although some of the fields will have values (i.e. entrance_exam_minimum_score_pct and
         entrance_exam_passed), nothing will be used unless entrance_exam_enabled is True.
         """
-        return {
-            'entrance_exam_current_score': get_entrance_exam_score(
+        entrance_exam_enabled = course_has_entrance_exam(self.course_overview)
+        entrance_exam_current_score = 0.0
+        if entrance_exam_enabled:
+            # In a large course, this is slow. It loads the course's whole block structure and the user's grades.
+            entrance_exam_current_score = get_entrance_exam_score(
                 self.course_grade, get_entrance_exam_usage_key(self.course_overview),
-            ),
-            'entrance_exam_enabled': course_has_entrance_exam(self.course_overview),
+            )
+        return {
+            'entrance_exam_current_score': entrance_exam_current_score,
+            'entrance_exam_enabled': entrance_exam_enabled,
             'entrance_exam_id': self.course_overview.entrance_exam_id,
             'entrance_exam_minimum_score_pct': self.course_overview.entrance_exam_minimum_score_pct,
             'entrance_exam_passed': user_has_passed_entrance_exam(self.effective_user, self.course_overview),
@@ -704,6 +709,16 @@ class CoursewareInformation(RetrieveAPIView):
                     user=user,
                     defaults={'last_seen_courseware_timezone': browser_timezone},
                 )
+
+    def retrieve(self, request, *args, **kwargs):
+        """
+        Load the course's structure once, and use it for the whole response.
+
+        Several of the fields in the response get the course from the modulestore. In a large course, it takes a while
+        to read the structure from the cache each time.
+        """
+        with modulestore().bulk_operations(CourseKey.from_string(self.kwargs['course_key_string'])):
+            return super().retrieve(request, *args, **kwargs)
 
     def get_object(self):
         """

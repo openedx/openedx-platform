@@ -52,7 +52,8 @@ def mock_store():
 
 # (method name, args, kwargs, the args and kwargs we expect the backend method to receive)
 DELEGATED_CALLS = [
-    ("save", (CONTENT_A,), {}, (CONTENT_A,), {}),
+    ("save", (CONTENT_A,), {}, (CONTENT_A,), {"skip_unchanged": False}),
+    ("save", (CONTENT_A,), {"skip_unchanged": True}, (CONTENT_A,), {"skip_unchanged": True}),
     ("find", (ASSET_A,), {}, (ASSET_A,), {"throw_on_not_found": True, "as_stream": False}),
     (
         "find",

@@ -27,6 +27,7 @@ from lms.djangoapps.courseware.toggles import (
     COURSEWARE_MICROFRONTEND_PROGRESS_MILESTONES_STREAK_CELEBRATION,
 )
 from openedx.core.djangoapps.discussions.models import DiscussionsConfiguration
+from xmodule.modulestore.split_mongo.mongo_connection import MongoPersistenceBackend
 
 
 @ddt.ddt
@@ -53,6 +54,18 @@ class CourseHomeMetadataTests(BaseCourseHomeTests):
         assert not response.data.get('is_staff')
         # 'Course', and 'Progress' tabs
         assert len(response.data.get('tabs', [])) == 3
+
+    def test_loads_course_structure_once(self):
+        CourseEnrollment.enroll(self.user, self.course.id, CourseMode.VERIFIED)
+        with patch.object(
+            MongoPersistenceBackend,
+            'get_structure',
+            autospec=True,
+            side_effect=MongoPersistenceBackend.get_structure,
+        ) as get_structure:
+            response = self.client.get(self.url)
+        assert response.status_code == 200
+        assert get_structure.call_count == 1
 
     @ddt.data(True, False)
     def test_get_authenticated_not_enrolled(self, has_previously_enrolled):
