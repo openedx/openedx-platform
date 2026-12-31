@@ -90,6 +90,9 @@ class UrlResetPerClassMixin(UrlResetMixin):
 
         # Done here and not in setUpClass because setUpClassAndTestData() calls
         # past the setUpClass of any mixin listed before SharedModuleStoreTestCase.
+        #
+        # urls_are_reset is an internal marker, not public API. It has no leading
+        # underscore because pylint reports that as protected-access on cls.
         cls = type(self)
         if 'urls_are_reset' not in cls.__dict__:
             cls.urls_are_reset = True

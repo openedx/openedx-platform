@@ -62,7 +62,8 @@ class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-doc
             OAUTH2_PROVIDER={**settings.OAUTH2_PROVIDER, 'REFRESH_TOKEN_EXPIRE_SECONDS': 3600},
         ))
 
-    # patching REFRESH_TOKEN_EXPIRE_SECONDS because override_settings not working.
+    # setUp overrides the Django setting with a valid value. This test needs an
+    # invalid one, so it patches oauth2_settings, which is what the command reads.
     @patch('oauth2_provider.settings.oauth2_settings.REFRESH_TOKEN_EXPIRE_SECONDS', 'xyz')
     def test_invalid_expiration_time(self):
         with LogCapture(LOGGER_NAME) as log:
