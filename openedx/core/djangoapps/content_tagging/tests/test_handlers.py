@@ -131,6 +131,17 @@ class TestContentTaggingHandlers(  # type: ignore[misc]
         for name in ("outside_section", "outside_unit"):
             assert self._check_tag(blocks[name].location, self.taxonomy.id, self.tag.value), name
 
+    def test_delete_section_skips_descendant_blocks_that_have_no_object_tags(self) -> None:
+        blocks = self._create_course_with_two_section_trees_and_tag_every_block()
+        untagged = self.store.create_child(self.user_id, blocks["unit"].location, "html", "untagged")
+
+        with patch.object(api, "delete_object_tags", wraps=api.delete_object_tags) as delete_object_tags:
+            self.store.delete_item(blocks["section"].location, self.user_id)
+
+        cleaned_up_ids = {call.args[0] for call in delete_object_tags.call_args_list}
+        assert str(blocks["component"].location) in cleaned_up_ids
+        assert str(untagged.location) not in cleaned_up_ids
+
     def test_delete_unit_deletes_the_object_tags_of_its_components(self) -> None:
         blocks = self._create_course_with_two_section_trees_and_tag_every_block()
 
