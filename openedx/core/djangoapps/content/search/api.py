@@ -163,7 +163,9 @@ def _get_meilisearch_client():
     if _MEILI_CLIENT is not None:
         return _MEILI_CLIENT
 
-    _MEILI_CLIENT = MeilisearchClient(
+    # Check the new client before publishing it, and never write None to the global: another
+    # thread may be using it or may have published a working client meanwhile.
+    client = MeilisearchClient(
         settings.MEILISEARCH_URL,
         settings.MEILISEARCH_API_KEY,
         # Without this the client has no socket timeout at all, so a Meilisearch that accepts
@@ -171,11 +173,11 @@ def _get_meilisearch_client():
         timeout=MEILISEARCH_HTTP_TIMEOUT,
     )
     try:
-        _MEILI_CLIENT.health()
+        client.health()
     except MeilisearchError as err:
-        _MEILI_CLIENT = None
         raise ConnectionError("Unable to connect to Meilisearch") from err
-    return _MEILI_CLIENT
+    _MEILI_CLIENT = client
+    return client
 
 
 def clear_meilisearch_client():

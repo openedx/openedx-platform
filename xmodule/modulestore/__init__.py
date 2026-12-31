@@ -287,38 +287,43 @@ class BulkOperationsMixin:
         if not bulk_ops_record.active:
             return
 
-        # Send the pre-publish signal within the context of the bulk operation.
-        # Writes performed by signal handlers will be persisted when the bulk
-        # operation ends.
-        if emit_signals and bulk_ops_record.is_root:
-            self.send_pre_publish_signal(bulk_ops_record, structure_key)
+        is_root = bulk_ops_record.is_root
+        try:
+            # Send the pre-publish signal within the context of the bulk operation.
+            # Writes performed by signal handlers will be persisted when the bulk
+            # operation ends.
+            if emit_signals and is_root:
+                self.send_pre_publish_signal(bulk_ops_record, structure_key)
 
-        bulk_ops_record.unnest()
+            bulk_ops_record.unnest()
 
-        # If this wasn't the outermost context, then don't close out the
-        # bulk operation.
-        if bulk_ops_record.active:
-            return
+            # If this wasn't the outermost context, then don't close out the
+            # bulk operation.
+            if bulk_ops_record.active:
+                return
 
-        dirty = self._end_outermost_bulk_operation(bulk_ops_record, structure_key)  # pylint: disable=assignment-from-no-return
+            dirty = self._end_outermost_bulk_operation(bulk_ops_record, structure_key)  # pylint: disable=assignment-from-no-return
 
-        # The bulk op has ended. However, the signal tasks below still need to use the
-        # built-up bulk op information (if the signals trigger tasks in the same thread).
-        # So re-nest until the signals are sent.
-        bulk_ops_record.nest()
+            # The bulk op has ended. However, the signal tasks below still need to use the
+            # built-up bulk op information (if the signals trigger tasks in the same thread).
+            # So re-nest until the signals are sent.
+            bulk_ops_record.nest()
 
-        if dirty:
-            # Call any "on commit" callback, regardless of if this was "published" or is still draft:
-            bulk_ops_record.call_commit_callbacks()
-            # Call any "on publish" handlers - emit_signals is usually false for draft-only changes:
-            if emit_signals:
-                self.send_bulk_published_signal(bulk_ops_record, structure_key)
-                self.send_bulk_library_updated_signal(bulk_ops_record, structure_key)
+            if dirty:
+                # Call any "on commit" callback, regardless of if this was "published" or is still draft:
+                bulk_ops_record.call_commit_callbacks()
+                # Call any "on publish" handlers - emit_signals is usually false for draft-only changes:
+                if emit_signals:
+                    self.send_bulk_published_signal(bulk_ops_record, structure_key)
+                    self.send_bulk_library_updated_signal(bulk_ops_record, structure_key)
 
-        # Signals are sent. Now unnest and clear the bulk op for good.
-        bulk_ops_record.unnest()
-
-        self._clear_bulk_ops_record(structure_key)
+            # Signals are sent. Now unnest and clear the bulk op for good.
+            bulk_ops_record.unnest()
+        finally:
+            # Clear the outermost record even if a signal or the write failed. The record lives on the
+            # thread, so if it stayed, the next bulk operation on this course would pick up its cache.
+            if is_root:
+                self._clear_bulk_ops_record(structure_key)
 
     def on_commit_changes_to(self, course_key, fn):
         """

@@ -469,9 +469,12 @@ class RegistrationFormFactory:
             custom_form_field_names = [field_name for field_name, field in custom_form.fields.items()]
             valid_fields.extend(custom_form_field_names)
 
-        field_order = configuration_helpers.get_value('REGISTRATION_FIELD_ORDER')
-        if not field_order:
-            field_order = settings.REGISTRATION_FIELD_ORDER or valid_fields
+        # Copy the configured order: every request shares the setting, so it must not be changed in place.
+        field_order = list(
+            configuration_helpers.get_value('REGISTRATION_FIELD_ORDER')
+            or settings.REGISTRATION_FIELD_ORDER
+            or valid_fields
+        )
         # Check that all of the valid_fields are in the field order and vice versa,
         # if not append missing fields at end of field order
         if set(valid_fields) != set(field_order):

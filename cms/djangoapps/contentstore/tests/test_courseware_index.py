@@ -342,7 +342,11 @@ class TestCoursewareSearchIndexer(MixedWithOptionsTestCase):
             modulestore=store,
         )
 
+        # MongoDB stores datetimes to the millisecond, so the edit time of the publish below is read
+        # back rounded down. Round before_time down the same way. Otherwise a publish that happens in
+        # the same millisecond looks older than before_time, and nothing under the course is indexed.
         before_time = datetime.now(UTC)
+        before_time = before_time.replace(microsecond=before_time.microsecond // 1000 * 1000)
         self.publish_item(store, vertical2.location)
         # index based on time, will include an index of the origin sequential
         # because it is in a common subtree but not of the original vertical

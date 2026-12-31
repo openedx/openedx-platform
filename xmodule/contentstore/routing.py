@@ -58,8 +58,8 @@ class RoutingContentStore(ContentStore):
 
     # Methods that act on a single asset
 
-    def save(self, content: StaticContent) -> StaticContent:
-        return self._store_for_asset(content.location).save(content)
+    def save(self, content: StaticContent, *, skip_unchanged: bool = False) -> StaticContent:
+        return self._store_for_asset(content.location).save(content, skip_unchanged=skip_unchanged)
 
     @overload
     def find(
