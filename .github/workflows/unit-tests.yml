@@ -188,11 +188,12 @@ jobs:
           overwrite: true
 
   verify-shard-coverage:
-    name: verify shard coverage
+    # Branch protection on master requires a check with this exact name.
+    name: collect-and-verify
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      # Replaces collect-and-verify, which installed every dependency and ran
+      # Replaces the old job of this name, which installed every dependency and ran
       # two full pytest collections (~2 min) to compare test counts. This reads
       # the file tree in a few seconds and names the directory that is missing.
       - name: check every test directory belongs to a shard
