@@ -41,7 +41,6 @@ from lms.djangoapps.courseware.access import has_access
 from lms.djangoapps.experiments.utils import get_dashboard_course_info, get_experiment_user_metadata_context
 from lms.djangoapps.learner_home.enrollment_helpers import (
     complete_course_mode_info,
-    credit_statuses,
     get_course_enrollments,
     get_filtered_course_entitlements,
     get_org_black_and_whitelist_for_site,
@@ -49,6 +48,7 @@ from lms.djangoapps.learner_home.enrollment_helpers import (
 from lms.djangoapps.learner_home.waffle import learner_home_mfe_enabled
 from lms.djangoapps.verify_student.services import IDVerificationService
 from openedx.core.djangoapps.catalog.utils import get_programs
+from openedx.core.djangoapps.credit.api import credit_statuses
 from openedx.core.djangoapps.plugins.constants import ProjectType
 from openedx.core.djangoapps.programs.models import ProgramsApiConfig
 from openedx.core.djangoapps.programs.utils import ProgramDataExtender, ProgramProgressMeter

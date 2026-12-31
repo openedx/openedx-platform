@@ -37,7 +37,6 @@ from lms.djangoapps.courseware.access import administrative_accesses_to_course_f
 from lms.djangoapps.courseware.access_utils import check_course_open_for_learner
 from lms.djangoapps.learner_home.enrollment_helpers import (
     complete_course_mode_info,
-    credit_statuses,
     get_course_enrollments,
     get_filtered_course_entitlements,
     get_org_black_and_whitelist_for_site,
@@ -45,6 +44,7 @@ from lms.djangoapps.learner_home.enrollment_helpers import (
 from lms.djangoapps.learner_home.serializers import LearnerDashboardSerializer
 from lms.djangoapps.learner_home.utils import get_masquerade_user
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
+from openedx.core.djangoapps.credit.api import credit_statuses
 from openedx.core.djangoapps.programs.utils import ProgramProgressMeter
 from openedx.core.djangoapps.site_configuration import helpers as configuration_helpers
 from openedx.core.lib.api.authentication import BearerAuthenticationAllowInactiveUser
