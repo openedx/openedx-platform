@@ -37,6 +37,7 @@ class CourseCommonSerializerV2(serializers.Serializer):
     run = serializers.CharField(source='id.run')
     url = serializers.SerializerMethodField()
     is_active = serializers.SerializerMethodField()
+    created = serializers.DateTimeField(read_only=True, allow_null=True)
 
     def get_lms_link(self, obj):
         """Get LMS link for course."""

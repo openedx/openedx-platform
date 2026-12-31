@@ -1,5 +1,9 @@
 """HomeCoursesViewSet for getting courses available to the logged-in user (v4)."""
 
+from ccx_keys.locator import CCXLocator
+from django.core.exceptions import PermissionDenied
+from django.db.models import F
+from django.http import HttpRequest
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, inline_serializer
 from edx_rest_framework_extensions.auth.jwt.authentication import JwtAuthentication
 from edx_rest_framework_extensions.auth.session.authentication import (
@@ -7,17 +11,26 @@ from edx_rest_framework_extensions.auth.session.authentication import (
 )
 from edx_rest_framework_extensions.mixins import StandardizedErrorMixin
 from edx_rest_framework_extensions.paginators import DefaultPagination
+from opaque_keys.edx.locator import CourseLocator
 from rest_framework import serializers as _serializers
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from cms.djangoapps.contentstore.api.views.utils import get_bool_param
 from cms.djangoapps.contentstore.rest_api.v4.serializers.home import (
     CourseHomeTabSerializerV4,
 )
 from cms.djangoapps.contentstore.utils import get_course_context_v2
+from cms.djangoapps.contentstore.views.course import (
+    AccessListFallback,
+    _get_candidate_course_keys,
+)
 from cms.lib.spectacular import CmsAutoSchema
+from common.djangoapps.student.auth import has_studio_read_access
+from common.djangoapps.student.roles import GlobalStaff
+from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 
 
 class _HomeCoursesAutoSchema(CmsAutoSchema):
@@ -71,12 +84,29 @@ def _query_param(
     )
 
 
+_PICKER_ORDERINGS = {
+    "display_name": (F("display_name").asc(nulls_last=True), "id"),
+    "-display_name": (F("display_name").desc(nulls_last=True), "id"),
+    "created": (F("created").asc(nulls_last=True), "id"),
+    "-created": (F("created").desc(nulls_last=True), "id"),
+}
+
 _HOME_COURSES_QUERY_PARAMETERS = [
-    _query_param("org", "Filter by course org"),
-    _query_param("search", "Filter by course name, org, or number"),
+    _query_param(
+        "picker",
+        "When true, use the Studio picker contract: authoritative readable courses, "
+        "picker filters, and results.visible_orgs.",
+    ),
+    _query_param("course_key", "Exact course key filter (picker mode only)."),
+    _query_param("org", "Filter by course org; case-insensitive in picker mode."),
+    _query_param(
+        "search",
+        "Filter by course name, org, or number; picker mode also matches raw run and course key.",
+    ),
     _query_param(
         "ordering",
-        "Order by course field: display_name, org, number, or run (ADR 0033 standard parameter).",
+        "Order by course field: display_name, org, number, or run (ADR 0033 standard parameter). "
+        "Picker mode accepts display_name, -display_name, created, or -created (default created).",
     ),
     _query_param(
         "order",
@@ -110,6 +140,71 @@ def _maybe_set_legacy_order_deprecation_header(
     return response
 
 
+def _canonical_org_names(orgs):
+    ordered = sorted(
+        {org for org in orgs if isinstance(org, str) and org},
+        key=lambda org: (org.casefold(), org),
+    )
+    canonical = []
+    seen = set()
+    for org in ordered:
+        key = org.casefold()
+        if key not in seen:
+            seen.add(key)
+            canonical.append(org)
+    return canonical
+
+
+def _get_picker_courses(request, user):
+    if not user.is_active:
+        raise PermissionDenied("An active account is required to browse Studio courses.")
+
+    clean_request = HttpRequest()
+    clean_request.user = user
+    if GlobalStaff().has_user(user) or user.is_superuser:
+        candidate_keys = CourseOverview.get_all_courses().values_list("id", flat=True)
+    else:
+        try:
+            candidate_keys = _get_candidate_course_keys(clean_request)
+        except AccessListFallback:
+            candidate_keys = CourseOverview.get_all_courses().values_list("id", flat=True)
+
+    eligible_keys = {
+        course_key
+        for course_key in candidate_keys
+        if isinstance(course_key, CourseLocator)
+        if not isinstance(course_key, CCXLocator)
+        if course_key.course != "templates"
+        if has_studio_read_access(user, course_key)
+    }
+    if not eligible_keys:
+        return [], []
+
+    base_courses = CourseOverview.get_all_courses(filter_={"id__in": list(eligible_keys)})
+    visible_orgs = _canonical_org_names(base_courses.values_list("org", flat=True).distinct())
+
+    course_key = request.query_params.get("course_key")
+    if course_key is not None and course_key not in {str(key) for key in eligible_keys}:
+        return [], visible_orgs
+
+    active_only = get_bool_param(request, "active_only", False)
+    archived_only = get_bool_param(request, "archived_only", False)
+    courses = CourseOverview.get_courses_by_status(active_only, archived_only, base_courses)
+
+    org = request.query_params.get("org")
+    if org is not None:
+        courses = courses.filter(org__iexact=org)
+    search_query = request.query_params.get("search")
+    if search_query:
+        courses = CourseOverview.get_courses_matching_query(search_query, course_overviews=courses)
+    if course_key is not None:
+        courses = courses.filter(id=course_key)
+
+    ordering = request.query_params.get("ordering")
+    courses = courses.order_by(*_PICKER_ORDERINGS.get(ordering, _PICKER_ORDERINGS["created"]))
+    return courses, visible_orgs
+
+
 @extend_schema(tags=["openedx-platform-sdk"])
 class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
     """
@@ -132,9 +227,10 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
         - 0036: **out of scope.** This endpoint returns a flat paginated list
           governed by ADR 0032; ADR 0036 explicitly excludes flat lists from
           its ``?view=`` / ``?depth=`` / minimal-by-default requirements. Each
-          course item carries 9 thin top-level fields (``course_key``,
-          ``display_name``, ``lms_link``, ``cms_link``, ``number``, ``org``,
-          ``rerun_link``, ``run``, ``url``, ``is_active``) — no nested
+          course item carries only thin top-level fields (``course_key``,
+          ``display_name``, ``lms_link``, ``cms_link``, ``number``,
+          ``display_number``, ``org``, ``display_org``, ``rerun_link``,
+          ``run``, ``url``, ``is_active``, ``created``) — no nested
           children, no embedded full sub-objects, no tree shape. Per-item
           ``?fields=`` subset filtering is a possible follow-up (would require
           a dynamic-fields serializer mixin and per-field schema documentation)
@@ -193,6 +289,15 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
         """
         Get a paginated list of all courses available to the logged-in user.
 
+        **Picker mode (?picker=true)**
+
+        Supports exact course_key (unreadable or unmatched keys return empty
+        courses), case-insensitive org, active_only/archived_only, search, and
+        ordering limited to display_name, -display_name, created, and -created
+        (default created, undated last, course-key tie-break). Inactive accounts
+        receive 403. Ordinary Studio Home behavior is unchanged without
+        picker=true.
+
         **Example Request**
 
             GET /api/contentstore/v4/home/courses/
@@ -218,7 +323,9 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
             - ``start`` (int): The 0-based index of the first course on this page.
             - ``next`` (str|null): URL for the next page, or null on the last page.
             - ``previous`` (str|null): URL for the previous page, or null on the first page.
-            - ``results`` (dict): Course data for the current page.
+            - ``results`` (dict): Course data for the current page. Picker mode
+              also includes ``results.visible_orgs``, all readable orgs
+              independent of filters and page.
 
         **Example Response**
 
@@ -242,7 +349,8 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
                         "rerun_link": "/course_rerun/course-v1:edX+E2E-101+course",
                         "run": "course",
                         "url": "/course/course-v1:edX+E2E-101+course",
-                        "is_active": true
+                        "is_active": true,
+                        "created": "2024-01-16T13:09:11.540615Z"
                     }
                 ],
                 "in_process_course_actions": []
@@ -250,6 +358,20 @@ class HomeCoursesViewSet(StandardizedErrorMixin, viewsets.ViewSet):
         }
         ```
         """
+        if get_bool_param(request, "picker", False):
+            courses, visible_orgs = _get_picker_courses(request, request.user)
+            paginator = HomePageCoursesPaginator()
+            courses_page = paginator.paginate_queryset(courses, request, view=self)
+            serializer = self.get_serializer(
+                {
+                    "courses": courses_page,
+                    "in_process_course_actions": [],
+                    "visible_orgs": visible_orgs,
+                }
+            )
+            response = paginator.get_paginated_response(serializer.data)
+            return _maybe_set_legacy_order_deprecation_header(request, response)
+
         courses, in_process_course_actions = get_course_context_v2(request)
         paginator = HomePageCoursesPaginator()
         courses_page = paginator.paginate_queryset(courses, request, view=self)

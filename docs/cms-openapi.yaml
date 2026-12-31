@@ -7111,6 +7111,11 @@ components:
         is_active:
           type: string
           readOnly: true
+        created:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
       required:
       - cms_link
       - course_key

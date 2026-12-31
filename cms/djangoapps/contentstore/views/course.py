@@ -69,8 +69,6 @@ from common.djangoapps.student.roles import (
     CourseStaffRole,
     GlobalStaff,
     OrgStaffRole,
-    UserBasedRole,
-    strict_role_checking,
 )
 from common.djangoapps.util.json_request import JsonResponse, JsonResponseBadRequest, expect_json
 from common.djangoapps.util.string_utils import _has_non_ascii_characters
@@ -452,13 +450,14 @@ def _accessible_courses_summary_iter(request):
         return has_studio_read_access(request.user, course_summary.id)
 
     courses_summary = CourseOverview.get_all_courses()
-    search_query, order, active_only, archived_only = get_query_params_if_present(request)
+    search_query, order, active_only, archived_only, org = get_query_params_if_present(request)
     courses_summary = get_filtered_and_ordered_courses(
         courses_summary,
         active_only,
         archived_only,
         search_query,
         order,
+        org,
     )
 
     courses_summary = filter(course_filter, courses_summary)
@@ -467,7 +466,9 @@ def _accessible_courses_summary_iter(request):
     return courses_summary, in_process_course_actions
 
 
-def get_query_params_if_present(request) -> tuple[str | None, str | None, bool | None, bool | None]:
+def get_query_params_if_present(
+    request,
+) -> tuple[str | None, str | None, bool | None, bool | None, str | None]:
     """
     Returns the query params from request if present.
 
@@ -485,24 +486,27 @@ def get_query_params_if_present(request) -> tuple[str | None, str | None, bool |
             The default value is None.
         archived_only (str): if not None, this value will limit the courses returned to archived courses.
             The default value is None.
+        org (str): if not None, this value will limit the courses returned to courses with this exact org.
+            The default value is None.
 
     Note: ``start_date_on_or_after``/``start_date_on_or_before`` are listed below for consistency
     with the other recognized filter params; they have no effect on this function's return value.
     """
     allowed_query_params = [
-        'search', 'ordering', 'order', 'active_only', 'archived_only',
+        'search', 'ordering', 'order', 'active_only', 'archived_only', 'org',
         'start_date_on_or_after', 'start_date_on_or_before',
     ]
     if not any(param in request.GET for param in allowed_query_params):
-        return None, None, None, None
+        return None, None, None, None, None
     search_query = request.GET.get('search')
     order = request.GET.get('ordering') or request.GET.get('order')
     active_only = get_bool_param(request, 'active_only', None)
     archived_only = get_bool_param(request, 'archived_only', None)
-    return search_query, order, active_only, archived_only
+    org = request.GET.get('org')
+    return search_query, order, active_only, archived_only, org
 
 
-def get_filtered_and_ordered_courses(course_overviews, active_only, archived_only, search_query, order):
+def get_filtered_and_ordered_courses(course_overviews, active_only, archived_only, search_query, order, org=None):
     """
     Returns the filtered and ordered courses based on the query params.
 
@@ -514,14 +518,32 @@ def get_filtered_and_ordered_courses(course_overviews, active_only, archived_onl
             The default value is None.
         search_query (str): any string used to filter Course Overviews based on visible fields.
         order (str): any string used to order Course Overviews.
+        org (str): if not None, only courses with this exact org are returned.
 
     Returns:
         Course Overview objects: queryset filtered and ordered based on the query params.
     """
+    course_overviews = get_courses_by_org(org, course_overviews)
     course_overviews = get_courses_by_status(active_only, archived_only, course_overviews)
     course_overviews = get_courses_by_search_query(search_query, course_overviews)
     course_overviews = get_courses_order_by(order, course_overviews)
     return course_overviews
+
+
+def get_courses_by_org(
+    org: str | None,
+    course_overviews: QuerySet[CourseOverview]
+) -> QuerySet[CourseOverview]:
+    """
+    Return course overviews filtered to an exact organization.
+
+    Arguments:
+        org (str): exact org to match, or None to skip org filtering.
+        course_overviews (QuerySet[CourseOverview]): queryset to filter.
+    """
+    if org is None:
+        return course_overviews
+    return course_overviews.filter(org=org)
 
 
 def _accessible_courses_iter(request):
@@ -578,58 +600,6 @@ def _accessible_courses_iter_for_tests(request):
 
     in_process_course_actions = get_in_process_course_actions(request)
     return courses, in_process_course_actions
-
-
-def _accessible_courses_list_from_groups(request):
-    """
-    List all courses available to the logged in user by reversing access group names
-    """
-    def filter_ccx(course_access):
-        """ CCXs cannot be edited in Studio and should not be shown in this dashboard """
-        return not isinstance(course_access.course_id, CCXLocator)
-
-    instructor_courses = UserBasedRole(request.user, CourseInstructorRole.ROLE).courses_with_role()
-    with strict_role_checking():
-        staff_courses = UserBasedRole(request.user, CourseStaffRole.ROLE).courses_with_role()
-
-    all_courses = list(filter(filter_ccx, instructor_courses | staff_courses))
-    courses_list = []
-    course_keys = {}
-
-    user_global_orgs = set()
-    for course_access in all_courses:
-        if course_access.course_id is not None:
-            course_keys[course_access.course_id] = course_access.course_id
-        elif course_access.org:
-            user_global_orgs.add(course_access.org)
-        else:
-            raise AccessListFallback
-
-    if user_global_orgs:
-        # Getting courses from user global orgs
-        overviews = CourseOverview.get_all_courses(orgs=list(user_global_orgs))
-        overviews_course_keys = {overview.id: overview.id for overview in overviews}
-        course_keys.update(overviews_course_keys)
-
-    course_keys = list(course_keys.values())
-
-    if course_keys:
-        courses_list = CourseOverview.get_all_courses(filter_={'id__in': course_keys})
-    else:
-        # If no course keys are found for the current user, then return without filtering
-        # or ordering the courses list.
-        return courses_list, []
-
-    search_query, order, active_only, archived_only = get_query_params_if_present(request)
-    courses_list = get_filtered_and_ordered_courses(
-        courses_list,
-        active_only,
-        archived_only,
-        search_query,
-        order,
-    )
-
-    return courses_list, []
 
 
 def get_courses_by_status(
@@ -807,13 +777,14 @@ def course_index(request, course_key):
 
 def _apply_course_query_filters(request, courses):
     """Applies all query filters to the given courses queryset.
-    This includes filtering by active/archived status, search query, ordering
+    This includes filtering by exact org, active/archived status, search query, ordering
     and any special filters (e.g. CCX courses, template courses). The filters are applied in the following order:
-    1. Active/archived status
-    2. Search query
-    3. Ordering
-    4. Special filters (e.g. CCX courses, template courses)
-    The first 3 filters are applied using queryset methods, while the last filter is applied using a Python filter
+    1. Exact org
+    2. Active/archived status
+    3. Search query
+    4. Ordering
+    5. Special filters (e.g. CCX courses, template courses)
+    The first 4 filters are applied using queryset methods, while the last filter is applied using a Python filter
     function since it involves checking the course type (i.e. if it's a CCX course or a template course).
     """
 
@@ -829,7 +800,7 @@ def _apply_course_query_filters(request, courses):
 
         return include_course
 
-    search_query, order, active_only, archived_only = get_query_params_if_present(request)
+    search_query, order, active_only, archived_only, org = get_query_params_if_present(request)
 
     filtered_courses = get_filtered_and_ordered_courses(
         courses,
@@ -837,6 +808,7 @@ def _apply_course_query_filters(request, courses):
         archived_only,
         search_query,
         order,
+        org,
     )
     return filter(filter_course, filtered_courses)
 

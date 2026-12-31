@@ -15,6 +15,10 @@ from cms.djangoapps.contentstore.utils import reverse_course_url
 from openedx.core.djangoapps.content.course_overviews.tests.factories import CourseOverviewFactory
 
 
+def _iso_datetime(value):
+    return value.isoformat().replace("+00:00", "Z")
+
+
 @ddt.ddt
 class HomePageCoursesViewV2Test(CourseTestCase):
     """
@@ -64,6 +68,7 @@ class HomePageCoursesViewV2Test(CourseTestCase):
                     ("run", self.course.id.run),
                     ("url", f'/course/{course_id}'),
                     ("is_active", True),
+                    ("created", _iso_datetime(self.active_course.created)),
                 ]),
                 OrderedDict([
                     ("course_key", str(self.archived_course.id)),
@@ -84,6 +89,7 @@ class HomePageCoursesViewV2Test(CourseTestCase):
                     ("run", self.archived_course.id.run),
                     ("url", f'/course/{str(self.archived_course.id)}'),
                     ("is_active", False),
+                    ("created", _iso_datetime(self.archived_course.created)),
                 ]),
             ],
             "in_process_course_actions": [],
@@ -121,6 +127,7 @@ class HomePageCoursesViewV2Test(CourseTestCase):
             ("run", self.course.id.run),
             ("url", f'/course/{str(self.course.id)}'),
             ("is_active", True),
+            ("created", _iso_datetime(self.active_course.created)),
         ])])
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
 
@@ -153,6 +160,7 @@ class HomePageCoursesViewV2Test(CourseTestCase):
             ("run", self.archived_course.id.run),
             ("url", f'/course/{str(self.archived_course.id)}'),
             ("is_active", False),
+            ("created", _iso_datetime(self.archived_course.created)),
         ])])
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
 
@@ -185,6 +193,7 @@ class HomePageCoursesViewV2Test(CourseTestCase):
             ("run", self.archived_course.id.run),
             ("url", f'/course/{str(self.archived_course.id)}'),
             ("is_active", False),
+            ("created", _iso_datetime(self.archived_course.created)),
         ])])
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
 
@@ -203,6 +212,14 @@ class HomePageCoursesViewV2Test(CourseTestCase):
         assert response.status_code == status.HTTP_200_OK
         assert len(response.data["results"]["courses"]) == 1
         assert response.data["results"]["courses"][0]["course_key"] == str(searchable_course.id)
+
+    def test_org_query_narrows_courses(self):
+        """?org= returns only courses from the requested org."""
+        response = self.client.get(self.api_v2_url, {"org": self.active_course.org})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data["count"] == 1
+        assert [c["course_key"] for c in response.data["results"]["courses"]] == [str(self.course.id)]
 
     def test_order_query_if_passed(self):
         """Get list of courses when order filter passed as a query param.
