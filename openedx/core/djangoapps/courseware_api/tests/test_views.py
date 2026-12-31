@@ -114,7 +114,7 @@ class CourseApiTestViews(BaseCoursewareTests, MasqueradeMixin):
     """
     @classmethod
     def setUpClass(cls):
-        BaseCoursewareTests.setUpClass()
+        super().setUpClass()
         cls.course.tabs.append(ExternalLinkCourseTab.load('external_link', name='Zombo', link='http://zombo.com'))
         cls.course.tabs.append(
             ExternalLinkCourseTab.load('external_link', name='Hidden', link='http://hidden.com', is_hidden=True)
