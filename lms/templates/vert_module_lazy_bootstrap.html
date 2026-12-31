@@ -1,0 +1,353 @@
+<%page args="parent_usage_key, lazy_children, is_learning_mfe=False" expression_filter="h"/>
+
+<%!
+from django.conf import settings
+from django.utils.translation import gettext as _
+
+from openedx.core.djangolib.js_utils import dump_js_escaped_json, js_escaped_string
+%>
+
+<div class="vert-lazy-status" data-parent-usage-key="${parent_usage_key}" role="status" aria-live="polite"></div>
+
+<script type="text/javascript">
+(function () {
+    "use strict";
+
+    var parentUsageKey = "${parent_usage_key | n, js_escaped_string}";
+    var lazyChildren = ${lazy_children | n, dump_js_escaped_json};
+    var batchSize = ${settings.XBLOCK_CHILDREN_BATCH_MAX | n, dump_js_escaped_json};
+    var isLearningMfe = ${is_learning_mfe | n, dump_js_escaped_json};
+    var endpoint = "/api/courseware/xblock_children/" + encodeURIComponent(parentUsageKey) + "/";
+
+    var container = document.querySelector('.vert-mod[data-parent-usage-key="' + parentUsageKey + '"]');
+    var statusEl = document.querySelector('.vert-lazy-status[data-parent-usage-key="' + parentUsageKey + '"]');
+    if (!container || !statusEl || !lazyChildren.length) {
+        return;
+    }
+
+    var messages = {
+        loading: "${_('Loading question {loaded} of {total}...') | n, js_escaped_string}",
+        failed: "${_('Some questions could not be loaded.') | n, js_escaped_string}",
+        childFailed: "${_('This question could not be loaded.') | n, js_escaped_string}",
+        retry: "${_('Retry') | n, js_escaped_string}"
+    };
+
+    // Retry only failures a retry could plausibly fix. A 403 will still be a 403 in three seconds.
+    // A 504 is not retried either: the server may still be rendering that batch, so asking
+    // again only adds load. Its children get their own Retry instead (see loadBatchOrMarkFailed).
+    var RETRYABLE_STATUSES = [429, 500, 502, 503];
+    var MAX_ATTEMPTS = 3;
+    var BACKOFF_MS = [1000, 3000, 7000];
+
+    var total = lazyChildren.length;
+
+    function pendingKeys() {
+        return Array.prototype.map.call(
+            container.querySelectorAll('.vert-lazy-pending'),
+            function (el) { return el.getAttribute('data-usage-key'); }
+        );
+    }
+
+    function setStatus(text, showRetry, onRetry) {
+        statusEl.textContent = text || '';
+        if (showRetry) {
+            var button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-link vert-lazy-retry';
+            button.textContent = messages.retry;
+            button.addEventListener('click', function () {
+                setStatus('', false);
+                onRetry();
+            });
+            statusEl.appendChild(document.createTextNode(' '));
+            statusEl.appendChild(button);
+        }
+    }
+
+    function reportProgress() {
+        var remaining = pendingKeys().length;
+        if (remaining === 0) {
+            if (container.querySelector('.vert-lazy-error')) {
+                setStatus(messages.failed, true, retryFailed);
+            } else {
+                setStatus('', false);
+            }
+            return;
+        }
+        setStatus(messages.loading.replace('{loaded}', total - remaining).replace('{total}', total), false);
+    }
+
+    // Re-post height after content changes, reusing the same parent.postMessage channel
+    // this page already posts through (see emit_event() in vert_module.html).
+    function postResize() {
+        try {
+            if (window.parent && window.parent !== window) {
+                window.parent.postMessage({
+                    type: 'plugin.resize',
+                    payload: {
+                        height: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)
+                    }
+                }, '*');
+            }
+        } catch (err) {
+            // Cross-origin parent that rejects the call; the iframe still renders correctly,
+            // only auto-resize is lost.
+        }
+    }
+
+    // Whether the page already has `resource`, added by the children the page rendered itself
+    // or by an earlier batch: a url one as a <script src> or <link href>, an inline one as a
+    // <script> or <style> with the same text (Fragment adds newlines around it).
+    function isOnPage(resource) {
+        var isCss = resource.mimetype === 'text/css';
+        if (resource.kind === 'url') {
+            return Array.prototype.some.call(
+                document.querySelectorAll(isCss ? 'link[rel="stylesheet"]' : 'script[src]'),
+                function (el) { return el.getAttribute(isCss ? 'href' : 'src') === resource.data; }
+            );
+        }
+        var text = (resource.data || '').trim();
+        return Array.prototype.some.call(
+            document.querySelectorAll(isCss ? 'style' : 'script:not([src])'),
+            function (el) { return el.textContent.trim() === text; }
+        );
+    }
+
+    // Adds one resource to the page, the way xmodule/js/src/conditional/display.js does for
+    // the blocks it loads after the page, and resolves once a script has run. A script that
+    // fails to load is taken off the page again and rejects, so the batch fails and its retry
+    // loads the script again, instead of initializing children without it.
+    function loadResource(resource) {
+        return new window.Promise(function (resolve, reject) {
+            var el;
+            if (resource.mimetype === 'text/css') {
+                if (resource.kind === 'url') {
+                    el = document.createElement('link');
+                    el.rel = 'stylesheet';
+                    el.href = resource.data;
+                } else {
+                    el = document.createElement('style');
+                    el.textContent = resource.data;
+                }
+                document.head.appendChild(el);
+                resolve();
+            } else if (resource.mimetype === 'application/javascript') {
+                el = document.createElement('script');
+                if (resource.kind === 'url') {
+                    el.onload = resolve;
+                    el.onerror = function () {
+                        el.parentNode.removeChild(el);
+                        reject(new Error());
+                    };
+                    el.src = resource.data;
+                    document.head.appendChild(el);
+                } else {
+                    el.text = resource.data;
+                    document.head.appendChild(el);
+                    resolve();
+                }
+            } else {
+                resolve();
+            }
+        });
+    }
+
+    // Adds the resources the page doesn't have yet, in order: a script can depend on the
+    // ones before it.
+    function loadResources(resources) {
+        return (resources || []).reduce(function (chain, entry) {
+            var resource = entry[1];
+            return chain.then(function () {
+                return isOnPage(resource) ? undefined : loadResource(resource);
+            });
+        }, window.Promise.resolve());
+    }
+
+    // loadResources has already added the JS and CSS an injected child needs, so it only
+    // has to be initialized.
+    function initializeChild(el) {
+        if (!window.XBlock || !window.jQuery) {
+            return;
+        }
+        try {
+            window.XBlock.initializeBlocks(window.jQuery(el));
+        } catch (err) {
+            if (window.console && window.console.error) {
+                window.console.error('Incremental load: child failed to initialize', err);
+            }
+        }
+    }
+
+    function fillChild(usageKey, html) {
+        var el = container.querySelector('[data-usage-key="' + usageKey + '"]');
+        if (!el) {
+            return;
+        }
+        if (!html) {
+            // A child the unit leaves out, for example one hidden by an access check,
+            // comes back empty. Drop its placeholder, as the unit renders nothing for it.
+            el.parentNode.removeChild(el);
+            return;
+        }
+        // innerHTML never runs inline <script>s, so per-child setup such as the
+        // setup_debug() call in staff_problem_info.html would silently not happen.
+        // HtmlUtils.setHtml runs them, the same as when the child renders inline. `html` is
+        // this LMS's own rendered fragment -- the markup the eager path inlines -- so it is
+        // marked trusted the same way capa's display.js marks its server-rendered HTML.
+        // main.html always loads edx.HtmlUtils (base_vendor and main_vendor both include it).
+        edx.HtmlUtils.setHtml(el, edx.HtmlUtils.HTML(html));
+        el.classList.remove('vert-lazy-pending');
+        el.setAttribute('aria-busy', 'false');
+        initializeChild(el);
+    }
+
+    function markChildError(usageKey, message) {
+        var el = container.querySelector('[data-usage-key="' + usageKey + '"]');
+        if (!el) {
+            return;
+        }
+
+        el.innerHTML = '';
+        el.classList.remove('vert-lazy-pending');
+        el.classList.add('vert-lazy-error');
+        el.setAttribute('aria-busy', 'false');
+        el.setAttribute('role', 'alert');
+
+        var messageEl = document.createElement('span');
+        messageEl.textContent = message || messages.childFailed;
+        el.appendChild(messageEl);
+
+        var retryButton = document.createElement('button');
+        retryButton.type = 'button';
+        retryButton.className = 'btn btn-link vert-lazy-retry';
+        retryButton.textContent = messages.retry;
+        retryButton.addEventListener('click', function () {
+            setPending(el);
+            reportProgress();
+            loadBatch([usageKey]).catch(function () {
+                markChildError(usageKey);
+                reportProgress();
+            });
+        });
+        el.appendChild(document.createTextNode(' '));
+        el.appendChild(retryButton);
+    }
+
+    function setPending(el) {
+        el.innerHTML = '';
+        el.classList.remove('vert-lazy-error');
+        el.classList.add('vert-lazy-pending');
+        el.removeAttribute('role');
+        el.setAttribute('aria-busy', 'true');
+    }
+
+    // Each batch carries this page's own query parameters (recheck_access, exam_access,
+    // show_title, ...) so its children are gated and rendered like the ones the page
+    // rendered itself. The page also says whether it is in the Learning MFE: the endpoint
+    // can't tell from the Referer, which is this page.
+    function fetchBatch(keys) {
+        var params = new window.URLSearchParams(window.location.search);
+        params.set('child_usage_keys', keys.join(','));
+        params.set('is_learning_mfe', isLearningMfe ? '1' : '0');
+        var url = endpoint + '?' + params.toString();
+
+        return window.fetch(url, {
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+        }).then(function (response) {
+            if (!response.ok) {
+                var error = new Error('xblock_children request failed: ' + response.status);
+                error.status = response.status;
+                throw error;
+            }
+            return response.json();
+        });
+    }
+
+    function jitter(ms) {
+        return ms + Math.floor(Math.random() * ms * 0.5);
+    }
+
+    function sleep(ms) {
+        return new window.Promise(function (resolve) { window.setTimeout(resolve, ms); });
+    }
+
+    function isRetryable(err) {
+        if (typeof err.status === 'undefined') {
+            // Network error -- no response at all.
+            return true;
+        }
+        return RETRYABLE_STATUSES.indexOf(err.status) !== -1;
+    }
+
+    // Loads one batch of `keys`, retrying retryable failures up to MAX_ATTEMPTS times with
+    // jittered backoff -- jitter so a whole cohort doesn't retry in lockstep against a
+    // struggling LMS. There is no client-side timeout: aborting a slow batch would not stop
+    // the server from rendering it, so its finished work would be thrown away.
+    function loadBatch(keys, attempt) {
+        attempt = attempt || 1;
+        return fetchBatch(keys).then(function (data) {
+            // A script that fails to load fails the batch, like a failed request does.
+            return loadResources(data.resources).then(function () { return data; });
+        }).then(function (data) {
+            (data.results || []).forEach(function (result) {
+                fillChild(result.usage_key, result.html);
+            });
+            (data.errors || []).forEach(function (error) {
+                markChildError(error.usage_key, error.message);
+            });
+            postResize();
+            reportProgress();
+        }, function (err) {
+            if (isRetryable(err) && attempt < MAX_ATTEMPTS) {
+                return sleep(jitter(BACKOFF_MS[attempt - 1])).then(function () {
+                    return loadBatch(keys, attempt + 1);
+                });
+            }
+            throw err;
+        });
+    }
+
+    function chunk(items, size) {
+        var chunks = [];
+        for (var i = 0; i < items.length; i += size) {
+            chunks.push(items.slice(i, i + size));
+        }
+        return chunks;
+    }
+
+    // A batch that still fails after its retries gives each of its children its own Retry,
+    // and loading goes on with the next batch, so one failure doesn't leave the rest of the
+    // unit as placeholders.
+    function loadBatchOrMarkFailed(keys) {
+        return loadBatch(keys).catch(function () {
+            keys.forEach(function (usageKey) {
+                var el = container.querySelector('[data-usage-key="' + usageKey + '"]');
+                if (el && el.classList.contains('vert-lazy-pending')) {
+                    markChildError(usageKey);
+                }
+            });
+        });
+    }
+
+    function retryFailed() {
+        Array.prototype.forEach.call(container.querySelectorAll('.vert-lazy-error'), setPending);
+        run();
+    }
+
+    // Sequential, never parallel: the next batch starts only once the previous one has
+    // landed, so a learner never holds more than one in-flight batch request against the
+    // LMS at a time.
+    function run() {
+        var batches = chunk(pendingKeys(), batchSize);
+        var chain = window.Promise.resolve();
+        reportProgress();
+        batches.forEach(function (batch) {
+            chain = chain.then(function () { return loadBatchOrMarkFailed(batch); });
+        });
+        chain.then(reportProgress);
+    }
+
+    run();
+})();
+</script>

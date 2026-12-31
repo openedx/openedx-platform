@@ -17,6 +17,7 @@ from django.test import override_settings
 from fs.memoryfs import MemoryFS
 from openedx_filters import PipelineStep
 from openedx_filters.learning.filters import VerticalBlockChildRenderStarted, VerticalBlockRenderCompleted
+from web_fragments.fragment import Fragment
 
 from ..x_module import AUTHOR_VIEW, PUBLIC_VIEW, STUDENT_VIEW
 from . import prepare_block_runtime
@@ -292,6 +293,39 @@ class VerticalBlockTestCase(BaseVerticalBlockTest):
         if not node_has_access_error and not child_has_access_error:
             assert self.test_problem in html
             assert self.test_problem_nested in html
+
+    def test_render_child_blocks_renders_only_the_given_children(self):
+        """
+        Tests render_child_blocks, which the incremental load's batch endpoint also uses,
+        renders just the children it is given and adds their resources to the fragment.
+        """
+        self.course.runtime._services['bookmarks'] = Mock()
+        self.course.runtime._services['user'] = StubUserService(user=Mock())
+        fragment = Fragment()
+        child_context = self.vertical.get_child_context(self.default_context, STUDENT_VIEW)
+
+        contents = self.vertical.render_child_blocks([self.problem_block], child_context, STUDENT_VIEW, fragment)
+
+        assert [item['id'] for item in contents] == [str(self.problem_block.location)]
+        assert self.test_problem in contents[0]['content']
+        assert self.test_html not in contents[0]['content']
+        assert fragment.resources
+
+    def test_get_child_context_adds_the_unit_settings(self):
+        """
+        Tests the children get the unit's bookmark state and the username, and know they
+        are rendered inside a unit.
+        """
+        self.course.runtime._services['bookmarks'] = Mock(return_value=Mock(is_bookmarked=Mock(return_value=False)))
+        self.course.runtime._services['user'] = StubUserService(user=Mock(username=self.username))
+
+        child_context = self.vertical.get_child_context({'show_title': False}, STUDENT_VIEW)
+
+        assert child_context['show_title'] is False
+        assert child_context['child_of_vertical'] is True
+        assert child_context['username'] == self.username
+        # The bookmark state itself, not a one-item tuple such as (False,), which is always truthy.
+        assert child_context['bookmarked'] is False
 
     @ddt.data(True, False)
     def test_block_has_access_error(self, has_access_error):

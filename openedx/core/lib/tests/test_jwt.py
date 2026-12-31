@@ -99,6 +99,14 @@ class TestUnpack(unittest.TestCase):
         with pytest.raises(ExpiredSignatureError):
             unpack_jwt(token, test_user_id, test_now + test_timeout + 1)
 
+    def test_unpack_token_within_its_leeway(self):
+        # Expired 30 seconds ago: accepted with a 60 second leeway, not with a 10 second one.
+        token = create_jwt(test_user_id, test_timeout, {}, test_now - test_timeout - 30)
+
+        assert unpack_jwt(token, test_user_id, test_now, leeway=60)["lms_user_id"] == test_user_id
+        with pytest.raises(ExpiredSignatureError):
+            unpack_jwt(token, test_user_id, test_now, leeway=10)
+
     def test_missing_expired_lms_user_id(self):
         payload = expected_full_token.copy()
         del payload['lms_user_id']
