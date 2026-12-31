@@ -11,6 +11,10 @@ from django.contrib.auth import get_user_model
 from opaque_keys.edx.keys import CourseKey
 from xblock.scorable import ShowCorrectness
 
+from lms.djangoapps.course_home_api.progress.submission_states import (  # noqa: F401  # pylint: disable=unused-import
+    SubsectionSubmissionState,
+    get_subsection_submission_states,
+)
 from lms.djangoapps.courseware.courses import get_course_blocks_completion_summary
 from openedx.core.lib.grade_utils import round_away_from_zero
 
