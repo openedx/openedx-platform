@@ -142,6 +142,7 @@ dependencies = [
     "unicodeit", # Converts mathjax equation to plain text by using unicode symbols
     "psycopg2-binary",
     "openedx-authz", # Authorization Framework for the Open edX Ecosystem
+    "zstandard", # Zstandard compression, used by the split modulestore's flat structure cache. Python 3.14 has it in the standard library.
 ]
 
 [dependency-groups]
