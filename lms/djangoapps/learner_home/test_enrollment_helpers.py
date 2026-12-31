@@ -16,7 +16,7 @@ from common.djangoapps.course_modes.tests.factories import CourseModeFactory
 from common.djangoapps.entitlements.tests.factories import CourseEntitlementFactory
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import GlobalStaff
-from common.djangoapps.student.tests.factories import UserFactory
+from common.djangoapps.student.tests.factories import CourseEnrollmentFactory, UserFactory
 from common.djangoapps.util.milestones_helpers import get_pre_requisite_courses_not_completed, set_prerequisite_courses
 from lms.djangoapps.learner_home.enrollment_helpers import (
     complete_course_mode_info,
@@ -274,6 +274,21 @@ class TestGetFilteredCourseEntitlements(ModuleStoreTestCase):
         assert self._get_entitlements(pseudo_session=self.SESSION) == (
             [self.entitlement], {uuid: []}, {uuid: self.SESSION}
         )
+
+    def test_fulfilled_entitlement(self):
+        """
+        The org comes from the enrolled course run, and no pseudo session is needed.
+        """
+        enrollment = CourseEnrollmentFactory.create(user=self.user)
+        self.entitlement.enrollment_course_run = enrollment
+        self.entitlement.save()
+        org = enrollment.course_id.org
+        kwargs = {'sessions': [self.SESSION], 'pseudo_session': self.SESSION}
+        assert org != 'FakeOrg'
+        assert self._get_entitlements(org_whitelist=[org], **kwargs) == (
+            [self.entitlement], {str(self.entitlement.uuid): [self.SESSION]}, {}
+        )
+        assert not self._get_entitlements(org_blacklist=[org], **kwargs)[0]
 
     def test_entitlement_without_any_course_run_is_excluded(self):
         entitlements, available_sessions, __ = self._get_entitlements()

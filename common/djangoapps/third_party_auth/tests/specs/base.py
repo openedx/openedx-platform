@@ -522,6 +522,7 @@ class IntegrationTestMixin(testutil.TestCase, test.TestCase, HelperMixin):
         # Make sure we're not logged in:
         dashboard_response = self.client.get(reverse("dashboard"))
         assert dashboard_response.status_code == 302
+        assert dashboard_response["Location"].startswith(reverse("signin_user"))
         # The user goes to the login page, and sees a button to login with this provider:
         provider_login_url = self._check_login_page()
         # The user clicks on the provider's login button:
