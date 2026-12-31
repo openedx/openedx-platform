@@ -326,7 +326,17 @@ class CourseInformationSerializerV2(serializers.Serializer):
         certs_enabled = CertificateGenerationConfiguration.current().enabled and not hasattr(course_key, 'ccx')
         certs_instructor_enabled = settings.ENABLE_CERTIFICATES_INSTRUCTOR_MANAGE
 
-        if certs_enabled and access['admin'] or (access['instructor'] and certs_instructor_enabled):
+        def has_legacy_certificates_tab_access(user, _course_key):
+            """The pre-AuthZ rule of the tab, kept unchanged."""
+            return bool(
+                (certs_enabled and user.is_staff)
+                or (certs_instructor_enabled and has_access(user, 'instructor', course))
+            )
+
+        # With the AuthZ flag on, the tab also needs certificate generation to be available.
+        # With it off, the legacy rule decides on its own, as before.
+        certs_available = certs_enabled or not enable_authz_course_authoring(course_key)
+        if certs_available and can_see("certificates", has_legacy_certificates_tab_access):
             tabs.append({
                 'tab_id': 'certificates',
                 'title': _('Certificates'),
