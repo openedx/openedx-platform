@@ -60,8 +60,9 @@ class TaxonomyOrgView(TaxonomyView):
     """
     View to list, create, retrieve, update, delete, export or import Taxonomies.
 
-    This view extends TaxonomyView in two ways: it adds Organization filters, and it owns the
-    choice of which kind of Taxonomy to create. perform_create() and the import path both
+    This view extends TaxonomyView in three ways: it adds Organization filters, it owns the
+    choice of which kind of Taxonomy to create, and it adds the competency dominance check to
+    tag re-imports of a competency taxonomy. perform_create() and the import path both
     dispatch on the request's taxonomy_type -- "competency" creates a CompetencyTaxonomy
     alongside the base Taxonomy, anything else creates a plain one -- since this is the layer
     that can see both the tagging and competency-taxonomy domains, which TaxonomyView itself
@@ -151,8 +152,8 @@ class TaxonomyOrgView(TaxonomyView):
 
     def _get_import_validators(self, taxonomy: Taxonomy) -> list[ImportValidator]:
         """
-        Add the dominance check for a competency taxonomy, so a re-import cannot nest two tags
-        that both hold criteria in one course.
+        Return the parent's validators, plus the competency dominance check when the taxonomy is
+        a competency taxonomy.
         """
         validators = super()._get_import_validators(taxonomy)
         if is_competency_taxonomy(taxonomy):

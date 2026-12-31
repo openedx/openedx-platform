@@ -3223,6 +3223,7 @@ class TestImportTagsView(ImportTaxonomyMixin, APITestCase):
 
         In a competency taxonomy, "Critical Thinking" and "Deduction" each get a criterion in that course.
         """
+        taxonomy: Taxonomy
         if competency:
             taxonomy = create_competency_taxonomy(name="Thinking Skills", export_id="thinking-skills")
         else:
@@ -3236,7 +3237,8 @@ class TestImportTagsView(ImportTaxonomyMixin, APITestCase):
         course_key = CourseLocator(org, "CT101", "2026")
         if competency:
             create_course_run_for_modulestore_course_with(course_key, title="Critical Thinking 101")
-            # Without migrations no default rule profile exists, so each criterion carries its own rule.
+            # Tests run with --nomigrations, so the seeded default rule profile does not exist;
+            # each criterion carries its own rule.
             for tag, block_id in ((critical_thinking, "s1"), (deduction, "s2")):
                 associate_competency_criterion(
                     tag.id,
@@ -3267,12 +3269,21 @@ class TestImportTagsView(ImportTaxonomyMixin, APITestCase):
         )
         assert expected in error
 
-    def test_import_rejects_dominance_conflict_in_competency_taxonomy(self) -> None:
+    def test_import_plan_and_import_reject_dominance_conflict_in_competency_taxonomy(self) -> None:
         """
-        Tests that importing a move that breaks competency dominance fails and leaves the tag in place.
+        Tests that the import plan and the import both reject a move that breaks competency dominance,
+        and that the tag stays in place.
         """
         deduction, course_key = self._create_thinking_skills(competency=True)
         self.client.force_authenticate(user=self.staff)
+        response = self.client.put(
+            TAXONOMY_TAGS_IMPORT_PLAN_URL.format(pk=deduction.taxonomy_id),
+            {"file": self._get_file_moving_deduction()},
+            format="multipart",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        self._assert_names_conflict(response.data["error"], course_key)
+
         response = self.client.put(
             TAXONOMY_TAGS_IMPORT_URL.format(pk=deduction.taxonomy_id),
             {"file": self._get_file_moving_deduction()},
@@ -3281,6 +3292,7 @@ class TestImportTagsView(ImportTaxonomyMixin, APITestCase):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         self._assert_names_conflict(response.data, course_key)
         deduction.refresh_from_db()
+        assert deduction.parent is not None
         assert deduction.parent.external_id == "evaluation"
 
     def test_import_skips_dominance_validator_in_plain_taxonomy(self) -> None:
@@ -3301,21 +3313,8 @@ class TestImportTagsView(ImportTaxonomyMixin, APITestCase):
         assert response.status_code == status.HTTP_200_OK
         mock_validator.assert_not_called()
         deduction.refresh_from_db()
+        assert deduction.parent is not None
         assert deduction.parent.external_id == "critical-thinking"
-
-    def test_import_plan_rejects_dominance_conflict_in_competency_taxonomy(self) -> None:
-        """
-        Tests that the import plan reports a move that breaks competency dominance.
-        """
-        deduction, course_key = self._create_thinking_skills(competency=True)
-        self.client.force_authenticate(user=self.staff)
-        response = self.client.put(
-            TAXONOMY_TAGS_IMPORT_PLAN_URL.format(pk=deduction.taxonomy_id),
-            {"file": self._get_file_moving_deduction()},
-            format="multipart",
-        )
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        self._assert_names_conflict(response.data["error"], course_key)
 
     def test_import_plan_by_org_admin_names_conflict_in_another_orgs_course(self) -> None:
         """
