@@ -5,18 +5,18 @@ from unittest import mock
 
 import ddt
 import pytest
-from django.conf import settings
+from ccx_keys.locator import CCXLocator
 from django.contrib.sessions.backends.base import SessionBase
 from django.http import Http404
 from django.test import RequestFactory
-from django.utils.module_loading import import_string
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.test import force_authenticate
 
 from common.djangoapps.student.models import CourseEnrollment
-from common.djangoapps.student.roles import CourseStaffRole
-from common.djangoapps.student.tests.factories import UserFactory
+from common.djangoapps.student.roles import CourseCcxCoachRole, CourseStaffRole
+from common.djangoapps.student.tests.factories import TEST_PASSWORD, UserFactory
+from lms.djangoapps.ccx.tests.factories import CcxFactory
 from lms.djangoapps.course_home_api.utils import get_course_or_403, get_student_user, resolve_course_learner
 from lms.djangoapps.courseware.access_response import AccessError
 from lms.djangoapps.courseware.exceptions import CourseAccessRedirect
@@ -36,6 +36,14 @@ def make_drf_request(user):
     http_request.session = SessionBase()
     force_authenticate(http_request, user=user)
     return Request(http_request)
+
+
+def make_ccx(course_key, coach):
+    """ Create a CCX of the course, make ``coach`` its coach, and return the CCX's course key """
+    ccx = CcxFactory(course_id=course_key, coach=coach)
+    ccx_key = CCXLocator.from_course_locator(course_key, str(ccx.id))
+    CourseCcxCoachRole(ccx_key).add_users(coach)
+    return ccx_key
 
 
 class GetCourseOr403Test(ModuleStoreTestCase):
@@ -81,6 +89,7 @@ class GetCourseOr403Test(ModuleStoreTestCase):
                 get_course_or_403()
 
 
+@ddt.ddt
 class GetStudentUserTest(ModuleStoreTestCase):
     """ Tests for get_student_user """
 
@@ -94,24 +103,22 @@ class GetStudentUserTest(ModuleStoreTestCase):
         """ Build a request for the requester """
         return make_drf_request(self.requester)
 
-    def test_self_when_student_id_is_requester_id(self):
+    @ddt.data(int, str)
+    def test_self_when_student_id_is_requester_id(self, id_type):
         request = self.make_request()
-        assert get_student_user(request, self.course.id, self.requester.id, False) == self.requester
+        assert get_student_user(request, self.course.id, id_type(self.requester.id), False) == self.requester
 
-    def test_self_when_student_id_is_requester_id_string(self):
-        request = self.make_request()
-        assert get_student_user(request, self.course.id, str(self.requester.id), False) == self.requester
-
-    def test_non_integer_string_is_404(self):
+    @ddt.data('not-an-id', '')
+    def test_non_integer_string_is_404(self, student_id):
         request = self.make_request()
         with pytest.raises(Http404) as exc_info:
-            get_student_user(request, self.course.id, 'not-an-id', True)
+            get_student_user(request, self.course.id, student_id, True)
         assert exc_info.value.args == ()
 
     def test_ccx_coach_gets_other_user(self):
+        ccx_key = make_ccx(self.course.id, self.requester)
         request = self.make_request()
-        with mock.patch('lms.djangoapps.course_home_api.utils.has_ccx_coach_role', return_value=True):
-            assert get_student_user(request, self.course.id, self.other_user.id, False) == self.other_user
+        assert get_student_user(request, ccx_key, self.other_user.id, False) == self.other_user
 
 
 @ddt.ddt
@@ -145,23 +152,18 @@ class ResolveCourseLearnerTest(ModuleStoreTestCase):
             resolve_course_learner(request, self.course.id, learner_id)
         assert exc_info.value.args == ()
 
-    def test_enrolled_learner_resolves_to_self(self):
+    @ddt.data(False, True)
+    def test_enrolled_learner_resolves_to_self(self, names_own_id):
         CourseEnrollment.enroll(self.requester, self.course.id)
-        assert resolve_course_learner(self.make_request(), self.course.id, None) == self.requester
+        learner_id = self.requester.id if names_own_id else None
+        assert resolve_course_learner(self.make_request(), self.course.id, learner_id) == self.requester
 
-    def test_enrolled_learner_naming_self_resolves_to_self(self):
-        CourseEnrollment.enroll(self.requester, self.course.id)
-        assert resolve_course_learner(self.make_request(), self.course.id, self.requester.id) == self.requester
-
-    def test_staff_naming_enrolled_learner(self):
+    @ddt.data(False, True)
+    def test_staff_naming_learner(self, has_since_unenrolled):
         self.make_staff_requester()
         CourseEnrollment.enroll(self.learner, self.course.id)
-        assert resolve_course_learner(self.make_request(), self.course.id, self.learner.id) == self.learner
-
-    def test_staff_naming_unenrolled_learner(self):
-        self.make_staff_requester()
-        CourseEnrollment.enroll(self.learner, self.course.id)
-        CourseEnrollment.unenroll(self.learner, self.course.id)
+        if has_since_unenrolled:
+            CourseEnrollment.unenroll(self.learner, self.course.id)
         assert resolve_course_learner(self.make_request(), self.course.id, self.learner.id) == self.learner
 
     def test_staff_masquerading_as_enrolled_learner(self):
@@ -187,18 +189,16 @@ class ResolveCourseLearnerTest(ModuleStoreTestCase):
         self.masquerade_as(request, user_name=self.learner.username)
         assert resolve_course_learner(request, self.course.id, None) == self.requester
 
-    def test_staff_masquerading_as_learner_role_resolves_to_requester(self):
+    @ddt.data(
+        {'role': 'student'},
+        {'role': 'student', 'user_partition_id': 50, 'group_id': 1},
+    )
+    def test_staff_masquerading_without_a_specific_learner_resolves_to_requester(self, masquerade):
         # The requester is not enrolled: the enrollment refusal must not apply to staff.
         self.make_staff_requester()
         assert not CourseEnrollment.is_enrolled(self.requester, self.course.id)
         request = self.make_request()
-        self.masquerade_as(request, role='student')
-        assert resolve_course_learner(request, self.course.id, None) == self.requester
-
-    def test_staff_masquerading_as_content_group_resolves_to_requester(self):
-        self.make_staff_requester()
-        request = self.make_request()
-        self.masquerade_as(request, role='student', user_partition_id=50, group_id=1)
+        self.masquerade_as(request, **masquerade)
         assert resolve_course_learner(request, self.course.id, None) == self.requester
 
     def test_staff_masquerading_as_since_unenrolled_learner_resolves_to_requester(self):
@@ -254,6 +254,7 @@ class ResolveCourseLearnerTest(ModuleStoreTestCase):
 
     @ddt.data(True, False)
     def test_learner_id_zero_is_bare_404(self, is_staff):
+        """ An id of 0 is another user's id, not a missing id, so it gets the same 404 as any unknown user. """
         CourseEnrollment.enroll(self.requester, self.course.id)
         if is_staff:
             self.make_staff_requester()
@@ -265,10 +266,19 @@ class ResolveCourseLearnerTest(ModuleStoreTestCase):
 
     def test_ccx_coach_naming_unenrolled_learner_is_denied(self):
         # The requester is enrolled, so only a check of the resolved learner's enrollment raises.
-        CourseEnrollment.enroll(self.requester, self.course.id)
-        with mock.patch('lms.djangoapps.course_home_api.utils.has_ccx_coach_role', return_value=True):
-            with pytest.raises(PermissionDenied):
-                resolve_course_learner(self.make_request(), self.course.id, self.learner.id)
+        ccx_key = make_ccx(self.course.id, self.requester)
+        CourseEnrollment.enroll(self.requester, ccx_key)
+        with pytest.raises(PermissionDenied):
+            resolve_course_learner(self.make_request(), ccx_key, self.learner.id)
 
-    def test_setting_points_at_the_resolver(self):
-        assert import_string(settings.OPENEDX_LEARNING_LEARNER_RESOLVER) is resolve_course_learner
+    def test_resolver_is_registered_with_openedx_core(self):
+        """
+        Course staff can read another learner's competency statuses over HTTP. openedx-core's default
+        resolver answers 404 there, so a 200 shows that the LMS registered its own resolver.
+        """
+        self.make_staff_requester()
+        assert self.client.login(username=self.requester.username, password=TEST_PASSWORD)
+        response = self.client.get(
+            f'/api/cbe/v1/courses/{self.course.id}/competency-statuses/?learner_id={self.learner.id}'
+        )
+        assert response.status_code == 200
