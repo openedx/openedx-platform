@@ -44,12 +44,12 @@ from openedx.core.djangoapps.course_groups.cohorts import bulk_cache_cohorts, ge
 from openedx.core.djangoapps.user_api.course_tag.api import BulkCourseTags
 from openedx.core.lib.cache_utils import get_cache
 from openedx.core.lib.courses import get_course_by_id
-from xmodule.contentstore.django import contentstore  # pylint: disable=wrong-import-order
+from xmodule.contentstore.django import contentstore
 from xmodule.modulestore.django import modulestore  # pylint: disable=wrong-import-order
 from xmodule.modulestore.exceptions import ItemNotFoundError
 from xmodule.partitions.partitions_service import PartitionService  # pylint: disable=wrong-import-order
 from xmodule.split_test_block import get_split_user_partitions  # pylint: disable=wrong-import-order
-from xmodule.util.sandboxing import SandboxService  # pylint: disable=wrong-import-order
+from xmodule.util.sandboxing import SandboxService
 
 from .runner import TaskProgress
 from .utils import upload_csv_file_to_report_store, upload_csv_to_report_store
