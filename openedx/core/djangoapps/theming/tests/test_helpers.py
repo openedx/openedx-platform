@@ -126,11 +126,10 @@ class TestHelpers(TestCase):
         that set while a request thread adds to it, Python raises
         RuntimeError: Set changed size during iteration.
         """
-        from openedx.core.djangoapps.theming import helpers as h
-        toggle_id_first = id(h._ENABLE_COMPREHENSIVE_THEMING)
+        toggle_id_first = id(theming_helpers.ENABLE_COMPREHENSIVE_THEMING)
         theming_helpers.is_comprehensive_theming_enabled()
         theming_helpers.is_comprehensive_theming_enabled()
-        toggle_id_second = id(h._ENABLE_COMPREHENSIVE_THEMING)
+        toggle_id_second = id(theming_helpers.ENABLE_COMPREHENSIVE_THEMING)
         assert toggle_id_first == toggle_id_second, (
             "is_comprehensive_theming_enabled must reuse the same SettingToggle "
             "instance across calls — not construct a new one each time."

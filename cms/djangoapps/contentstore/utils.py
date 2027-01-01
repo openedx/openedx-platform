@@ -1794,7 +1794,11 @@ def get_course_video_settings_context(course):
         Transcript,  # pylint: disable=wrong-import-order
     )
 
-    from .video_storage_handlers import VIDEO_IMAGE_UPLOAD_ENABLED, _get_default_video_image_url, get_all_transcript_languages
+    from .video_storage_handlers import (
+        VIDEO_IMAGE_UPLOAD_ENABLED,
+        _get_default_video_image_url,
+        get_all_transcript_languages,
+    )
 
     VIDEO_SUPPORTED_FILE_FORMATS = {
         '.mp4': 'video/mp4',

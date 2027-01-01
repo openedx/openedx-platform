@@ -35,7 +35,7 @@ logger = getLogger(__name__)  # pylint: disable=invalid-name
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2016-09-01
 # .. toggle_tickets: None
-_ENABLE_COMPREHENSIVE_THEMING = SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False, module_name=__name__)
+ENABLE_COMPREHENSIVE_THEMING = SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False, module_name=__name__)
 
 
 @request_cached()
@@ -329,10 +329,10 @@ def is_comprehensive_theming_enabled():
     Returns:
          (bool): True if comprehensive theming is enabled else False
     """
-    if _ENABLE_COMPREHENSIVE_THEMING.is_enabled() and current_request_has_associated_site_theme():
+    if ENABLE_COMPREHENSIVE_THEMING.is_enabled() and current_request_has_associated_site_theme():
         return True
 
-    return _ENABLE_COMPREHENSIVE_THEMING.is_enabled()
+    return ENABLE_COMPREHENSIVE_THEMING.is_enabled()
 
 
 def get_config_value_from_site_or_settings(name, site=None, site_config_name=None):
