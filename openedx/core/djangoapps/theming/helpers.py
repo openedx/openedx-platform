@@ -34,6 +34,7 @@ logger = getLogger(__name__)  # pylint: disable=invalid-name
 #      are served from the active site theme directory instead of the default.
 # .. toggle_use_cases: open_edx
 # .. toggle_creation_date: 2016-09-01
+# .. toggle_tickets: None
 _ENABLE_COMPREHENSIVE_THEMING = SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False, module_name=__name__)
 
 
