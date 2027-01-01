@@ -337,6 +337,12 @@ class BulkRoleCache:  # pylint: disable=missing-class-docstring
 
     @classmethod
     def get_user_roles(cls, user):
+        """
+        Return the prefetched roles for the given user.
+
+        Raises KeyError if the user was not included in the prefetch set,
+        allowing callers such as RoleCache.__init__ to fall back to a DB query.
+        """
         roles_by_user = get_cache(cls.CACHE_NAMESPACE)[cls.CACHE_KEY]
         if user.id not in roles_by_user:
             raise KeyError(user.id)
