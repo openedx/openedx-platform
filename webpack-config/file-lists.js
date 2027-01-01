@@ -79,16 +79,6 @@ module.exports = {
         path.resolve(__dirname, '../lms/static/js/views/image_field.js'),
         path.resolve(__dirname, '../lms/static/js/views/message_banner.js'),
         path.resolve(__dirname, '../openedx/features/course_bookmarks/static/course_bookmarks/js/views/bookmarks_list.js'),
-        path.resolve(__dirname, '../openedx/features/course_search/static/course_search/js/spec/course_search_spec.js'),
-        path.resolve(
-            __dirname,
-            '../openedx/features/course_search/static/course_search/js/views/course_search_results_view.js'
-        ),
-        path.resolve(
-            __dirname,
-            '../openedx/features/course_search/static/course_search/js/views/dashboard_search_results_view.js'
-        ),
-        path.resolve(__dirname, '../openedx/features/course_search/static/course_search/js/views/search_results_view.js'),
         path.resolve(
             __dirname,
             '../openedx/features/learner_profile/static/learner_profile/js/views/learner_profile_fields.js'
