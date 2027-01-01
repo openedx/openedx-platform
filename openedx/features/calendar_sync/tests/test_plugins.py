@@ -10,8 +10,8 @@ from django.test import RequestFactory
 from edx_toggles.toggles.testutils import override_waffle_flag
 
 from openedx.features.calendar_sync.models import UserCalendarSyncConfig
-from openedx.features.calendar_sync.signals import handle_calendar_sync_email
 from openedx.features.calendar_sync.plugins import CalendarSyncToggleTool
+from openedx.features.calendar_sync.signals import handle_calendar_sync_email
 from openedx.features.course_experience import CALENDAR_SYNC_FLAG, RELATIVE_DATES_FLAG
 from xmodule.modulestore.tests.django_utils import (  # pylint: disable=wrong-import-order
     CourseUserType,
@@ -90,8 +90,8 @@ class TestCalendarSyncToggleTool(SharedModuleStoreTestCase):
         crum.set_current_request(request_b)
         CalendarSyncToggleTool.is_enabled(request_b, self.course.id)
         title_b = CalendarSyncToggleTool.get_title(request_b)
-        assert 'Subscribe' in title_b and 'Unsubscribe' not in title_b, \
-            f"User B (not subscribed) should see Subscribe, got: {title_b}"
+        assert 'Subscribe' in title_b, f"User B (not subscribed) should see Subscribe, got: {title_b}"
+        assert 'Unsubscribe' not in title_b, f"User B should NOT see Unsubscribe, got: {title_b}"
 
         # After B's is_enabled(), A's request still holds its own state.
         assert CalendarSyncToggleTool.get_title(request_a) == title_a, (
@@ -107,4 +107,4 @@ class TestCalendarSyncToggleTool(SharedModuleStoreTestCase):
         """get_title/get_data return safe defaults when is_enabled was never called."""
         request = RequestFactory().request()
         assert CalendarSyncToggleTool.get_title(request) == 'Calendar Sync'
-        assert CalendarSyncToggleTool.get_data(request) == {}
+        assert not CalendarSyncToggleTool.get_data(request)
