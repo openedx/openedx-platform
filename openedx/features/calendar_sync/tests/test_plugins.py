@@ -8,6 +8,7 @@ import ddt
 from django.test import RequestFactory
 from edx_toggles.toggles.testutils import override_waffle_flag
 
+from openedx.features.calendar_sync.models import UserCalendarSyncConfig
 from openedx.features.calendar_sync.plugins import CalendarSyncToggleTool
 from openedx.features.course_experience import CALENDAR_SYNC_FLAG, RELATIVE_DATES_FLAG
 from xmodule.modulestore.tests.django_utils import (  # pylint: disable=wrong-import-order
@@ -56,26 +57,37 @@ class TestCalendarSyncToggleTool(SharedModuleStoreTestCase):
         cls.toggle_data). A second request from a different user (subscribed vs.
         unsubscribed) overwrote those class attributes, so the first user would
         see the wrong title and toggle action on a concurrent server.
-        """
-        enrolled_user = self.create_user_for_course(self.course, CourseUserType.ENROLLED)
 
-        # Request A: enrolled user (subscription state depends on DB, but title
-        # must be stored on the request object, not the class).
+        Uses TWO users with DIFFERENT subscription states so the test
+        discriminates between class-level storage (bleed) and request-level
+        storage (isolation): if state is on the class, user_a's title changes
+        to user_b's title after B's is_enabled() call.
+        """
+        # User A: enrolled and already subscribed → should see "Unsubscribe"
+        user_a = self.create_user_for_course(self.course, CourseUserType.ENROLLED)
+        UserCalendarSyncConfig.objects.create(user=user_a, course_key=self.course.id, enabled=True)
+
+        # User B: enrolled but NOT subscribed → should see "Subscribe"
+        user_b = self.create_user_for_course(self.course, CourseUserType.ENROLLED)
+
         request_a = RequestFactory().request()
-        request_a.user = enrolled_user
+        request_a.user = user_a
         crum.set_current_request(request_a)
         self.addCleanup(crum.set_current_request, None)
         CalendarSyncToggleTool.is_enabled(request_a, self.course.id)
         title_a = CalendarSyncToggleTool.get_title(request_a)
+        assert 'Unsubscribe' in title_a, f"User A (subscribed) should see Unsubscribe, got: {title_a}"
 
-        # Request B: a different request object — simulates a concurrent request.
+        # Now simulate a concurrent request for user B (not subscribed)
         request_b = RequestFactory().request()
-        request_b.user = enrolled_user
+        request_b.user = user_b
         crum.set_current_request(request_b)
         CalendarSyncToggleTool.is_enabled(request_b, self.course.id)
+        title_b = CalendarSyncToggleTool.get_title(request_b)
+        assert 'Subscribe' in title_b and 'Unsubscribe' not in title_b, \
+            f"User B (not subscribed) should see Subscribe, got: {title_b}"
 
-        # After request B's is_enabled(), request A's title must be unchanged
-        # because the state is stored on request_a, not on the class.
+        # After B's is_enabled(), A's request still holds its own state.
         assert CalendarSyncToggleTool.get_title(request_a) == title_a, (
             "Request A's title changed after request B's is_enabled() call — "
             "state is being stored on the class, not per-request."
