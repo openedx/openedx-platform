@@ -433,3 +433,34 @@ class TargetFilterTest(ModuleStoreTestCase):
 
         assert result.count() == 1
         assert result.filter(id=self.staff_user.id).exists()
+
+
+class BulkEmailToggleSingletonTests(TestCase):
+    """
+    Regression test for #39507: bulk_email toggle wrappers must use module-level
+    singletons rather than constructing a new SettingToggle on each call.
+
+    Per-call toggle construction adds a new instance to the global WeakSet registry
+    on every request; when a state-report thread iterates that set while a request
+    thread adds to it, Python raises RuntimeError: Set changed size during iteration.
+    """
+
+    def test_email_use_course_id_from_uses_singleton(self):
+        from lms.djangoapps.bulk_email import toggles as t
+        toggle_id_first = id(t.EMAIL_USE_COURSE_ID_FROM_FOR_BULK)
+        t.email_use_course_id_from_for_bulk()
+        toggle_id_second = id(t.EMAIL_USE_COURSE_ID_FROM_FOR_BULK)
+        assert toggle_id_first == toggle_id_second, (
+            "email_use_course_id_from_for_bulk must reuse the same SettingToggle "
+            "instance across calls."
+        )
+
+    def test_bulk_email_send_using_edx_ace_uses_singleton(self):
+        from lms.djangoapps.bulk_email import toggles as t
+        toggle_id_first = id(t.BULK_EMAIL_SEND_USING_EDX_ACE)
+        t.bulk_email_send_using_edx_ace()
+        toggle_id_second = id(t.BULK_EMAIL_SEND_USING_EDX_ACE)
+        assert toggle_id_first == toggle_id_second, (
+            "bulk_email_send_using_edx_ace must reuse the same SettingToggle "
+            "instance across calls."
+        )
