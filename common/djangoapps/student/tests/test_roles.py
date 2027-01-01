@@ -5,6 +5,7 @@ Tests of student.roles
 from unittest.mock import patch
 
 import ddt
+import pytest
 from django.contrib.auth.models import Permission
 from django.test import TestCase
 from edx_django_utils.cache import RequestCache
@@ -711,7 +712,7 @@ class BulkRoleCachePrefetchTestCase(TestCase):
             BulkRoleCache.prefetch([prefetched_user])
 
         # The unprefetched user must raise KeyError so RoleCache can fall back to DB.
-        with self.assertRaises(KeyError):
+        with pytest.raises(KeyError):
             BulkRoleCache.get_user_roles(unprefetched_user)
 
 
