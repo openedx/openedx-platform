@@ -11,6 +11,7 @@ from opaque_keys.edx.locator import BlockUsageLocator, DefinitionLocator, LocalI
 from xblock.fields import ScopeIds
 from xblock.runtime import KeyValueStore, KvsFieldData
 
+from openedx.core.djangoapps.video_config.services import VideoConfigService
 from xmodule.error_block import ErrorBlock
 from xmodule.errortracker import exc_info_to_str
 from xmodule.library_tools import LegacyLibraryToolsService
@@ -79,6 +80,8 @@ class SplitModuleStoreRuntime(ModuleStoreRuntime, EditInfoRuntimeMixin):  # pyli
         user = get_current_user()
         user_id = user.id if user else None
         self._services['library_tools'] = LegacyLibraryToolsService(modulestore, user_id=user_id)
+        # The blocks API and the search indexers use videos straight from the modulestore, without rendering them.
+        self._services['video_config'] = VideoConfigService()
 
         # Cache of block field datas, keyed by the XBlock instance (since the ScopeId changes!)
         self.block_field_datas = weakref.WeakKeyDictionary()

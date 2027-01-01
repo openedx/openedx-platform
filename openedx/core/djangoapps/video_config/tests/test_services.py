@@ -11,6 +11,8 @@ from xblock.fields import ScopeIds
 from xblock_video import VideoBlock
 
 from openedx.core.djangoapps.video_config.services import VideoConfigService
+from xmodule.modulestore.tests.django_utils import ModuleStoreTestCase
+from xmodule.modulestore.tests.factories import BlockFactory, CourseFactory
 from xmodule.tests import get_test_descriptor_system
 
 
@@ -82,3 +84,17 @@ class VideoConfigServiceTestCase(unittest.TestCase):
                 block, block.get_transcripts_info()
             )
             assert translations_no_fallback == []
+
+
+class StoredBlockServiceTestCase(ModuleStoreTestCase):
+    """
+    The blocks API and the search indexers use videos straight from the modulestore.
+    """
+
+    def test_blocks_from_the_modulestore_have_the_service(self):
+        """
+        Without the service, a video leaves out its transcripts and HLS, with no error.
+        """
+        video = BlockFactory.create(parent=CourseFactory.create(), category='video')
+
+        assert isinstance(video.runtime.service(video, 'video_config'), VideoConfigService)
