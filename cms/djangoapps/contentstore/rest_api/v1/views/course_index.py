@@ -124,9 +124,6 @@ class CourseIndexView(DeveloperErrorViewMixin, APIView):
         course_index_context.update({
             "discussions_incontext_learnmore_url": settings.DISCUSSIONS_INCONTEXT_LEARNMORE_URL,
             "discussions_incontext_feedback_url": settings.DISCUSSIONS_INCONTEXT_FEEDBACK_URL,
-            # TODO: Remove this field once frontend-app-authoring no longer reads it.
-            #   Custom relative dates are always on; kept for authoring MFE versions that still read it.
-            "is_custom_relative_dates_active": True,
         })
 
         serializer = CourseIndexSerializer(course_index_context)

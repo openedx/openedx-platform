@@ -182,9 +182,6 @@ class CourseOutlineFullSerializer(serializers.Serializer):  # pylint: disable=ab
         help_text="Identifier of the course rerun status still shown to authors. Null when there is none.",
     )
     advance_settings_url = serializers.CharField(help_text="Studio address of the course's advanced settings.")
-    is_custom_relative_dates_active = serializers.BooleanField(
-        help_text="Always true: custom relative due dates are always enabled. Deprecated, will be removed.",
-    )
     created_on = serializers.DateTimeField(
         allow_null=True,
         help_text="When the course was created. Null when the course has no overview record.",

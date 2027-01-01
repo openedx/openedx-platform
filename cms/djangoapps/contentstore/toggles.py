@@ -141,24 +141,6 @@ def individualize_anonymous_user_id(course_id):
     return INDIVIDUALIZE_ANONYMOUS_USER_ID.is_enabled(course_id)
 
 
-# .. toggle_name: contentstore.use_react_markdown_editor
-# .. toggle_implementation: CourseWaffleFlag
-# .. toggle_default: False
-# .. toggle_description: This flag enables the use of the Markdown editor when creating or editing problems in the authoring MFE
-# .. toggle_use_cases: opt_in
-# .. toggle_creation_date: 2025-4-11
-# .. toggle_tickets: https://openedx.atlassian.net/wiki/spaces/OEPM/pages/4517232656/Re-enable+Markdown+editing+of+CAPA+problems+to+meet+various+use+cases
-ENABLE_REACT_MARKDOWN_EDITOR = CourseWaffleFlag(
-    f'{CONTENTSTORE_NAMESPACE}.use_react_markdown_editor', __name__)
-
-
-def use_react_markdown_editor(course_key):
-    """
-    Returns a boolean if new studio custom pages mfe is enabled
-    """
-    return ENABLE_REACT_MARKDOWN_EDITOR.is_enabled(course_key)
-
-
 # .. toggle_name: contentstore.new_studio_mfe.use_new_video_uploads_page
 # .. toggle_implementation: CourseWaffleFlag
 # .. toggle_default: False
@@ -307,46 +289,3 @@ def libraries_v2_enabled():
         search_api.is_meilisearch_enabled() and
         not DISABLE_NEW_LIBRARIES.is_enabled()
     )
-
-
-# .. toggle_name: contentstore.enable_course_optimizer
-# .. toggle_implementation: CourseWaffleFlag
-# .. toggle_default: False
-# .. toggle_description: This flag enables the course optimizer tool in the authoring MFE.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2025-01-17
-# .. toggle_target_removal_date: 2025-05-30
-# .. toggle_tickets: TNL-11837
-ENABLE_COURSE_OPTIMIZER = CourseWaffleFlag(
-    f'{CONTENTSTORE_NAMESPACE}.enable_course_optimizer', __name__
-)
-
-
-def enable_course_optimizer(course_id):
-    """
-    Returns a boolean if course optimizer is enabled on the course
-    """
-    return ENABLE_COURSE_OPTIMIZER.is_enabled(course_id)
-
-
-# .. toggle_name: contentstore.enable_course_optimizer_check_prev_run_links
-# .. toggle_implementation: CourseWaffleFlag
-# .. toggle_default: False
-# .. toggle_description: When enabled, allows the Course Optimizer to detect and update links pointing to previous course runs.
-#   This feature enables instructors to fix internal course links that still point to old course runs
-#   after creating a course rerun.
-# .. toggle_use_cases: temporary
-# .. toggle_creation_date: 2025-07-21
-# .. toggle_target_removal_date: 2026-02-25
-ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS = CourseWaffleFlag(
-    f'{CONTENTSTORE_NAMESPACE}.enable_course_optimizer_check_prev_run_links',
-    __name__,
-    CONTENTSTORE_LOG_PREFIX,
-)
-
-
-def enable_course_optimizer_check_prev_run_links(course_key):
-    """
-    Returns a boolean if previous run course optimizer feature is enabled for the given course.
-    """
-    return ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS.is_enabled(course_key)

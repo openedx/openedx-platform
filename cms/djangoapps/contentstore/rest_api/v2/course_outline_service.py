@@ -192,8 +192,5 @@ def get_full_outline(request, course_key, show=None):
             "reindex_link": reindex_link,
             "rerun_notification_id": rerun.id if rerun else None,
             "advance_settings_url": reverse_course_url("advanced_settings_handler", course.id),
-            # TODO: Remove this field, along with the v1 course index one, once frontend-app-authoring
-            #   no longer reads it. Custom relative dates are always on.
-            "is_custom_relative_dates_active": True,
             "created_on": overview["created"] if overview else None,
         }

@@ -15,7 +15,6 @@ from rest_framework.response import Response
 from cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service import (
     LINK_CHECK_ERROR_MESSAGE,
     LINK_NOT_UPDATED_MESSAGE,
-    ensure_previous_run_link_updates_enabled,
     link_check_status,
     previous_run_link_update_status,
     start_link_check,
@@ -261,9 +260,7 @@ class CoursePreviousRunLinkUpdateViewSet(_CourseOptimizerViewSet):
     returned; ``view=full`` adds the outcome of each link.
 
     Both need the permission to edit course content (Studio write access
-    where policy-based authoring permissions are off). Where updating links
-    to a previous run is not enabled for the course, both answer 404 once the
-    caller's permission is established.
+    where policy-based authoring permissions are off).
 
     A plain ``ViewSet``, as for link checks.
     """
@@ -290,13 +287,12 @@ class CoursePreviousRunLinkUpdateViewSet(_CourseOptimizerViewSet):
             400: _error("The body names no valid action, or names 'single' without links."),
             401: _UNAUTHENTICATED,
             403: _error("The requester may not change this course's content."),
-            404: _error("The course does not exist, or updating links to its previous run is not enabled."),
+            404: _COURSE_NOT_FOUND,
         },
         examples=[_UPDATE_ALL_EXAMPLE, _UPDATE_SINGLE_EXAMPLE],
     )
     def create(self, request, course_key):
         """Queue an update of the course's links to its previous run as the requester."""
-        ensure_previous_run_link_updates_enabled(course_key)
         body = PreviousRunLinkUpdateRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         queued = start_previous_run_link_update(
@@ -322,11 +318,10 @@ class CoursePreviousRunLinkUpdateViewSet(_CourseOptimizerViewSet):
             400: _error("A query parameter has an invalid value."),
             401: _UNAUTHENTICATED,
             403: _error("The requester may not read this course's link updates."),
-            404: _error("The course does not exist, or updating links to its previous run is not enabled."),
+            404: _COURSE_NOT_FOUND,
         },
     )
     def retrieve(self, request, course_key):
         """Return the latest update the requester may see, in the requested view."""
-        ensure_previous_run_link_updates_enabled(course_key)
         full = self._full_view_requested(request, PreviousRunLinkUpdateQuerySerializer)
         return Response(self._shaped(previous_run_link_update_status(request, course_key, full=full), full))

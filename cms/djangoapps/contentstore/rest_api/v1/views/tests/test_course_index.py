@@ -66,7 +66,6 @@ class CourseIndexViewTest(CourseTestCase, PermissionAccessMixin):
             },
             "discussions_incontext_feedback_url": "",
             "discussions_incontext_learnmore_url": settings.DISCUSSIONS_INCONTEXT_LEARNMORE_URL,
-            "is_custom_relative_dates_active": True,
             "initial_state": None,
             "initial_user_clipboard": {
                 "content": None,
@@ -110,7 +109,6 @@ class CourseIndexViewTest(CourseTestCase, PermissionAccessMixin):
             },
             "discussions_incontext_feedback_url": "",
             "discussions_incontext_learnmore_url": settings.DISCUSSIONS_INCONTEXT_LEARNMORE_URL,
-            "is_custom_relative_dates_active": True,
             "initial_state": {
                 "expanded_locators": [
                     str(self.unit.location),

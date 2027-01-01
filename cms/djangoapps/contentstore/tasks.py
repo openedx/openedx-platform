@@ -50,7 +50,6 @@ from cms.djangoapps.contentstore.courseware_index import (
     SearchIndexingError,
 )
 from cms.djangoapps.contentstore.storage import course_import_export_storage
-from cms.djangoapps.contentstore.toggles import enable_course_optimizer_check_prev_run_links
 from cms.djangoapps.contentstore.utils import (
     IMPORTABLE_FILE_TYPES,
     can_publish_alone,
@@ -1027,7 +1026,7 @@ def check_broken_links(self, user_id, course_key_string, language):
 def _check_broken_links(task_instance, user_id, course_key_string, language):
     """
     Checks for broken links in a course and stores the results in a file.
-    Also checks for previous run links if the feature is enabled.
+    Links to the course's previous run, if it is a rerun, are reported as such and not validated.
     """
     user = _validate_user(task_instance, user_id, language)  # noqa: F841
 
@@ -1038,17 +1037,16 @@ def _check_broken_links(task_instance, user_id, course_key_string, language):
     previous_run_links = []
     urls_to_validate = url_list
 
-    if enable_course_optimizer_check_prev_run_links(course_key):
-        previous_run_course_key = get_previous_run_course_key(course_key)
-        if previous_run_course_key:
+    previous_run_course_key = get_previous_run_course_key(course_key)
+    if previous_run_course_key:
 
-            # Separate previous run links from regular links BEFORE validation
-            urls_to_validate = []
-            for block_id, url in url_list:
-                if contains_course_reference(url, previous_run_course_key):
-                    previous_run_links.append([block_id, url, LinkState.PREVIOUS_RUN])
-                else:
-                    urls_to_validate.append([block_id, url])
+        # Separate previous run links from regular links BEFORE validation
+        urls_to_validate = []
+        for block_id, url in url_list:
+            if contains_course_reference(url, previous_run_course_key):
+                previous_run_links.append([block_id, url, LinkState.PREVIOUS_RUN])
+            else:
+                urls_to_validate.append([block_id, url])
 
     validated_url_list = asyncio.run(_validate_urls_access_in_batches(urls_to_validate, course_key, batch_size=100))
     broken_or_locked_urls, retry_list = _filter_by_status(validated_url_list)

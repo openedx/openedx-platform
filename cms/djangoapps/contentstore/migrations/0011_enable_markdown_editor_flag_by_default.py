@@ -1,12 +1,14 @@
 from django.db import migrations
 
-from cms.djangoapps.contentstore.toggles import ENABLE_REACT_MARKDOWN_EDITOR
+# The flag was removed from cms.djangoapps.contentstore.toggles; its name is kept here so the
+# migration still runs.
+ENABLE_REACT_MARKDOWN_EDITOR_NAME = 'contentstore.use_react_markdown_editor'
 
 
 def create_flag(apps, schema_editor):
     Flag = apps.get_model('waffle', 'Flag')
     Flag.objects.get_or_create(
-        name=ENABLE_REACT_MARKDOWN_EDITOR.name, defaults={'everyone': True}
+        name=ENABLE_REACT_MARKDOWN_EDITOR_NAME, defaults={'everyone': True}
     )
 
 

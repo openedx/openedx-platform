@@ -18,7 +18,6 @@ from django.urls import Resolver404, resolve, reverse
 from drf_spectacular.hooks import postprocess_schema_enums
 from drf_spectacular.plumbing import ComponentRegistry, list_hash
 from edx_rest_framework_extensions.testing import assert_error_envelope
-from edx_toggles.toggles.testutils import override_waffle_flag
 from opaque_keys.edx.keys import CourseKey, UsageKey
 from openedx_authz.authz import (
     COURSE_ADMIN,
@@ -37,7 +36,6 @@ from user_tasks.models import UserTaskArtifact, UserTaskStatus
 from cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service import (
     LINK_CHECK_ERROR_MESSAGE,
     LINK_NOT_UPDATED_MESSAGE,
-    PREVIOUS_RUN_LINK_UPDATES_DISABLED_MESSAGE,
     RUN_STATES,
 )
 from cms.djangoapps.contentstore.rest_api.v1.views.course_optimizer import (
@@ -62,7 +60,6 @@ from cms.djangoapps.contentstore.rest_api.v1.views.tests.helpers import (
 from cms.djangoapps.contentstore.rest_api.v2.views.tests.helpers import resolve_ref
 from cms.djangoapps.contentstore.tasks import CourseLinkCheckTask, CourseLinkUpdateTask, LinkState
 from cms.djangoapps.contentstore.tests.utils import routed_actions
-from cms.djangoapps.contentstore.toggles import ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS
 from cms.djangoapps.contentstore.views.permissions import CanEditCourseContent, CanStartLinkCheck, IsExistingCourse
 from cms.lib.spectacular import LEGACY_MIGRATED_PATH_PREFIXES, SUPERSEDED_PATHS
 from common.djangoapps.student.models import CourseAccessRole
@@ -90,11 +87,6 @@ LEGACY_NAMESPACE = "cms.djangoapps.contentstore:v0"
 LEGACY_VIEWS = "cms.djangoapps.contentstore.rest_api.v0.views.course_optimizer"
 SERVICE = "cms.djangoapps.contentstore.rest_api.v1.course_optimizer_service"
 FULL = {"view": "full"}
-
-
-def previous_run_links(active):
-    """Turn updating links to a previous run on or off for every course, as a decorator or a context."""
-    return override_waffle_flag(ENABLE_COURSE_OPTIMIZER_CHECK_PREV_RUN_LINKS, active=active)
 
 
 # Each operation as (HTTP method, v1 URL name, v0 URL name, default body, v1 success status).
@@ -154,13 +146,6 @@ def call(client, operation, course_key, legacy=False, params=None, body=_DEFAULT
     if data is None:
         return client.post(address)
     return client.post(address, data, format="json")
-
-
-def assert_feature_off(response):
-    """Assert ``response`` is the 404 answered where updating links to a previous run is not enabled."""
-    envelope = assert_error_envelope(response, expected_status=404, expected_type_slug="not-found")
-    assert envelope["detail"] == PREVIOUS_RUN_LINK_UPDATES_DISABLED_MESSAGE
-    return envelope
 
 
 def assert_invalid(response):
@@ -320,7 +305,6 @@ class _AccessMixin(_PatchedTasksMixin):
 
 
 @ddt.ddt
-@previous_run_links(True)
 class CourseOptimizerAccessLegacyPermissionsTest(_AccessMixin, SharedModuleStoreTestCase):
     """Who may start and read runs when policy-based authoring permissions are off."""
 
@@ -418,7 +402,6 @@ class CourseOptimizerAccessLegacyPermissionsTest(_AccessMixin, SharedModuleStore
 
 
 @ddt.ddt
-@previous_run_links(True)
 class CourseOptimizerAccessAuthzTest(CourseAuthoringAuthzTestMixin, _AccessMixin, SharedModuleStoreTestCase):
     """
     Who may start and read runs when policy-based authoring permissions are
@@ -494,95 +477,6 @@ class CourseOptimizerAccessAuthzTest(CourseAuthoringAuthzTestMixin, _AccessMixin
             assert call(client, operation, self.course.id, legacy=True).status_code == 200, operation
 
 
-class _FeatureOffMixin(_PatchedTasksMixin):
-    """
-    Where updating links to a previous run is not enabled, both link update
-    operations answer 404 to a caller who may use them, and nothing is
-    queued; a caller who may not is still refused with 403. v0 answers 400
-    and 403. Link checks are not affected.
-    """
-
-    def editor(self):
-        """Return a user who may edit the course's content."""
-        raise NotImplementedError
-
-    def outsider(self):
-        """Return a signed-in user with no access to the course."""
-        raise NotImplementedError
-
-    def test_link_updates_are_404_for_a_caller_who_may_use_them(self):
-        client = api_client(self.editor())
-        for operation in ("start_update", "read_update"):
-            response = call(client, operation, self.course.id)
-            assert_feature_off(response)
-            legacy = call(client, operation, self.course.id, legacy=True)
-            assert legacy.status_code == 400
-            assert legacy.json() == {"error": "Course optimizer check for previous run links is not enabled."}
-        self.delay("v1", "start_update").assert_not_called()
-        self.delay("v0", "start_update").assert_not_called()
-
-    def test_the_feature_is_checked_before_the_body(self):
-        response = call(api_client(self.editor()), "start_update", self.course.id, body={"action": "neither"})
-        assert_feature_off(response)
-
-    def test_a_caller_who_may_not_use_them_is_still_refused_with_403(self):
-        client = api_client(self.outsider())
-        for operation in ("start_update", "read_update"):
-            assert_refused(call(client, operation, self.course.id), 403)
-            assert call(client, operation, self.course.id, legacy=True).status_code == 403
-
-    def test_link_checks_are_not_affected(self):
-        client = api_client(self.editor())
-        assert call(client, "start_check", self.course.id).status_code == 202
-        self.delay("v1", "start_check").assert_called_once()
-        assert call(client, "read_check", self.course.id).json() == EMPTY_BODIES["read_check"]
-
-
-@previous_run_links(False)
-class CourseOptimizerFeatureOffLegacyPermissionsTest(_FeatureOffMixin, SharedModuleStoreTestCase):
-    """The feature off, with policy-based authoring permissions off."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.course = CourseFactory.create()
-
-    def editor(self):
-        user = UserFactory()
-        CourseStaffRole(self.course.id).add_users(user)
-        return user
-
-    def outsider(self):
-        return UserFactory()
-
-    def test_instructors_and_global_staff_get_404_too(self):
-        instructor = UserFactory()
-        CourseInstructorRole(self.course.id).add_users(instructor)
-        for user in (instructor, UserFactory(is_staff=True)):
-            for operation in ("start_update", "read_update"):
-                response = call(api_client(user), operation, self.course.id)
-                assert_feature_off(response)
-        self.delay("v1", "start_update").assert_not_called()
-
-
-@previous_run_links(False)
-class CourseOptimizerFeatureOffAuthzTest(CourseAuthoringAuthzTestMixin, _FeatureOffMixin, SharedModuleStoreTestCase):
-    """The feature off, with policy-based authoring permissions on."""
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.course = CourseFactory.create()
-
-    def editor(self):
-        user = UserFactory()
-        self.add_user_to_role_in_course(user, COURSE_EDITOR.external_key, self.course.id)
-        return user
-
-    def outsider(self):
-        return self.unauthorized_user
-
-
 class CourseOptimizerPermissionWiringTest(SimpleTestCase):
     """Which permission each action checks, and which access each permission asks for."""
 
@@ -646,7 +540,6 @@ class CourseOptimizerPermissionWiringTest(SimpleTestCase):
             assert permission().has_permission(request, view) is False
 
 
-@previous_run_links(True)
 class CourseOptimizerAuthenticationTest(_PatchedTasksMixin, SharedModuleStoreTestCase):
     """How callers authenticate, with policy-based authoring permissions off."""
 
@@ -777,7 +670,6 @@ class _VisibilityMixin:
             assert self.read_status(self.author, operation) == UserTaskStatus.FAILED
 
 
-@previous_run_links(True)
 class CourseOptimizerVisibilityLegacyPermissionsTest(_VisibilityMixin, ModuleStoreTestCase):
     """Visibility with policy-based authoring permissions off."""
 
@@ -795,7 +687,6 @@ class CourseOptimizerVisibilityLegacyPermissionsTest(_VisibilityMixin, ModuleSto
             assert self.read_status(UserFactory(is_staff=True), operation) == "Uninitiated"
 
 
-@previous_run_links(True)
 class CourseOptimizerVisibilityAuthzTest(_VisibilityMixin, CourseAuthoringAuthzTestMixin, ModuleStoreTestCase):
     """Visibility with policy-based authoring permissions on: a superuser needs no role."""
 
@@ -821,7 +712,6 @@ def _reported_blocks(report):
 
 
 @ddt.ddt
-@previous_run_links(True)
 class CourseOptimizerReadTest(ModuleStoreTestCase):
     """What a read returns, by state and by view."""
 
@@ -1039,7 +929,6 @@ class CourseOptimizerReadTest(ModuleStoreTestCase):
 # Starting runs
 # ---------------------------------------------------------------------------
 
-@previous_run_links(True)
 class CourseOptimizerStartTest(_PatchedTasksMixin, ModuleStoreTestCase):
     """What starting a run queues, accepts and refuses."""
 
@@ -1172,7 +1061,6 @@ RESPONSE_DIFFERENCES = [
     ("read a link update of an unknown course, as global staff", "200, uninitiated", "404",
      "test_reads_of_an_unknown_course"),
     ("read either of an unknown course, without a role", "403", "404", "test_reads_of_an_unknown_course"),
-    ("start or read a link update where the feature is off", "400", "404", "test_the_feature_off"),
     ("start a link update naming a link with a missing or blank url, type or id", "200, queued", "400",
      "test_a_link_missing_a_member"),
     ("start a link update whose body is not a JSON object", "500", "400", "test_a_body_that_is_not_an_object"),
@@ -1185,7 +1073,6 @@ RESPONSE_DIFFERENCES = [
 ]
 
 
-@previous_run_links(True)
 class CourseOptimizerResponseDifferencesTest(_PatchedTasksMixin, ModuleStoreTestCase):
     """Each request v0 and v1 answer differently, both answers observed."""
 
@@ -1227,13 +1114,6 @@ class CourseOptimizerResponseDifferencesTest(_PatchedTasksMixin, ModuleStoreTest
             legacy, new = self.both(operation, UNKNOWN_COURSE_KEY, client=api_client(UserFactory()))
             assert legacy.status_code == 403
             assert_refused(new, 404)
-
-    def test_the_feature_off(self):
-        with previous_run_links(False):
-            for operation in ("start_update", "read_update"):
-                legacy, new = self.both(operation)
-                assert legacy.status_code == 400
-                assert_feature_off(new)
 
     def test_a_link_missing_a_member(self):
         complete = {"url": "/course/course-v1:Old+Run+2025/info", "type": "course_updates", "id": "1"}
@@ -1434,7 +1314,6 @@ class _ParityMixin(_PatchedTasksMixin):
             assert _occurs(path, self.observed), path
 
 
-@previous_run_links(True)
 class CourseOptimizerParityLegacyPermissionsTest(_ParityMixin, ModuleStoreTestCase):
     """Parity for course staff, with policy-based authoring permissions off."""
 
@@ -1447,7 +1326,6 @@ class CourseOptimizerParityLegacyPermissionsTest(_ParityMixin, ModuleStoreTestCa
         return UserFactory()
 
 
-@previous_run_links(True)
 class CourseOptimizerParityAuthzTest(_ParityMixin, CourseAuthoringAuthzTestMixin, ModuleStoreTestCase):
     """Parity for a course editor role, with policy-based authoring permissions on."""
 
@@ -1568,7 +1446,6 @@ class _ReadsAreSideEffectFreeMixin:
         assert created == ["course_info"]
 
 
-@previous_run_links(True)
 class CourseOptimizerReadSideEffectsLegacyPermissionsTest(_ReadsAreSideEffectFreeMixin, ModuleStoreTestCase):
     """Reads by course staff with policy-based authoring permissions off."""
 
@@ -1578,7 +1455,6 @@ class CourseOptimizerReadSideEffectsLegacyPermissionsTest(_ReadsAreSideEffectFre
         return reader
 
 
-@previous_run_links(True)
 class CourseOptimizerReadSideEffectsAuthzTest(
     _ReadsAreSideEffectFreeMixin, CourseAuthoringAuthzTestMixin, ModuleStoreTestCase,
 ):
@@ -1635,7 +1511,6 @@ class _QueryCountMixin:
             assert minimal[2] == full[2] == legacy[2] == 0, (operation, minimal, full, legacy)
 
 
-@previous_run_links(True)
 class CourseOptimizerQueryCountLegacyPermissionsTest(_QueryCountMixin, ModuleStoreTestCase):
     """Costs read by course staff, with policy-based authoring permissions off."""
 
@@ -1645,7 +1520,6 @@ class CourseOptimizerQueryCountLegacyPermissionsTest(_QueryCountMixin, ModuleSto
         return editor
 
 
-@previous_run_links(True)
 class CourseOptimizerQueryCountAuthzTest(CourseAuthoringAuthzTestMixin, _QueryCountMixin, ModuleStoreTestCase):
     """Costs read by a course editor, with policy-based authoring permissions on."""
 
@@ -1669,7 +1543,6 @@ LEGACY_VIEW_NAMES = {
 
 
 @ddt.ddt
-@previous_run_links(True)
 class CourseOptimizerRoutingTest(_PatchedTasksMixin, SharedModuleStoreTestCase):
     """The addresses, the v0 addresses, and requests no route or method serves."""
 
