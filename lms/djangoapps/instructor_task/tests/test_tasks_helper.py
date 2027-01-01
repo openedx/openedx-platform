@@ -742,6 +742,50 @@ class TestProblemResponsesReport(TestReportMixin, InstructorTaskModuleTestCase):
         assert student_data_keys_list == ['username', 'title', 'location', 'Answer', 'Answer ID', 'Correct Answer',
                                           'Question', 'block_key', 'state']
 
+    def test_build_student_data_for_problem_with_python_script(self):
+        """
+        A problem that runs a Python script is reported like any other problem.
+        """
+        BlockFactory.create(
+            parent_location=self.problem_section.location,
+            category='problem',
+            display_name='Problem1',
+            data="""
+                <problem>
+                    <script type="loncapa/python">answer = 6 * 7</script>
+                    <multiplechoiceresponse>
+                        <label>What is 6 times 7?</label>
+                        <choicegroup>
+                            <choice correct="true">42</choice>
+                            <choice correct="false">43</choice>
+                        </choicegroup>
+                    </multiplechoiceresponse>
+                </problem>
+            """,
+        )
+        self.submit_student_answer(self.student.username, 'Problem1', ['choice_1'])
+
+        student_data, student_data_keys_list = ProblemResponses._build_student_data(
+            user_id=self.instructor.id,
+            course_key=self.course.id,
+            usage_key_str_list=[str(self.course.location)],
+        )
+
+        assert student_data == [{
+            'username': 'student',
+            'title': 'Problem1',
+            'location': 'test_course > Section > Subsection > Problem1',
+            'block_key': 'block-v1:edx+1.23x+test_course+type@problem+block@Problem1',
+            'state': ANY,
+            'Answer ID': 'Problem1_2_1',
+            'Question': 'What is 6 times 7?',
+            'Answer': '43',
+            'Correct Answer': '42',
+        }]
+        assert student_data_keys_list == [
+            'username', 'title', 'location', 'Answer', 'Answer ID', 'Correct Answer', 'Question', 'block_key', 'state',
+        ]
+
     def test_build_student_data_for_multiple_problems(self):
         """
         Ensure that building student data works when supplied multiple usage keys.
