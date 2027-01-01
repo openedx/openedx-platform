@@ -73,13 +73,18 @@ def get_platform_settings():
 
 @function_trace("get_user_account_confirmation_info")
 def get_user_account_confirmation_info(user):
-    """Determine if a user needs to verify their account and related URL info"""
-    send_activation_email_url = (
-        configuration_helpers.get_value(
-            "SEND_ACTIVATION_EMAIL_URL", settings.SEND_ACTIVATION_EMAIL_URL
-        )
-        or settings.SUPPORT_SITE_LINK
+    """
+    Determine if a user needs to verify their account and related URL info
+
+    The learner dashboard MFE sends a POST request to ``sendEmailUrl`` to re-send the activation
+    email. If ``SEND_ACTIVATION_EMAIL_URL`` isn't configured, use the LMS endpoint that does this.
+    """
+    send_activation_email_url = configuration_helpers.get_value(
+        "SEND_ACTIVATION_EMAIL_URL", settings.SEND_ACTIVATION_EMAIL_URL
     )
+    if not send_activation_email_url:
+        lms_root_url = configuration_helpers.get_value("LMS_ROOT_URL", settings.LMS_ROOT_URL)
+        send_activation_email_url = f"{lms_root_url}{reverse('send_account_activation_email')}"
 
     email_confirmation = {
         "isNeeded": not user.is_active,
