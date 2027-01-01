@@ -11,6 +11,7 @@ from lms.djangoapps.discussion.rest_api.discussions_notifications import (
     DiscussionNotificationSender,
     clean_thread_html_body,
 )
+from openedx.core.djangoapps.notifications.base_notification import get_notification_content
 
 
 @patch('lms.djangoapps.discussion.rest_api.discussions_notifications.DiscussionNotificationSender'
@@ -92,6 +93,27 @@ class TestDiscussionNotificationSender(unittest.TestCase):
         self.notification_sender.send_reported_content_notification()
 
         self._assert_send_notification_called_with(mock_send_notification, 'thread')
+
+    def test_send_reported_content_notification_decodes_entities(self, mock_send_notification, mock_create_audience):
+        """
+        Test that HTML entities in the reported body are decoded once, so the notification
+        text is escaped once (not `&amp;#39;`) and markup typed as text stays escaped.
+        """
+        body = '<p>Don&#39;t&nbsp;panic &amp; read &lt;b&gt;this&lt;/b&gt;</p>'
+        self._setup_thread('thread', body, 0)
+        mock_create_audience.return_value = {}
+
+        self.notification_sender.send_reported_content_notification()
+
+        _, _, context = mock_send_notification.call_args[0]
+        assert context['content'] == "Don't\xa0panic & read <b>this</b>"
+        assert context['email_content'] == clean_thread_html_body(
+            "Don&#39;t&nbsp;panic &amp; read &lt;b&gt;this&lt;/b&gt;"
+        )
+        content = get_notification_content('content_reported', context)
+        assert 'Don&#x27;t\xa0panic &amp; read &lt;b&gt;this&lt;/b&gt;' in content
+        assert '&amp;#39;' not in content
+        assert '<b>this</b>' not in content
 
 
 class TestCleanThreadHtmlBody(unittest.TestCase):
