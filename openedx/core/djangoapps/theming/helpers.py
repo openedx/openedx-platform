@@ -27,6 +27,15 @@ from openedx.core.lib.cache_utils import request_cached
 
 logger = getLogger(__name__)  # pylint: disable=invalid-name
 
+# .. toggle_name: ENABLE_COMPREHENSIVE_THEMING
+# .. toggle_implementation: DjangoSetting
+# .. toggle_default: False
+# .. toggle_description: Enables comprehensive theming. When True, themed templates and static assets
+#      are served from the active site theme directory instead of the default.
+# .. toggle_use_cases: open_edx
+# .. toggle_creation_date: 2016-09-01
+_ENABLE_COMPREHENSIVE_THEMING = SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False, module_name=__name__)
+
 
 @request_cached()
 def get_template_path(relative_path, **kwargs):  # pylint: disable=unused-argument
@@ -319,12 +328,10 @@ def is_comprehensive_theming_enabled():
     Returns:
          (bool): True if comprehensive theming is enabled else False
     """
-    ENABLE_COMPREHENSIVE_THEMING = SettingToggle("ENABLE_COMPREHENSIVE_THEMING", default=False)
-
-    if ENABLE_COMPREHENSIVE_THEMING.is_enabled() and current_request_has_associated_site_theme():
+    if _ENABLE_COMPREHENSIVE_THEMING.is_enabled() and current_request_has_associated_site_theme():
         return True
 
-    return ENABLE_COMPREHENSIVE_THEMING.is_enabled()
+    return _ENABLE_COMPREHENSIVE_THEMING.is_enabled()
 
 
 def get_config_value_from_site_or_settings(name, site=None, site_config_name=None):
