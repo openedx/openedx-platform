@@ -337,7 +337,10 @@ class BulkRoleCache:  # pylint: disable=missing-class-docstring
 
     @classmethod
     def get_user_roles(cls, user):
-        return get_cache(cls.CACHE_NAMESPACE)[cls.CACHE_KEY][user.id]
+        roles_by_user = get_cache(cls.CACHE_NAMESPACE)[cls.CACHE_KEY]
+        if user.id not in roles_by_user:
+            raise KeyError(user.id)
+        return roles_by_user[user.id]
 
 
 class RoleCache:
