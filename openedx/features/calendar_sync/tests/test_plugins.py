@@ -5,10 +5,12 @@ Unit tests for the calendar sync plugins.
 
 import crum
 import ddt
+from django.db.models.signals import post_save
 from django.test import RequestFactory
 from edx_toggles.toggles.testutils import override_waffle_flag
 
 from openedx.features.calendar_sync.models import UserCalendarSyncConfig
+from openedx.features.calendar_sync.signals import handle_calendar_sync_email
 from openedx.features.calendar_sync.plugins import CalendarSyncToggleTool
 from openedx.features.course_experience import CALENDAR_SYNC_FLAG, RELATIVE_DATES_FLAG
 from xmodule.modulestore.tests.django_utils import (  # pylint: disable=wrong-import-order
@@ -65,7 +67,11 @@ class TestCalendarSyncToggleTool(SharedModuleStoreTestCase):
         """
         # User A: enrolled and already subscribed → should see "Unsubscribe"
         user_a = self.create_user_for_course(self.course, CourseUserType.ENROLLED)
-        UserCalendarSyncConfig.objects.create(user=user_a, course_key=self.course.id, enabled=True)
+        post_save.disconnect(handle_calendar_sync_email, sender=UserCalendarSyncConfig)
+        try:
+            UserCalendarSyncConfig.objects.create(user=user_a, course_key=self.course.id, enabled=True)
+        finally:
+            post_save.connect(handle_calendar_sync_email, sender=UserCalendarSyncConfig)
 
         # User B: enrolled but NOT subscribed → should see "Subscribe"
         user_b = self.create_user_for_course(self.course, CourseUserType.ENROLLED)
