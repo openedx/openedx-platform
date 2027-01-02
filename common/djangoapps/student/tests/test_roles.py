@@ -5,6 +5,7 @@ Tests of student.roles
 from unittest.mock import patch
 
 import ddt
+import pytest
 from django.contrib.auth.models import Permission
 from django.test import TestCase
 from edx_django_utils.cache import RequestCache
@@ -683,6 +684,36 @@ class BulkRoleCachePrefetchTestCase(TestCase):
 
         assert {r.role for r in legacy_roles} == {'staff'}
         assert authz_roles == {authz_role}
+
+    def test_get_user_roles_raises_key_error_for_unprefetched_user(self):
+        """
+        Regression test for #39504: BulkRoleCache.get_user_roles must raise
+        KeyError for users not included in the prefetch batch so that
+        RoleCache.__init__ falls back to the database for those users.
+
+        Before the fix, get_user_roles used a defaultdict which silently
+        returned an empty dict instead of raising KeyError, causing RoleCache
+        to cache empty roles for any user not in the prefetch batch, even
+        users who have real roles stored in the database.
+        """
+        prefetched_user = UserFactory()
+        unprefetched_user = UserFactory()
+        CourseAccessRole.objects.create(
+            user=unprefetched_user,
+            org=self.course_key.org,
+            course_id=self.course_key,
+            role='staff',
+        )
+
+        with patch(
+            'common.djangoapps.student.roles.get_authz_compat_course_access_roles_for_user',
+            return_value=set(),
+        ):
+            BulkRoleCache.prefetch([prefetched_user])
+
+        # The unprefetched user must raise KeyError so RoleCache can fall back to DB.
+        with pytest.raises(KeyError):
+            BulkRoleCache.get_user_roles(unprefetched_user)
 
 
 class CourseAccessRoleHistoryTest(TestCase):
