@@ -6,21 +6,26 @@ from datetime import datetime, timedelta
 from hashlib import md5
 from unittest import mock
 
+import ddt
 import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.http import Http404
 from django.test import TestCase, override_settings
 from opaque_keys.edx.keys import CourseKey
-from openedx_authz.authz import COURSE_EDITOR
+from openedx_authz.api.custom_roles import create_custom_role
+from openedx_authz.api.data import CourseOverviewData, OrgCourseOverviewGlobData
+from openedx_authz.authz import COURSE_ADMIN, COURSE_AUDITOR, COURSE_EDITOR, COURSE_STAFF, COURSES_VIEW_COURSE
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
+from common.djangoapps.student.models import UserProfile
 from common.djangoapps.student.roles import CourseLimitedStaffRole
 from common.djangoapps.student.tests.factories import StaffFactory, UserFactory
 from lms.djangoapps.courseware.exceptions import CourseAccessRedirect
-from openedx.core.djangoapps.authz.tests.mixins import CourseAuthoringAuthzTestMixin
+from openedx.core.djangoapps.authz.tests.mixins import AuthzTestMixin, CourseAuthoringAuthzTestMixin
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
+from openedx.core.toggles import AUTHZ_COURSE_AUTHORING_FLAG
 from xmodule.course_block import CATALOG_VISIBILITY_ABOUT, CATALOG_VISIBILITY_NONE
 from xmodule.modulestore.exceptions import ItemNotFoundError  # pylint: disable=wrong-import-order
 from xmodule.modulestore.tests.django_utils import (  # pylint: disable=wrong-import-order
@@ -545,8 +550,10 @@ class TestGetCourseMembers(CourseApiTestMixin, SharedModuleStoreTestCase):
         """
         Test all different possible filtering
         """
-        with self.assertNumQueries(3):
-            members = get_course_members(self.course.id)
+        # Patch the flag so that only the member queries are counted, not the flag lookup.
+        with mock.patch.object(AUTHZ_COURSE_AUTHORING_FLAG, 'is_enabled', return_value=False):
+            with self.assertNumQueries(3):
+                members = get_course_members(self.course.id)
 
         self.assertEqual(len(members), 3)  # noqa: PT009
 
@@ -597,6 +604,25 @@ class TestGetCourseMembers(CourseApiTestMixin, SharedModuleStoreTestCase):
                 members_enrollments[user.id][item]
             )
 
+    def test_members_without_profile_have_an_empty_name(self):
+        """
+        Members without a profile are listed with an empty name, whether they come from an
+        enrollment or from a course access role, and the other members are not affected.
+        """
+        enrolled = self.create_user('enrolled_no_profile', is_staff=False)
+        team_member = self.create_user('team_no_profile', is_staff=False)
+        self.create_enrollment(user=enrolled, course_id=self.course.id)
+        self.create_courseaccessrole(user=team_member, course_id=self.course.id, role='staff')
+        UserProfile.objects.filter(user__in=[enrolled, team_member]).delete()
+
+        members = get_course_members(self.course.id)
+
+        assert members[enrolled.id]['name'] == ''
+        assert members[enrolled.id]['roles'] == ['student']
+        assert members[team_member.id]['name'] == ''
+        assert members[team_member.id]['roles'] == ['staff']
+        assert members[self.honor.id]['name'] == self.honor.profile.name
+
     @override_settings(COURSE_MEMBER_API_ENROLLMENT_LIMIT=1)
     def test_course_members_fails_overlimit(self):
         """
@@ -605,6 +631,129 @@ class TestGetCourseMembers(CourseApiTestMixin, SharedModuleStoreTestCase):
         """
         with self.assertRaises(OverEnrollmentLimitException):  # noqa: PT027
             get_course_members(self.course.id)
+
+
+@ddt.ddt
+class TestGetCourseMembersAuthz(AuthzTestMixin, CourseApiTestMixin, SharedModuleStoreTestCase):
+    """
+    Test get_course_members on courses with ``authz.enable_course_authoring`` on.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.course = cls.create_course()
+
+    def setUp(self):
+        super().setUp()
+        self.user = self.create_user('member', is_staff=False)
+
+    def test_enrolled_admin_has_both_roles(self):
+        """An enrolled Course Admin is listed as a student and with the legacy Admin role."""
+        self.create_enrollment(user=self.user, course_id=self.course.id)
+        self.assign_authz_role(self.user, COURSE_ADMIN.external_key, self.course.id)
+
+        assert get_course_members(self.course.id) == {
+            self.user.id: {
+                'id': self.user.id,
+                'username': self.user.username,
+                'email': self.user.email,
+                'name': self.user.profile.name,
+                'enrollment_mode': 'audit',
+                'roles': ['student', 'instructor'],
+            }
+        }
+
+    def test_staff_who_is_not_enrolled_is_listed(self):
+        """Course Staff who are not enrolled are listed without an enrollment mode."""
+        self.assign_authz_role(self.user, COURSE_STAFF.external_key, self.course.id)
+
+        assert get_course_members(self.course.id) == {
+            self.user.id: {
+                'id': self.user.id,
+                'username': self.user.username,
+                'email': self.user.email,
+                'name': self.user.profile.name,
+                'enrollment_mode': None,
+                'roles': ['staff'],
+            }
+        }
+
+    def test_team_member_without_profile_has_an_empty_name(self):
+        """An AuthZ team member without a profile is listed with an empty name."""
+        self.assign_authz_role(self.user, COURSE_STAFF.external_key, self.course.id)
+        UserProfile.objects.filter(user=self.user).delete()
+
+        member = get_course_members(self.course.id)[self.user.id]
+
+        assert member['name'] == ''
+        assert member['roles'] == ['staff']
+
+    def test_enrolled_learner_is_only_a_student(self):
+        """A learner without AuthZ roles is only a student."""
+        self.create_enrollment(user=self.user, course_id=self.course.id)
+
+        assert get_course_members(self.course.id)[self.user.id]['roles'] == ['student']
+
+    def assert_role_adds_nothing(self, role):
+        """
+        Check that the role changes nothing for an enrolled user, and doesn't list one who is not enrolled.
+        """
+        not_enrolled = self.create_user('not_enrolled', is_staff=False)
+        self.create_enrollment(user=self.user, course_id=self.course.id)
+        self.assign_authz_role(self.user, role, self.course.id)
+        self.assign_authz_role(not_enrolled, role, self.course.id)
+
+        members = get_course_members(self.course.id)
+
+        assert members[self.user.id]['roles'] == ['student']
+        assert not_enrolled.id not in members
+
+    @ddt.data(COURSE_EDITOR.external_key, COURSE_AUDITOR.external_key)
+    def test_roles_without_legacy_equivalent_are_left_out(self, role):
+        """A predefined role without a legacy equivalent adds nothing."""
+        self.assert_role_adds_nothing(role)
+
+    def test_custom_roles_are_left_out(self):
+        """A custom role adds nothing."""
+        role = create_custom_role(
+            display_name='Course Viewer',
+            description='',
+            scope_type=CourseOverviewData.NAMESPACE,
+            permissions=[COURSES_VIEW_COURSE.identifier],
+        )
+
+        self.assert_role_adds_nothing(role.role_id)
+
+    def test_organization_admin_is_not_listed(self):
+        """A Course Admin of the whole organization is not a member of each of its courses."""
+        org_scope = OrgCourseOverviewGlobData.build_external_key(self.course.id.org)
+        self.assign_authz_role(self.user, COURSE_ADMIN.external_key, org_scope)
+
+        assert self.user.id not in get_course_members(self.course.id)
+
+    def test_remaining_legacy_roles_are_kept_without_duplicates(self):
+        """Legacy rows still count, and a role held both ways is listed once."""
+        self.create_courseaccessrole(user=self.user, course_id=self.course.id, role='staff')
+        self.create_courseaccessrole(user=self.user, course_id=self.course.id, role='support')
+        self.assign_authz_role(self.user, COURSE_STAFF.external_key, self.course.id)
+        self.assign_authz_role(self.user, COURSE_ADMIN.external_key, self.course.id)
+
+        roles = get_course_members(self.course.id)[self.user.id]['roles']
+
+        assert sorted(roles) == ['instructor', 'staff', 'support']
+
+    def test_authz_roles_are_ignored_when_the_flag_is_off(self):
+        """With the flag off, only enrollments and legacy roles count."""
+        legacy_staff = self.create_user('legacy_staff', is_staff=False)
+        self.create_courseaccessrole(user=legacy_staff, course_id=self.course.id, role='staff')
+        self.assign_authz_role(self.user, COURSE_ADMIN.external_key, self.course.id)
+        self.set_authz_enabled(False)
+
+        members = get_course_members(self.course.id)
+
+        assert list(members) == [legacy_staff.id]
+        assert members[legacy_staff.id]['roles'] == ['staff']
 
 
 class TestGetCourseRunUrl(TestCase):
