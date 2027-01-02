@@ -116,6 +116,25 @@ class TestHelpers(TestCase):
             ):
                 assert not theming_helpers.is_comprehensive_theming_enabled()
 
+    def test_is_comprehensive_theming_enabled_uses_singleton_toggle(self):
+        """
+        Regression test for #39507: is_comprehensive_theming_enabled must use a
+        module-level singleton SettingToggle, not construct a new one on each call.
+
+        Constructing a new SettingToggle per call adds a new instance to the
+        class-level WeakSet registry on every request. When a report thread iterates
+        that set while a request thread adds to it, Python raises
+        RuntimeError: Set changed size during iteration.
+        """
+        toggle_id_first = id(theming_helpers.ENABLE_COMPREHENSIVE_THEMING)
+        theming_helpers.is_comprehensive_theming_enabled()
+        theming_helpers.is_comprehensive_theming_enabled()
+        toggle_id_second = id(theming_helpers.ENABLE_COMPREHENSIVE_THEMING)
+        assert toggle_id_first == toggle_id_second, (
+            "is_comprehensive_theming_enabled must reuse the same SettingToggle "
+            "instance across calls — not construct a new one each time."
+        )
+
 
 @skip_unless_lms
 class TestHelpersLMS(TestCase):
