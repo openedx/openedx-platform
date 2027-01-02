@@ -387,8 +387,11 @@ class GenerateReportViewTest(SharedModuleStoreTestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)  # noqa: PT009
 
     @patch('lms.djangoapps.instructor.views.api_v2.task_api.submit_calculate_problem_responses_csv')
+    @patch('lms.djangoapps.instructor.views.api_v2.get_course_in_cache')
     @patch('lms.djangoapps.instructor.views.api_v2.modulestore')
-    def test_generate_problem_responses_with_location(self, mock_modulestore, mock_submit):
+    def test_generate_problem_responses_with_location(
+        self, mock_modulestore, mock_get_course_in_cache, mock_submit
+    ):
         """
         Test generating a problem responses report with specific problem location.
         """
@@ -400,6 +403,8 @@ class GenerateReportViewTest(SharedModuleStoreTestCase):
         mock_store.get_item.return_value = mock_problem
         mock_store.make_course_usage_key.return_value = self.course.location
         mock_modulestore.return_value = mock_store
+        # The location is present in the collected block structure.
+        mock_get_course_in_cache.return_value.__contains__.return_value = True
         mock_submit.return_value = None
 
         self.client.force_authenticate(user=self.data_researcher)
@@ -410,6 +415,40 @@ class GenerateReportViewTest(SharedModuleStoreTestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)  # noqa: PT009
         mock_submit.assert_called_once()
+
+    @patch('lms.djangoapps.instructor.views.api_v2.task_api.submit_calculate_problem_responses_csv')
+    @patch('lms.djangoapps.instructor.views.api_v2.get_course_in_cache')
+    @patch('lms.djangoapps.instructor.views.api_v2.modulestore')
+    def test_generate_problem_responses_location_not_in_collected_structure(
+        self, mock_modulestore, mock_get_course_in_cache, mock_submit
+    ):
+        """
+        A location that exists in the modulestore but is not yet in the
+        collected block structure (e.g. its section was just published and
+        the structure has not been rebuilt) must be rejected with a
+        retryable 400 instead of queuing a task that would fail silently
+        with UsageKeyNotInBlockStructure.
+        """
+        mock_store = Mock()
+        mock_store.get_item.return_value = Mock()
+        mock_modulestore.return_value = mock_store
+        mock_get_course_in_cache.return_value.__contains__.return_value = False
+
+        locations = [
+            'block-v1:edX+GenReportTestX+GenReport_Test_Course+type@problem+block@test',
+            'block-v1:edX+GenReportTestX+GenReport_Test_Course+type@chapter+block@test_section',
+        ]
+        self.client.force_authenticate(user=self.data_researcher)
+        for location in locations:
+            with self.subTest(problem_location=location):
+                response = self.client.post(
+                    self._get_url(report_type='problem_responses'),
+                    {'problem_location': location}
+                )
+
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)  # noqa: PT009
+                self.assertIn('try again shortly', response.data['error'])  # noqa: PT009
+        mock_submit.assert_not_called()
 
     @patch('lms.djangoapps.instructor.views.api_v2.task_api.submit_export_ora2_summary')
     def test_generate_ora2_summary_report(self, mock_submit):
