@@ -51,6 +51,14 @@ jobs:
           make dev-requirements
 
       - name: Run quality tests
+        env:
+          # pylint-pytest starts a pytest session inside pylint for every file it
+          # checks. Since pytest 8.4, each session ends with full garbage
+          # collections, which have to scan every syntax tree pylint holds in
+          # memory. That made this workflow about eight times slower. The collections
+          # only serve to report exceptions raised in __del__, which does not matter
+          # here because no tests run.
+          PYTEST_ADDOPTS: "-p no:unraisableexception"
         run: |
           uv run pylint ${{ matrix.path }}
 

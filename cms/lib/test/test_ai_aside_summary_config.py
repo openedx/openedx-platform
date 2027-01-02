@@ -11,14 +11,23 @@ from opaque_keys.edx.keys import CourseKey, UsageKey
 
 from cms.lib.ai_aside_summary_config import AiAsideSummaryConfig
 
+AI_ASIDE_API = 'ai_aside.config_api.api'
 ai_aside = Mock()
-sys.modules['ai_aside.config_api.api'] = ai_aside
 
 
 class AiAsideSummaryConfigTestCase(TestCase):
     """ Tests for AiAsideSummaryConfig. """
     COURSE_KEY = CourseKey.from_string("course-v1:test+Test+AiAsideSummaryConfigTestCase")
     UNIT_KEY = UsageKey.from_string("block-v1:test+Test+AiAsideSummaryConfigTestCase+type@vertical+block@vertical_test")
+
+    def setUp(self):
+        super().setUp()
+        # Installed for each test and not at import time: pytest imports this file
+        # in every worker that collects it. A mock left in sys.modules makes any
+        # later test that renders a course outline try to serialize it as JSON,
+        # which never ends and uses up all memory.
+        sys.modules[AI_ASIDE_API] = ai_aside
+        self.addCleanup(sys.modules.pop, AI_ASIDE_API, None)
 
     def test_is_enabled(self):
         """

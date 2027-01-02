@@ -49,7 +49,21 @@ def create_factory_refresh_token_for_user(user, expires, revoked=None):
 @skip_unless_lms
 class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-docstring
 
-    # patching REFRESH_TOKEN_EXPIRE_SECONDS because override_settings not working.
+    def setUp(self):
+        super().setUp()
+        # Override the whole setting instead of changing the dict in place.
+        # oauth2_settings caches each value the first time it is read and only drops
+        # that cache when override_settings announces a change, so an in-place change
+        # is ignored if any earlier test in the process has already read the value.
+        #
+        # Not a decorator or a constant: Studio also imports this file, and
+        # OAUTH2_PROVIDER does not exist there.
+        self.enterContext(override_settings(
+            OAUTH2_PROVIDER={**settings.OAUTH2_PROVIDER, 'REFRESH_TOKEN_EXPIRE_SECONDS': 3600},
+        ))
+
+    # setUp overrides the Django setting with a valid value. This test needs an
+    # invalid one, so it patches oauth2_settings, which is what the command reads.
     @patch('oauth2_provider.settings.oauth2_settings.REFRESH_TOKEN_EXPIRE_SECONDS', 'xyz')
     def test_invalid_expiration_time(self):
         with LogCapture(LOGGER_NAME) as log:
@@ -63,9 +77,7 @@ class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-doc
                     )
                 )
 
-    @override_settings()
     def test_excluded_application_ids(self):
-        settings.OAUTH2_PROVIDER['REFRESH_TOKEN_EXPIRE_SECONDS'] = 3600
         expires = timezone.now() - timedelta(days=1)
         application = factories.ApplicationFactory()
         access_token = factories.AccessTokenFactory(user=application.user, application=application, expires=expires)
@@ -96,9 +108,7 @@ class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-doc
             )
         assert RefreshToken.objects.filter(application=application).exists()
 
-    @override_settings()
     def test_clear_expired_tokens(self):
-        settings.OAUTH2_PROVIDER['REFRESH_TOKEN_EXPIRE_SECONDS'] = 3600
         initial_count = 5
         now = timezone.now()
         expires = now - timedelta(days=1)
@@ -120,9 +130,7 @@ class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-doc
         finally:
             QuerySet.delete = original_delete
 
-    @override_settings()
     def test_clear_revoked_refresh_tokens(self):
-        settings.OAUTH2_PROVIDER['REFRESH_TOKEN_EXPIRE_SECONDS'] = 3600
         now = timezone.now()
         # expiry date in the future because we only want to check revoked tokens, not expired ones
         expires = now + timedelta(days=1)
@@ -148,7 +156,6 @@ class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-doc
         finally:
             QuerySet.delete = original_delete
 
-    @override_settings()
     @ddt.unpack
     @ddt.data(
         (5, 1),
@@ -157,7 +164,6 @@ class EdxClearExpiredTokensTests(TestCase):  # pylint: disable=missing-class-doc
         (500, 50),
     )
     def test_clear_expired_refreshtokens(self, initial_count, batch_size):
-        settings.OAUTH2_PROVIDER['REFRESH_TOKEN_EXPIRE_SECONDS'] = 3600
         now = timezone.now()
         expires = now - timedelta(days=1)
         refresh_expires = now - timedelta(seconds=3600)

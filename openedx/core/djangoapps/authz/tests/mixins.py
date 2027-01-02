@@ -18,7 +18,8 @@ class AuthzTestMixin:
 
     Responsibilities:
     - Enable the ``authz.enable_course_authoring`` flag, and let tests change it
-    - Seed policies into the AuthZ enforcer and clear them afterwards
+    - Seed the policies once per class, load them into the AuthZ enforcer for
+      each test and clear them afterwards
     - Provide a helper to assign roles within a course scope
 
     The flag is enabled for every course at the start of each test. The patched
@@ -40,10 +41,19 @@ class AuthzTestMixin:
         cls.toggle_patcher.stop()
         super().tearDownClass()
 
+    @classmethod
+    def setUpTestData(cls):
+        """Seed the policies once for the whole class."""
+        super().setUpTestData()
+        # The policies are the same for every test and take thousands of queries
+        # to write, so write them once per class. Each test still starts from
+        # them: its own changes are rolled back, and setUp reloads the enforcer.
+        seed_policies()
+
     def setUp(self):
         super().setUp()
         self.set_authz_enabled(True)
-        seed_policies()
+        AuthzEnforcer.get_enforcer().load_policy()
 
     def tearDown(self):
         super().tearDown()

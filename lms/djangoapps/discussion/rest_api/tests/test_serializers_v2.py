@@ -11,7 +11,7 @@ from django.test import override_settings
 from django.test.client import RequestFactory
 
 from common.djangoapps.student.tests.factories import UserFactory
-from common.djangoapps.util.testing import UrlResetMixin
+from common.djangoapps.util.testing import UrlResetPerClassMixin
 from lms.djangoapps.discussion.rest_api.serializers import CommentSerializer, ThreadSerializer, get_context
 from lms.djangoapps.discussion.rest_api.tests.utils import (
     ForumMockUtilsMixin,
@@ -384,7 +384,7 @@ class CommentSerializerDeserializationTest(ForumMockUtilsMixin, SharedModuleStor
 @override_settings(ENABLE_DISCUSSION_SERVICE=True)
 class ThreadSerializerDeserializationTest(
         ForumMockUtilsMixin,
-        UrlResetMixin,
+        UrlResetPerClassMixin,
         SharedModuleStoreTestCase
 ):
     """Tests for ThreadSerializer deserialization."""
@@ -524,7 +524,7 @@ class ThreadSerializerDeserializationTest(
 
 
 @ddt.ddt
-class SerializerTestMixin(UrlResetMixin, ForumMockUtilsMixin):
+class SerializerTestMixin(UrlResetPerClassMixin, ForumMockUtilsMixin):
     """
     Test Mixin for Serializer tests
     """

@@ -233,6 +233,7 @@
     "paths": [
       "cms/djangoapps/api/",
       "cms/djangoapps/cms_user_tasks/",
+      "cms/djangoapps/contentstore/rest_api/v2/",
       "cms/djangoapps/course_creators/",
       "cms/djangoapps/export_course_metadata/",
       "cms/djangoapps/models/",
@@ -247,7 +248,16 @@
   "cms-2": {
     "settings": "cms.envs.test",
     "paths": [
-      "cms/djangoapps/contentstore/"
+      "cms/djangoapps/contentstore/api/",
+      "cms/djangoapps/contentstore/core/",
+      "cms/djangoapps/contentstore/management/",
+      "cms/djangoapps/contentstore/rest_api/v0/",
+      "cms/djangoapps/contentstore/rest_api/v1/",
+      "cms/djangoapps/contentstore/rest_api/v3/",
+      "cms/djangoapps/contentstore/rest_api/v4/",
+      "cms/djangoapps/contentstore/signals/",
+      "cms/djangoapps/contentstore/tests/",
+      "cms/djangoapps/contentstore/views/"
     ]
   }
 }

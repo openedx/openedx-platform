@@ -4,6 +4,7 @@ Test audit user's access to various content based on content-gating features.
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
+import crum
 import ddt
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -61,8 +62,7 @@ METADATA = {
 User = get_user_model()
 
 
-@patch("crum.get_current_request")
-def _get_content_from_fragment(_store, block, user_id, course, request_factory, mock_get_current_request):
+def _get_content_from_fragment(_store, block, user_id, course, request_factory):
     """
     Returns the content from the rendered fragment of a block
     Arguments:
@@ -71,20 +71,26 @@ def _get_content_from_fragment(_store, block, user_id, course, request_factory, 
         course_id (CourseLocator): id of course
     """
     fake_request = request_factory.get('')
-    mock_get_current_request.return_value = fake_request
-
-    # Load a block we know will pass access control checks
-    block = load_single_xblock(
-        request=fake_request,
-        user_id=user_id,
-        course_id=str(course.id),
-        usage_key_string=str(block.scope_ids.usage_id),
-        course=course,
-        will_recheck_access=True,
-    )
-    # Attempt to render the block, this should return different fragments if the content is gated or not.
-    frag = block.render('student_view')
-    return frag.content
+    fake_request.user = User.objects.get(id=user_id)
+    # Set crum's request rather than patching crum.get_current_request: a module
+    # first imported while that patch is active keeps the mock for good.
+    previous_request = crum.get_current_request()
+    crum.set_current_request(fake_request)
+    try:
+        # Load a block we know will pass access control checks
+        block = load_single_xblock(
+            request=fake_request,
+            user_id=user_id,
+            course_id=str(course.id),
+            usage_key_string=str(block.scope_ids.usage_id),
+            course=course,
+            will_recheck_access=True,
+        )
+        # Attempt to render the block, this should return different fragments if the content is gated or not.
+        frag = block.render('student_view')
+        return frag.content
+    finally:
+        crum.set_current_request(previous_request)
 
 
 def _get_content_from_lms_index(store, block, user_id, _course, _request_factory):

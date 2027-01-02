@@ -619,7 +619,12 @@ python_classes = []
 python_files = ["tests.py", "test_*.py", "tests_*.py", "*_tests.py", "__init__.py"]
 
 [tool.coverage.run]
-branch = true
+# sys.monitoring adds almost no overhead. The default tracer more than doubled the
+# run time of the unit tests. On Python 3.12 and 3.13, sys.monitoring cannot
+# measure branches, and coverage falls back to the slow tracer if branch is true.
+# Branch coverage can be turned back on, at no cost, on Python 3.14.
+branch = false
+core = "sysmon"
 data_file = "reports/.coverage"
 source = [
     "cms",
