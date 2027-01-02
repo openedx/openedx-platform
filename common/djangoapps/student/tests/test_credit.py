@@ -235,7 +235,9 @@ class CreditCourseDashboardTest(ModuleStoreTestCase):
         self._make_eligible()
 
         # The user should have the option to purchase credit
-        with patch('common.djangoapps.student.views.dashboard.get_credit_provider_attribute_values') as mock_method:
+        with patch(
+            'openedx.core.djangoapps.credit.api.status.get_credit_provider_attribute_values'
+        ) as mock_method:
             mock_method.return_value = providers_list
             response = self._load_dashboard()
 

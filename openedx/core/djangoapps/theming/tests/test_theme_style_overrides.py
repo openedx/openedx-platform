@@ -57,9 +57,7 @@ class TestComprehensiveThemeLMS(TestCase):
         """
         Test that theme title is used instead of parent title.
         """
-        self._login()
-        dashboard_url = reverse('dashboard')
-        resp = self.client.get(dashboard_url)
+        resp = self.client.get('/')
         assert resp.status_code == 200
         # This string comes from the 'pagetitle' block of the overriding theme.
         self.assertContains(resp, "Overridden Title!")
@@ -69,9 +67,7 @@ class TestComprehensiveThemeLMS(TestCase):
         """
         Test that theme title is used instead of parent's parent's title.
         """
-        self._login()
-        dashboard_url = reverse('dashboard')
-        resp = self.client.get(dashboard_url)
+        resp = self.client.get('/')
         assert resp.status_code == 200
         # This string comes from the 'bodyextra' block of the overriding theme.
         self.assertContains(resp, "Overriden Body Extra!")
@@ -81,12 +77,10 @@ class TestComprehensiveThemeLMS(TestCase):
         """
         Test that parent's body is present in self inherited template.
         """
-        self._login()
-        dashboard_url = reverse('dashboard')
-        resp = self.client.get(dashboard_url)
+        resp = self.client.get('/')
         assert resp.status_code == 200
-        # This string comes from the default dashboard.html template.
-        self.assertContains(resp, "Explore courses")
+        # This string comes from the default index.html template.
+        self.assertContains(resp, '<section class="home">')
 
     @with_comprehensive_theme("test-theme")
     def test_include_default_template(self):

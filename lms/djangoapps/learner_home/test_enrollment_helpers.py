@@ -1,20 +1,28 @@
 """
-Unit tests for getting the list of courses for a user through iterating all courses and
-by reversing group name formats.
+Tests for the helpers that gather the data shown on a learner's dashboard.
 """
 
+from datetime import datetime, timedelta
 from unittest import mock
+from zoneinfo import ZoneInfo
 
+import ddt
 from django.conf import settings
 from django.test.client import Client
 from django.test.utils import override_settings
 from milestones.tests.utils import MilestonesTestCaseMixin
 
-from common.djangoapps.student.models import CourseEnrollment  # pylint: disable=unused-import
+from common.djangoapps.course_modes.tests.factories import CourseModeFactory
+from common.djangoapps.entitlements.tests.factories import CourseEntitlementFactory
+from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.roles import GlobalStaff
-from common.djangoapps.student.tests.factories import UserFactory
-from common.djangoapps.student.views import get_course_enrollments
+from common.djangoapps.student.tests.factories import CourseEnrollmentFactory, UserFactory
 from common.djangoapps.util.milestones_helpers import get_pre_requisite_courses_not_completed, set_prerequisite_courses
+from lms.djangoapps.learner_home.enrollment_helpers import (
+    complete_course_mode_info,
+    get_course_enrollments,
+    get_filtered_course_entitlements,
+)
 from openedx.core.djangoapps.content.course_overviews.models import CourseOverview
 from openedx.core.djangolib.testing.utils import skip_unless_lms
 from xmodule.error_block import ErrorBlock  # pylint: disable=wrong-import-order
@@ -175,3 +183,121 @@ class TestCourseListing(ModuleStoreTestCase, MilestonesTestCaseMixin):
             courses_having_prerequisites
         )
         assert len(courses_requirements_not_met[course_location]['courses']) == len(pre_requisite_courses)
+
+
+@skip_unless_lms
+@ddt.ddt
+class TestCompleteCourseModeInfo(ModuleStoreTestCase):
+    """
+    Tests for complete_course_mode_info
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.course = CourseFactory.create()
+        self.user = UserFactory.create()
+
+    def test_course_mode_info(self):
+        verified_mode = CourseModeFactory.create(
+            course_id=self.course.id,
+            mode_slug='verified',
+            mode_display_name='Verified',
+            expiration_datetime=datetime.now(ZoneInfo("UTC")) + timedelta(days=1)
+        )
+        enrollment = CourseEnrollment.enroll(self.user, self.course.id)
+        course_mode_info = complete_course_mode_info(self.course.id, enrollment)
+        assert course_mode_info['show_upsell']
+        assert course_mode_info['days_for_upsell'] == 1
+
+        verified_mode.expiration_datetime = datetime.now(ZoneInfo("UTC")) + timedelta(days=-1)
+        verified_mode.save()
+        course_mode_info = complete_course_mode_info(self.course.id, enrollment)
+        assert not course_mode_info['show_upsell']
+        assert course_mode_info['days_for_upsell'] is None
+
+    def test_course_mode_info_with_honor_enrollment(self):
+        """It will be true only if enrollment mode is honor and course has verified mode."""
+        course_mode_info = self._enrollment_with_complete_course('honor')
+        assert course_mode_info['show_upsell']
+        assert course_mode_info['days_for_upsell'] == 1
+
+    @ddt.data('verified', 'credit')
+    def test_course_mode_info_with_different_enrollments(self, enrollment_mode):
+        """If user enrollment mode is either verified or credit then show_upsell
+        will be always false.
+        """
+        course_mode_info = self._enrollment_with_complete_course(enrollment_mode)
+        assert not course_mode_info['show_upsell']
+        assert course_mode_info['days_for_upsell'] is None
+
+    def _enrollment_with_complete_course(self, enrollment_mode):
+        """"Dry method for course enrollment."""
+        CourseModeFactory.create(
+            course_id=self.course.id,
+            mode_slug='verified',
+            mode_display_name='Verified',
+            expiration_datetime=datetime.now(ZoneInfo("UTC")) + timedelta(days=1)
+        )
+        enrollment = CourseEnrollment.enroll(self.user, self.course.id, mode=enrollment_mode)
+        return complete_course_mode_info(self.course.id, enrollment)
+
+
+@skip_unless_lms
+class TestGetFilteredCourseEntitlements(ModuleStoreTestCase):
+    """
+    Tests for get_filtered_course_entitlements
+    """
+    MODULE = 'lms.djangoapps.learner_home.enrollment_helpers'
+    SESSION = {'key': 'course-v1:FakeOrg+FA1+2017', 'type': 'verified'}
+
+    def setUp(self):
+        super().setUp()
+        self.user = UserFactory.create()
+        self.entitlement = CourseEntitlementFactory.create(user=self.user)
+
+    def _get_entitlements(self, org_whitelist=None, org_blacklist=None, sessions=None, pseudo_session=None):
+        """
+        Call the helper with the catalog lookups mocked.
+        """
+        with mock.patch(f'{self.MODULE}.get_visible_sessions_for_entitlement', return_value=sessions or []):
+            with mock.patch(f'{self.MODULE}.get_pseudo_session_for_entitlement', return_value=pseudo_session):
+                return get_filtered_course_entitlements(self.user, org_whitelist, org_blacklist)
+
+    def test_unfulfilled_entitlement_with_sessions(self):
+        uuid = str(self.entitlement.uuid)
+        assert self._get_entitlements(sessions=[self.SESSION], pseudo_session=self.SESSION) == (
+            [self.entitlement], {uuid: [self.SESSION]}, {uuid: self.SESSION}
+        )
+
+    def test_unfulfilled_entitlement_without_sessions(self):
+        uuid = str(self.entitlement.uuid)
+        assert self._get_entitlements(pseudo_session=self.SESSION) == (
+            [self.entitlement], {uuid: []}, {uuid: self.SESSION}
+        )
+
+    def test_fulfilled_entitlement(self):
+        """
+        The org comes from the enrolled course run, and no pseudo session is needed.
+        """
+        enrollment = CourseEnrollmentFactory.create(user=self.user)
+        self.entitlement.enrollment_course_run = enrollment
+        self.entitlement.save()
+        org = enrollment.course_id.org
+        kwargs = {'sessions': [self.SESSION], 'pseudo_session': self.SESSION}
+        assert org != 'FakeOrg'
+        assert self._get_entitlements(org_whitelist=[org], **kwargs) == (
+            [self.entitlement], {str(self.entitlement.uuid): [self.SESSION]}, {}
+        )
+        assert not self._get_entitlements(org_blacklist=[org], **kwargs)[0]
+
+    def test_entitlement_without_any_course_run_is_excluded(self):
+        entitlements, available_sessions, __ = self._get_entitlements()
+        assert not entitlements
+        assert not available_sessions
+
+    def test_org_filters(self):
+        kwargs = {'sessions': [self.SESSION], 'pseudo_session': self.SESSION}
+        assert self._get_entitlements(org_whitelist=['FakeOrg'], **kwargs)[0] == [self.entitlement]
+        assert not self._get_entitlements(org_whitelist=['OtherOrg'], **kwargs)[0]
+        assert not self._get_entitlements(org_blacklist=['FakeOrg'], **kwargs)[0]
+        assert self._get_entitlements(org_blacklist=['OtherOrg'], **kwargs)[0] == [self.entitlement]

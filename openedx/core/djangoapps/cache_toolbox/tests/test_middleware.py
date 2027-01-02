@@ -33,7 +33,7 @@ class CachedAuthMiddlewareTestCase(TestCase):
         hash differ, the user is logged out.
         """
         dashboard_url = reverse('dashboard')
-        response = self.client.get(dashboard_url)
+        response = self.client.get(reverse('own_username_api'))
         assert response.status_code == 200
 
         with patch(

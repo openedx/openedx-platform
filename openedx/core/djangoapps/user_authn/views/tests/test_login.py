@@ -1066,7 +1066,7 @@ class LoginSessionViewTest(OpenEdxEventsTestMixin, ApiTestCase):
 
         # Verify that we logged in successfully by accessing
         # a page that requires authentication.
-        response = self.client.get(reverse("dashboard"))
+        response = self.client.get(reverse("own_username_api"))
         self.assertHttpOK(response)
 
         # Verify events are called

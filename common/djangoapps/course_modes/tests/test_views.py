@@ -102,7 +102,7 @@ class CourseModeViewTest(CatalogIntegrationMixin, UrlResetMixin, ModuleStoreTest
                 mfe_url = f'http://learning-mfe/course/{course.id}/home'
                 self.assertRedirects(response, mfe_url, fetch_redirect_response=False)
             else:
-                self.assertRedirects(response, reverse('dashboard'))
+                self.assertRedirects(response, reverse('dashboard'), fetch_redirect_response=False)
         else:
             assert response.status_code == 200
 
@@ -262,7 +262,7 @@ class CourseModeViewTest(CatalogIntegrationMixin, UrlResetMixin, ModuleStoreTest
 
         # Expect that this time we're redirected to the dashboard (since we're already registered)
         response = self.client.get(choose_track_url)
-        self.assertRedirects(response, reverse('dashboard'))
+        self.assertRedirects(response, reverse('dashboard'), fetch_redirect_response=False)
 
     # Mapping of course modes to the POST parameters sent
     # when the user chooses that mode.
@@ -478,7 +478,7 @@ class CourseModeViewTest(CatalogIntegrationMixin, UrlResetMixin, ModuleStoreTest
             response = self.client.get(url)
             # URL-encoded version of 1/1/15, 12:00 AM
             redirect_url = reverse('dashboard') + '?course_closed=1%2F1%2F15%2C+12%3A00%E2%80%AFAM'
-            self.assertRedirects(response, redirect_url)
+            self.assertRedirects(response, redirect_url, fetch_redirect_response=False)
 
     @ddt.data(
         (False, {'audit_mode': True}, 'Enrollment is closed', 302),

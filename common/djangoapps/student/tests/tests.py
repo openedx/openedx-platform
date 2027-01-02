@@ -37,7 +37,6 @@ from common.djangoapps.student.models import (
 )
 from common.djangoapps.student.tests.factories import CourseEnrollmentFactory, UserFactory
 from common.djangoapps.student.toggles import REDIRECT_TO_COURSEWARE_AFTER_ENROLLMENT
-from common.djangoapps.student.views import complete_course_mode_info
 from common.djangoapps.util.model_utils import USER_SETTINGS_CHANGED_EVENT_NAME
 from common.djangoapps.util.testing import EventTestMixin
 from lms.djangoapps.certificates.data import CertificateStatuses
@@ -415,24 +414,6 @@ class DashboardTest(ModuleStoreTestCase, TestVerificationBase):
         self._check_verification_status_off('honor', 'You\'re enrolled as an honor code student')
         self._check_verification_status_off('audit', '')
 
-    def test_course_mode_info(self):
-        verified_mode = CourseModeFactory.create(
-            course_id=self.course.id,
-            mode_slug='verified',
-            mode_display_name='Verified',
-            expiration_datetime=datetime.now(ZoneInfo("UTC")) + timedelta(days=1)
-        )
-        enrollment = CourseEnrollment.enroll(self.user, self.course.id)
-        course_mode_info = complete_course_mode_info(self.course.id, enrollment)
-        assert course_mode_info['show_upsell']
-        assert course_mode_info['days_for_upsell'] == 1
-
-        verified_mode.expiration_datetime = datetime.now(ZoneInfo("UTC")) + timedelta(days=-1)
-        verified_mode.save()
-        course_mode_info = complete_course_mode_info(self.course.id, enrollment)
-        assert not course_mode_info['show_upsell']
-        assert course_mode_info['days_for_upsell'] is None
-
     @skip_unless_lms
     def test_linked_in_add_to_profile_btn_not_appearing_without_config(self):
         # Without linked-in config don't show Add Certificate to LinkedIn button
@@ -579,32 +560,6 @@ class DashboardTest(ModuleStoreTestCase, TestVerificationBase):
         # But other links are hidden in the navigation
         self.assertNotContains(response, "How it Works")
         self.assertNotContains(response, "Schools & Partners")
-
-    def test_course_mode_info_with_honor_enrollment(self):
-        """It will be true only if enrollment mode is honor and course has verified mode."""
-        course_mode_info = self._enrollment_with_complete_course('honor')
-        assert course_mode_info['show_upsell']
-        assert course_mode_info['days_for_upsell'] == 1
-
-    @ddt.data('verified', 'credit')
-    def test_course_mode_info_with_different_enrollments(self, enrollment_mode):
-        """If user enrollment mode is either verified or credit then show_upsell
-        will be always false.
-        """
-        course_mode_info = self._enrollment_with_complete_course(enrollment_mode)
-        assert not course_mode_info['show_upsell']
-        assert course_mode_info['days_for_upsell'] is None
-
-    def _enrollment_with_complete_course(self, enrollment_mode):
-        """"Dry method for course enrollment."""
-        CourseModeFactory.create(
-            course_id=self.course.id,
-            mode_slug='verified',
-            mode_display_name='Verified',
-            expiration_datetime=datetime.now(ZoneInfo("UTC")) + timedelta(days=1)
-        )
-        enrollment = CourseEnrollment.enroll(self.user, self.course.id, mode=enrollment_mode)
-        return complete_course_mode_info(self.course.id, enrollment)
 
 
 @ddt.ddt

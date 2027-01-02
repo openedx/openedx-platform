@@ -292,12 +292,12 @@ class TestIndex(SiteMixin, TestCase):
 
     def test_header_logo_links_to_marketing_site_with_site_override(self):
         """
-        Test marketing site root link is included on dashboard page
+        Test marketing site root link is included on a logged-in page
         if MKTG_URLS['ROOT'] is set in SiteConfiguration
         """
         self.use_site(self.site_other)
         self.client.login(username=self.user.username, password="password")
-        response = self.client.get(reverse("dashboard"))
+        response = self.client.get(reverse("courses"))
         assert self.site_configuration_other.site_values['MKTG_URLS']['ROOT'] in response.content.decode('utf-8')
 
     @ddt.data(

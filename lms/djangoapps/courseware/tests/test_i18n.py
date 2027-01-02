@@ -25,7 +25,7 @@ class BaseI18nTestCase(CacheIsolationTestCase):
     preview_language_url = '/update_lang/'
     site_lang = settings.LANGUAGE_CODE
     pwd = 'test_password'
-    url = reverse_lazy('dashboard')
+    url = reverse_lazy('courses')
 
     def setUp(self):
         super().setUp()

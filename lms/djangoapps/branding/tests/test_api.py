@@ -402,7 +402,7 @@ class TestLearnerHeaderTemplates(TestCase):
     def _render_authenticated_header(self, user):
         """Return the markup of a logged-in page, which renders both the logo header and the dropdown."""
         assert self.client.login(username=user.username, password=TEST_PASSWORD)
-        return self._render(url=reverse("dashboard"))
+        return self._render(url=reverse("courses"))
 
     def _displayed_name(self, content):
         """Return the name the user dropdown displays, which is what the helper feeds."""

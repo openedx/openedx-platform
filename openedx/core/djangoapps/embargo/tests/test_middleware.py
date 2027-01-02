@@ -43,7 +43,7 @@ class EmbargoMiddlewareAccessTests(UrlResetMixin, ModuleStoreTestCase):
         self.client.login(username=self.USERNAME, password=self.PASSWORD)
 
         self.courseware_url = reverse('about_course', kwargs={'course_id': str(self.course.id)})
-        self.non_courseware_url = reverse('dashboard')
+        self.non_courseware_url = reverse('courses')
 
         # Clear the cache to avoid interference between tests
         django_cache.clear()
