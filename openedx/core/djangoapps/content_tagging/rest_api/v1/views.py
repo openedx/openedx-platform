@@ -11,7 +11,12 @@ from django.db.models import Count, Q
 from django.http import StreamingHttpResponse
 from openedx_authz import api as authz_api
 from openedx_authz.authz import COURSES_VIEW_COURSE
-from openedx_learning.api import create_competency_taxonomy, select_competency_taxonomies
+from openedx_learning.api import (
+    create_competency_taxonomy,
+    is_competency_taxonomy,
+    select_competency_taxonomies,
+    validate_tag_import_dominance,
+)
 from openedx_tagging import rules as oel_tagging_rules
 from openedx_tagging.api import TagDoesNotExist, TaxonomyType
 from openedx_tagging.models import Taxonomy
@@ -48,14 +53,16 @@ from .serializers import (
 
 if TYPE_CHECKING:
     from opaque_keys.edx.keys import CourseKey
+    from openedx_tagging.import_export.api import ImportValidator
 
 
 class TaxonomyOrgView(TaxonomyView):
     """
     View to list, create, retrieve, update, delete, export or import Taxonomies.
 
-    This view extends TaxonomyView in two ways: it adds Organization filters, and it owns the
-    choice of which kind of Taxonomy to create. perform_create() and the import path both
+    This view extends TaxonomyView in three ways: it adds Organization filters, it owns the
+    choice of which kind of Taxonomy to create, and it adds the competency dominance check to
+    tag re-imports of a competency taxonomy. perform_create() and the import path both
     dispatch on the request's taxonomy_type -- "competency" creates a CompetencyTaxonomy
     alongside the base Taxonomy, anything else creates a plain one -- since this is the layer
     that can see both the tagging and competency-taxonomy domains, which TaxonomyView itself
@@ -142,6 +149,16 @@ class TaxonomyOrgView(TaxonomyView):
             except exceptions.ValidationError as e:
                 raise ValidationError() from e
         return super()._create_taxonomy_for_import(validated_data)
+
+    def _get_import_validators(self, taxonomy: Taxonomy) -> list[ImportValidator]:
+        """
+        Return the parent's validators, plus the competency dominance check when the taxonomy is
+        a competency taxonomy.
+        """
+        validators = super()._get_import_validators(taxonomy)
+        if is_competency_taxonomy(taxonomy):
+            return [*validators, validate_tag_import_dominance]
+        return validators
 
     @action(detail=False, url_path="import", methods=["post"])
     def create_import(self, request: RestRequest, **kwargs) -> Response:  # type: ignore
