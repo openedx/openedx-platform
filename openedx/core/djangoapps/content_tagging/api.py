@@ -227,9 +227,13 @@ def get_all_object_tags(
     # We use a block_id_prefix (i.e. the modified course id) to get the tags for the children of the Content
     # (course/library) in a single db query.
     if isinstance(content_key, CourseKey):
-        block_id_prefix = context_key_str.replace("course-v1:", "block-v1:", 1)
+        # The "+type@" delimiter keeps the prefix from matching a sibling run whose name
+        # extends this run's name, e.g. "Run2" for run "Run".
+        block_id_prefix = context_key_str.replace("course-v1:", "block-v1:", 1) + "+type@"
     elif isinstance(content_key, LibraryLocatorV2):
-        block_id_prefix = context_key_str.replace("lib:", "lb:", 1)
+        # The ":" delimiter likewise keeps the prefix from matching a sibling library
+        # whose slug extends this library's slug.
+        block_id_prefix = context_key_str.replace("lib:", "lb:", 1) + ":"
     else:
         # No context, so we'll just match the object_id, with no prefix.
         block_id_prefix = None
@@ -238,7 +242,12 @@ def get_all_object_tags(
     # so for now we have to build the ORM query directly.
     object_id_clause = Q(object_id=content_key)
     if block_id_prefix:
-        object_id_clause |= Q(object_id__startswith=block_id_prefix)
+        # A range, not `startswith`: Django sends `startswith` to MySQL as LIKE BINARY, which cannot use
+        # the index on object_id as a range and reads all of it. Incrementing the prefix's last character
+        # gives an exclusive upper bound, so this range holds exactly the object ids that start with the
+        # prefix (object_id compares by code point).
+        upper_bound = block_id_prefix[:-1] + chr(ord(block_id_prefix[-1]) + 1)
+        object_id_clause |= Q(object_id__gte=block_id_prefix, object_id__lt=upper_bound)
 
     all_object_tags = ObjectTag.objects.unarchived().filter(
         Q(tag__isnull=False, tag__taxonomy__isnull=False),

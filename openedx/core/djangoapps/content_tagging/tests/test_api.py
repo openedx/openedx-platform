@@ -276,6 +276,28 @@ class TestAPIObjectTags(TestGetAllObjectTagsMixin, TestCase):
             self.taxonomy_2.id: self.taxonomy_2,
         }
 
+    def test_get_course_object_tags_excludes_sibling_run(self):
+        """
+        Blocks of a run whose name extends this run's name (test_run2 vs
+        test_run) belong to a different course and must not be returned.
+        """
+        ObjectTag.objects.create(
+            object_id="block-v1:orgA+test_course+test_run2+type@vertical+block@sibling",
+            taxonomy=self.taxonomy_1,
+            tag=self.tag_1_1,
+        )
+
+        with self.assertNumQueries(1):
+            object_tags, taxonomies = api.get_all_object_tags(
+                CourseKey.from_string("course-v1:orgA+test_course+test_run")
+            )
+
+        assert object_tags == self.expected_course_objecttags
+        assert taxonomies == {
+            self.taxonomy_1.id: self.taxonomy_1,
+            self.taxonomy_2.id: self.taxonomy_2,
+        }
+
     def test_get_course_object_tags_with_add_tags(self):
         """
         This test checks for an issue in get_all_object_tags:
@@ -319,6 +341,28 @@ class TestAPIObjectTags(TestGetAllObjectTagsMixin, TestCase):
         }
 
         assert object_tags == self.expected_course_objecttags
+        assert taxonomies == {
+            self.taxonomy_1.id: self.taxonomy_1,
+            self.taxonomy_2.id: self.taxonomy_2,
+        }
+
+    def test_get_library_object_tags_excludes_sibling_library(self):
+        """
+        Blocks of a library whose slug extends this library's slug belong
+        to a different library and must not be returned.
+        """
+        ObjectTag.objects.create(
+            object_id=f"lb:orgA:lib_{self.block_suffix}2:problem:sibling",
+            taxonomy=self.taxonomy_1,
+            tag=self.tag_1_1,
+        )
+
+        with self.assertNumQueries(1):
+            object_tags, taxonomies = api.get_all_object_tags(
+                LibraryLocatorV2.from_string(f"lib:orgA:lib_{self.block_suffix}")
+            )
+
+        assert object_tags == self.expected_library_objecttags
         assert taxonomies == {
             self.taxonomy_1.id: self.taxonomy_1,
             self.taxonomy_2.id: self.taxonomy_2,
