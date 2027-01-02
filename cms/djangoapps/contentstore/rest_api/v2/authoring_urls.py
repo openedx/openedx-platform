@@ -1,8 +1,11 @@
 """Contentstore API v2 authoring URLs."""
 
-from django.urls import path
+from django.urls import path, register_converter
+from edx_rest_framework_extensions.url_converters import UsageKeyConverter
 
 from cms.djangoapps.contentstore.rest_api.v2.views.certificates import CourseCertificateSettingsViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.container_children import CourseContainerChildrenViewSet
+from cms.djangoapps.contentstore.rest_api.v2.views.containers import CourseContainerViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.course_outline import CourseOutlineViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.course_settings import CourseSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.help_urls import HelpUrlsView
@@ -11,6 +14,8 @@ from cms.djangoapps.contentstore.rest_api.v2.views.textbooks import CourseTextbo
 from cms.djangoapps.contentstore.rest_api.v2.views.video_archives import CourseVideoArchiveView
 from cms.djangoapps.contentstore.rest_api.v2.views.video_settings import CourseVideoSettingsViewSet
 from cms.djangoapps.contentstore.rest_api.v2.views.video_usages import CourseVideoUsageViewSet
+
+register_converter(UsageKeyConverter, "usage_key")
 
 app_name = "authoring_v2"
 
@@ -55,5 +60,15 @@ urlpatterns = [
         "courses/<course_key:course_key>/videos_archive/",
         CourseVideoArchiveView.as_view(),
         name="course_videos_archive",
+    ),
+    path(
+        "containers/<usage_key:usage_key>/",
+        CourseContainerViewSet.as_view({"get": "retrieve"}),
+        name="container_detail",
+    ),
+    path(
+        "containers/<usage_key:usage_key>/children/",
+        CourseContainerChildrenViewSet.as_view({"get": "list"}),
+        name="container_child_list",
     ),
 ]
